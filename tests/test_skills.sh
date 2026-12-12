@@ -258,4 +258,14 @@ assert_file_contains "$IRC" "/setup-matt-pocock-skills"
 assert_file_contains "$POOL/tests-as-a-control/SKILL.md" "\`init-repo-CI\` installs a CI check"
 assert_file_contains "$CONST" "the \"Test Changes\" CI job"
 
+# The workflow permissions that release-please needs are set through the API
+# (after the user's "yes"), not left to a person in the web interface.
+assert_file_contains "$IRC" "actions/permissions/workflow"
+assert_file_contains "$IRC" "default_workflow_permissions=write"
+if grep -q 'Settings → Actions → General → Workflow permissions' "$REPO_ROOT/SETUP.md"; then
+  _fail "SETUP.md still lists the workflow permissions as a person-only step"
+else
+  _pass
+fi
+
 report_results
