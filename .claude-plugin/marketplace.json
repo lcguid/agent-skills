@@ -1,0 +1,19 @@
+{
+  "name": "lcguid-agent-skills",
+  "owner": {
+    "name": "lcguid"
+  },
+  "metadata": {
+    "description": "House engineering skills for Claude Code: an engineering constitution, stack skills, and repo automation that complement the mattpocock-skills method plugin."
+  },
+  "plugins": [
+    {
+      "name": "lcguid-agent-skills",
+      "source": {
+        "source": "github",
+        "repo": "lcguid/agent-skills"
+      },
+      "description": "Engineering constitution, stack skills and repo automation for Claude Code."
+    }
+  ]
+}

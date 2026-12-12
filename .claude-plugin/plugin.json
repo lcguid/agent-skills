@@ -1,0 +1,12 @@
+{
+  "name": "lcguid-agent-skills",
+  "description": "House engineering skills for Claude Code: an engineering constitution, stack skills, and repo automation that complement the mattpocock-skills method plugin.",
+  "version": "1.0.0",
+  "author": {
+    "name": "lcguid"
+  },
+  "homepage": "https://github.com/lcguid/agent-skills",
+  "repository": "https://github.com/lcguid/agent-skills",
+  "license": "GPL-3.0",
+  "commands": "./.claude/commands"
+}

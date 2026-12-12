@@ -1,0 +1,141 @@
+name: Pull Request Validation
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: write
+  contents: read
+  statuses: write
+
+jobs:
+  validate-pr-title:
+    name: Validate PR Title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            docs
+            chore
+            refactor
+            test
+            ci
+          requireScope: false
+          subjectPattern: ^[a-z].+$
+          subjectPatternError: |
+            The subject "{subject}" found in the pull request title "{title}"
+            didn't match the configured pattern. Please ensure that the subject
+            starts with a lowercase character (per conventional commits).
+
+  auto-label:
+    name: Auto Label PR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Label based on PR title
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const title = context.payload.pull_request.title;
+            const labelMap = {
+              'feat': 'enhancement',
+              'fix': 'bug',
+              'docs': 'documentation',
+              'chore': 'chore',
+              'refactor': 'refactor',
+              'test': 'test',
+              'ci': 'ci'
+            };
+            for (const [type, label] of Object.entries(labelMap)) {
+              if (title.startsWith(`${type}:`) || title.startsWith(`${type}(`)) {
+                await github.rest.issues.addLabels({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.payload.pull_request.number,
+                  labels: [label]
+                });
+                break;
+              }
+            }
+
+  no-ai-attribution:
+    name: No AI Attribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Scan commit messages and PR body
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Anchored to trailer/footer forms only. A commit that merely mentions
+          # Claude or Anthropic in its subject or body is fine — this repo is
+          # about Claude Code. Human Co-authored-by trailers are fine too; only
+          # AI attribution is rejected.
+          PAT='^[[:space:]]*Co-authored-by:([^<]*Claude[^<]*\b(Code|Opus|Sonnet|Haiku|Fable)\b|.*\banthropic\b)|Generated with \[?(Claude|Anthropic)'
+          fail=0
+          if git log --format='%B' "$BASE_SHA..$HEAD_SHA" | grep -Eiq "$PAT"; then
+            echo "::error::AI attribution found in a commit message on this branch"
+            git log --format='%h %B' "$BASE_SHA..$HEAD_SHA" | grep -Ein "$PAT" || true
+            fail=1
+          fi
+          if printf '%s' "$PR_BODY" | grep -Eiq "$PAT"; then
+            echo "::error::AI attribution found in the PR description (it becomes the squash commit body)"
+            fail=1
+          fi
+          [ "$fail" -eq 0 ] && echo "No AI attribution found."
+          exit $fail
+
+  test-changes:
+    name: Test Changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require a "Test changes" note when an existing test changes
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # An EXISTING test file that this PR modifies, renames or deletes
+          # (tests-as-a-control). New test files need no note.
+          TEST_PAT='(^|/)(tests?|__tests__|specs?)/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.[a-z]+$|(^|/)test_[^/]*\.py$'
+          changed=$(git diff --name-status "$BASE_SHA...$HEAD_SHA" | awk -F'\t' '$1 ~ /^(M|D|R|T)/ {print $2}' | grep -E "$TEST_PAT" || true)
+          if [ -z "$changed" ]; then echo "No existing test changed."; exit 0; fi
+          echo "Existing tests changed:"; echo "$changed"
+          # Ignore HTML comments, so the template's own hint never counts.
+          if printf '%s\n' "$PR_BODY" | perl -0pe 's/<!--.*?-->//gs' | grep -qiE '^#+[[:space:]]*Test changes'; then exit 0; fi
+          echo "::error::This PR changes existing tests. Add a '## Test changes' section to the PR body: each test, its failure output, and why the new expectation is right."
+          exit 1
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run tests
+        run: tests/run.sh
+
+  ci-checks:
+    name: CI Checks
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Validate YAML syntax
+        run: |
+          sudo apt-get update && sudo apt-get install -y yamllint
+          find . -name "*.yml" -o -name "*.yaml" | while read file; do
+            echo "Checking $file"
+            yamllint -d "{extends: default, rules: {line-length: disable}}" "$file" || true
+          done
