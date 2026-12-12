@@ -248,6 +248,7 @@ Commit this on its own: `docs: adopt existing records`. It goes in the same PR a
 Follow `"$CLONE/skills/init-repo-CI/SKILL.md"` in the worktree: Steps 1 to 6 and Step 8. Skip Step 7 (a direct push to `main`) unless the repository has no CI. Skip Step 9 if you did 3.2.
 
 - **Its values:** Step 1 asks the person for every value it needs — the verify command, the lifecycle mode, the stack profile, the project board, and the release settings. If the repository already has a release tool, keep it unless the person chooses otherwise: skip Steps 3a and 3b and the release job of 3d. Never reset the current version.
+- **Step 5** sets the Actions workflow permissions that release-please needs, through the API. Ask **D21** first. If the call fails, the skill falls back to the web interface; add that to the list in 3.6.
 - **Before Step 8** creates labels and a project board, ask **D16**. Create only the labels that are missing. If a label exists with another meaning, show it and ask; never overwrite it.
 - **Existing files:** the skill shows a diff and merges. It extends existing workflows and templates; it does not remove the team's own jobs.
 - If you did 3.2, the project-profile ADR takes the next free number.
@@ -260,12 +261,11 @@ Commit the setup separately from 3.2 (`chore: adopt agent-skills workflow`). Sho
 
 ### 3.6 Steps only the person can do (PERSON)
 
-Give the person this list. If `mattpocock-skills:wizard` is available, write a wizard for items 1–3, so that it opens each page and waits for confirmation.
+Give the person this list. If `mattpocock-skills:wizard` is available, write a wizard for items 1–2, so that it opens each page and waits for confirmation.
 
-1. **Settings → Actions → General → Workflow permissions:** "Read and write permissions", and "Allow GitHub Actions to create and approve pull requests".
-2. **Project → Workflows → Auto-add to project:** on, with the filter `is:issue,pr`.
-3. **Settings → Rules** (public repository or paid plan): require a PR, the checks *Validate PR Title*, *No AI Attribution* and *Test Changes*, up-to-date branches, linear history, and squash merge only.
-4. **After the restart:** in Claude Code, type `/setup-matt-pocock-skills`. Choose **GitHub** as the tracker, and keep the default label names.
+1. **Project → Workflows → Auto-add to project:** on, with the filter `is:issue,pr`. This setting has no API.
+2. **Settings → Rules** (public repository or paid plan): require a PR, the checks *Validate PR Title*, *No AI Attribution* and *Test Changes*, up-to-date branches, linear history, and squash merge only.
+3. **After the restart:** in Claude Code, type `/setup-matt-pocock-skills`. Choose **GitHub** as the tracker, and keep the default label names.
 
 ### 3.7 Work that is already in progress
 
@@ -277,7 +277,7 @@ Open branches and PRs keep working. Do not rename or rebase them. If the new CI 
 
 Give the person one table: each step, with **done**, **skipped (why)**, or **needs you (what)**. Then:
 
-- Tell them to restart Claude Code, so it loads the new skills. Then they do item 4 of step 3.6 (`/setup-matt-pocock-skills`).
+- Tell them to restart Claude Code, so it loads the new skills. Then they do item 3 of step 3.6 (`/setup-matt-pocock-skills`).
 - If the person has more repositories, they run SETUP.md in each one. The machine phase is already done there, so it is skipped.
 - Suggest a first ticket to try the flow end to end: *"/work-on <N>"* on a small issue.
 - Point them to [docs/manual.md](docs/manual.md) for the workflow and the commands.
@@ -310,6 +310,7 @@ Ask only the decisions that apply. Each one has a recommended default; tell the 
 | D18 | Back up and replace copied skill folders in `~/.claude/skills`? | Yes, after the backup | Copies stop updating; the backup keeps any edits |
 | D19 | Bootstrap with one direct commit to the default branch (no CI yet)? | Yes, only if the repository has no CI | Otherwise the PR checks do not exist yet |
 | D20 | Push the branch and open the PR? | Yes | The person sees every commit before it leaves the machine |
+| D21 | Let Actions write to the repository and open PRs (for release-please)? | Yes | Without it, release-please fails on every push to the default branch |
 
 ## Undo
 

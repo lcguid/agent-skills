@@ -610,7 +610,15 @@ Release-please needs permission to create pull requests via GitHub Actions. This
 
 > `GitHub Actions is not permitted to create or approve pull requests.`
 
-Instruct the user to enable this setting:
+Ask the user before you change the setting, then set it through the API:
+
+```bash
+gh api -X PUT repos/{{owner}}/{{repo}}/actions/permissions/workflow \
+  -f default_workflow_permissions=write -F can_approve_pull_request_reviews=true
+gh api repos/{{owner}}/{{repo}}/actions/permissions/workflow    # check: write, true
+```
+
+If the call fails (for example, an organization policy locks the setting), ask the user to set it in the web interface instead:
 
 ```
 GitHub repo → Settings → Actions → General → Workflow permissions:
