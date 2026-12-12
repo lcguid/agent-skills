@@ -3,6 +3,20 @@
 House engineering skills for Claude Code: the engineering constitution,
 stack-specific guidance, and repo automation.
 
+## Verify
+
+`bash tests/run.sh` — run it before every PR. A red result never becomes a PR.
+
+## Communication
+
+Write to people in plain English, in the spirit of ASD-STE100 Simplified Technical English: short sentences, active voice, one instruction per sentence, and a concrete example for each abstract point. Use it where it makes the text clearer; the full specification is not required.
+
+## Where things are
+
+- Coding standards: `CODING_STANDARDS.md` (read by code review)
+- Decisions: `docs/adr/` · Domain terms: `GLOSSARY.md`
+- Work: GitHub Issues — labels `ready-for-agent`, `ready-for-human`, `in-progress`, `deferred`
+
 ## Project Structure
 
 ```

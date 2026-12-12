@@ -22,3 +22,6 @@ Thumbs.db
 .worktrees/
 
 *.bak
+
+# Personal Claude Code settings (the shared ones are in .claude/settings.json)
+.claude/settings.local.json
