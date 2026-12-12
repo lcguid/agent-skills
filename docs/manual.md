@@ -67,7 +67,7 @@ Add this to `~/.claude/CLAUDE.md`, which Claude Code reads in every session:
 ```markdown
 ## Communication
 
-- Write all communication with people in ASD-STE100 Simplified Technical English. Use short sentences, active voice and one instruction per sentence. Give a concrete example for each abstract point.
+- Write to people in plain English, in the spirit of ASD-STE100 Simplified Technical English: short sentences, active voice, one instruction per sentence, and a concrete example for each abstract point. Use it where it makes the text clearer; the full specification is not required.
 ```
 
 ### Step 5 — Restart and check
@@ -110,7 +110,7 @@ Open Claude Code in the repository and type `/setup-repo` (or ask *"set up this 
 | `.github/pull_request_template.md` | Summary, Evidence, Merge Danger (door and blast radius), Test changes, `Closes #` |
 | `.github/ISSUE_TEMPLATE/agent-task.yml` | An issue form that makes a ticket an agent can work from |
 | `CODING_STANDARDS.md` | The house rules that code review checks on every PR |
-| `CLAUDE.md` | The verify command, the ASD-STE100 line, and where things are |
+| `CLAUDE.md` | The verify command, the plain-English communication line, and where things are |
 | `.claude/settings.json` | A shared list of read-only commands the agent may run without asking |
 | `docs/adr/NNNN-project-profile.md` | The first ADR: lifecycle mode, enforcement mode, stack profile |
 | Labels and a project board | `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`, `in-progress`, `deferred`; one board with Size and Priority |

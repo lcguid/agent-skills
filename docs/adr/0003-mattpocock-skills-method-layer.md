@@ -21,7 +21,7 @@ The decisions came from a review of both skill sets in December 2026.
 - **Tests:** for new code, use the `tdd` loop. When a change breaks an existing test, let it fail, find the reason, and change the test only in its own commit, with the reason in the PR. Tests can repeat setup code (DAMP); production code follows the `code-review` duplication rule.
 - **Before work starts, a risk check** asks two questions: can we undo it easily (door), and what breaks if it is wrong (blast radius)? A one-way door or a large blast radius starts with `/grill-with-docs`.
 - **`ship-it` becomes the ticket lifecycle:** claim, worktree, implement, PR with `Closes #N`, merge after human approval and green CI, clean up.
-- **Every reply to a person uses ASD-STE100 Simplified Technical English.**
+- **Every reply to a person uses plain English in the spirit of ASD-STE100 Simplified Technical English** — short sentences, active voice, one instruction per sentence — without requiring the full specification.
 
 ## Considered Options
 

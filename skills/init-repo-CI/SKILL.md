@@ -520,7 +520,7 @@ Edit whichever of the two exists; create `CLAUDE.md` only if neither does. Keep 
 
 ## Communication
 
-Write all communication with people in ASD-STE100 Simplified Technical English. Use short sentences, active voice and one instruction per sentence. Give a concrete example for each abstract point.
+Write to people in plain English, in the spirit of ASD-STE100 Simplified Technical English: short sentences, active voice, one instruction per sentence, and a concrete example for each abstract point. Use it where it makes the text clearer; the full specification is not required.
 
 ## Where things are
 

@@ -13,7 +13,7 @@ What you install, in one line: the person's agent gets house engineering rules (
 5. **Get an explicit "yes" for each action that is hard to undo** — uninstall, delete, move a folder, push, merge, create issues, change repository settings. A "yes" for one action is not a "yes" for the next one.
 6. **Steps only a person can do** — logins, browser settings — are marked **PERSON**. Give the exact command to type, prefixed with `!` so it runs in their session (for example `! gh auth login`). For three or more browser steps in a row, use the `mattpocock-skills:wizard` skill, if it is installed, to write a guided script, and ask the person to run it.
 7. **Check every step.** Each step ends with **Done when**. If the check fails, stop, say what failed, and propose a fix.
-8. **Write to the person in ASD-STE100 Simplified Technical English:** short sentences, active voice, one instruction per sentence, a concrete example for each abstract point.
+8. **Write to the person in plain English, in the spirit of ASD-STE100:** short sentences, active voice, one instruction per sentence, a concrete example for each abstract point. The full specification is not required.
 9. **Keep a checklist** of the phases and steps, and update it as you go.
 
 ---
@@ -184,7 +184,7 @@ Ask **D7**: add this communication rule (create the file if it does not exist; k
 ```markdown
 ## Communication
 
-- Write all communication with people in ASD-STE100 Simplified Technical English. Use short sentences, active voice and one instruction per sentence. Give a concrete example for each abstract point.
+- Write to people in plain English, in the spirit of ASD-STE100 Simplified Technical English: short sentences, active voice, one instruction per sentence, and a concrete example for each abstract point. Use it where it makes the text clearer; the full specification is not required.
 ```
 
 ### 2.6 New skills load in a new session
@@ -296,7 +296,7 @@ Ask only the decisions that apply. Each one has a recommended default; tell the 
 | D4 | Install with `install.sh`, or as a plugin? | `install.sh` | A `git pull` updates every project at once |
 | D5 | Rename an out-of-date clone of agent-skills to `*.old`? | Yes | A `git pull` cannot update it |
 | D6 | Change a line in `~/.claude/CLAUDE.md` that contradicts the constitution? | Yes, for each line shown | Standing instructions win over skills |
-| D7 | Add the ASD-STE100 line to `~/.claude/CLAUDE.md`? | Yes | Plain, exact replies |
+| D7 | Add the plain-English communication line to `~/.claude/CLAUDE.md`? | Yes | Plain, exact replies |
 | D8 | Create an issue for the setup change, with the analysis as its body? | Yes | The team can read the analysis; the PR closes the issue |
 | D9 | Which existing decision docs become ADRs? | Those that still hold | Decisions stay findable next to the code |
 | D10 | Which open ideas become `deferred` issues? | All that are still wanted; security items only where the team alone can read them | Ideas stay in front of the people who plan |
