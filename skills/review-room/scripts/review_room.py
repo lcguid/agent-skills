@@ -28,6 +28,17 @@ QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question i
 QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
+# The permission rules: for each action, the roles that may do it, and what a refused person reads.
+# Every handler asks allowed() before it acts, so the rules live here and nowhere else.
+PERMISSIONS = {
+    "read": ({"leader", "claude"}, "You cannot read this review."),
+    "read_events": ({"leader", "claude"}, "Only the leader and Claude can read the event log."),
+    "publish": ({"leader"}, "Only the leader can publish a round."),
+    "comment": ({"leader"}, "Only the leader can start a comment. Claude replies."),
+    "reply": ({"leader", "claude"}, "You cannot reply to this comment."),
+    "pick": ({"leader"}, "Only the leader picks an option."),
+    "submit": ({"leader"}, "Only the leader can submit a round to Claude."),
+}
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -75,10 +86,13 @@ def read_events(review):
         return []
 
 
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def append_event(review, event):
     """Add one line to the event log, which the Claude session watches. Call it under LOCK."""
-    event = {"n": len(read_events(review)) + 1, **event,
-             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    event = {"n": len(read_events(review)) + 1, **event, "at": now()}
     fd = os.open(events_path(review), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -237,6 +251,14 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
         return next((p for p in state["people"] if secrets.compare_digest(p["token"], token)), None)
 
+    def allowed(self, person, action):
+        """True when the person may do the action; otherwise send the refusal and return False."""
+        roles, refusal = PERMISSIONS[action]
+        if person["role"] in roles:
+            return True
+        self.send(403, refusal)
+        return False
+
     def send(self, code, body, ctype="text/plain; charset=utf-8"):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
@@ -258,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
         person = self.person(query)
         if person is None:
             return self.send(403, "This link is not valid.")
+        if not self.allowed(person, "read"):
+            return None
         if url.path == "/api/state":
             with LOCK:
                 state = load(self.review)
@@ -270,8 +294,8 @@ class Handler(BaseHTTPRequestHandler):
                                               "me": {"name": person["name"], "role": person["role"]}}),
                              "application/json")
         if url.path == "/api/events":
-            if person["role"] not in ("leader", "claude"):   # the event log is for the leader and Claude only
-                return self.send(403, "Only the leader and Claude can read the event log.")
+            if not self.allowed(person, "read_events"):
+                return None
             try:
                 after = int((query.get("after") or ["0"])[0])
             except ValueError:
@@ -313,8 +337,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return self.send(400, "The request body must be a JSON object.")
         if url.path == "/api/rounds":
-            if person["role"] != "leader":
-                return self.send(403, "Only the leader can publish a round.")
+            if not self.allowed(person, "publish"):
+                return None
             blocks = payload.get("blocks")
             changes = payload.get("changes", [])
             problem = round_problem(blocks) or changes_problem(changes)
@@ -339,8 +363,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def submit(self, person, payload):
         """The leader sends the round they read to Claude: record it and wake Claude through the event log."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader can submit a round to Claude.")
+        if not self.allowed(person, "submit"):
+            return None
         number = payload.get("round")
         if not isinstance(number, int) or isinstance(number, bool):
             return self.send(400, "A submit needs the \"round\" number that the leader read.")
@@ -362,8 +386,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def pick(self, person, payload):
         """The leader picks one option of a question card in the latest round; a new pick replaces the old one."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader picks an option.")
+        if not self.allowed(person, "pick"):
+            return None
         with LOCK:
             state = load(self.review)
             latest = latest_round(state)
@@ -383,8 +407,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader can start a comment. Claude replies.")
+        if not self.allowed(person, "comment"):
+            return None
         problem = text_problem(payload.get("text"))
         if problem:
             return self.send(400, problem)
@@ -409,8 +433,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_reply(self, person, comment_id, payload):
         """A reply in the conversation of one comment, from the leader or from Claude."""
-        if person["role"] not in ("leader", "claude"):
-            return self.send(403, "You cannot reply to this comment.")
+        if not self.allowed(person, "reply"):
+            return None
         problem = text_problem(payload.get("text"))
         if problem:
             return self.send(400, problem)
