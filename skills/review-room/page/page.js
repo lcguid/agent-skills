@@ -1053,6 +1053,62 @@
       list.appendChild(item);
     });
     panel.appendChild(list);
+    renderTickets(panel, wf.tickets);
+  }
+
+  // A link to GitHub that the server built. The page checks it again: only an https link to github.com.
+  function githubLink(href, text) {
+    if (!/^https:\/\/github\.com\/[A-Za-z0-9._\/-]+$/.test(href)) return el('span', null, text);
+    var a = el('a', null, text);
+    a.href = href;
+    a.rel = 'noopener noreferrer';
+    a.target = '_blank';
+    return a;
+  }
+
+  function when(at) {
+    var d = new Date(at);
+    return isNaN(d) ? at : d.toLocaleString();
+  }
+
+  // The tickets of the spec issue, with their state. The server reads them from GitHub on a timer;
+  // after a failed read it keeps the last list, and the page says when that list was read.
+  function renderTickets(panel, t) {
+    var box = el('section', 'tickets');
+    box.id = 'tickets';
+    box.setAttribute('aria-label', 'Tickets');
+    panel.appendChild(box);
+    box.appendChild(el('h2', null, 'Tickets'));
+    if (!t || !t.linked) {
+      box.appendChild(el('p', 'hint', 'No spec issue yet. When the spec issue exists, Claude links it, ' +
+        'and its tickets show here.'));
+      return;
+    }
+    var head = el('p', null, 'The tickets of the spec issue ');
+    head.appendChild(githubLink(t.spec_url, t.repo + '#' + t.spec));
+    head.appendChild(document.createTextNode('. The list updates from GitHub every minute.'));
+    box.appendChild(head);
+    if (t.list && !t.list.length) box.appendChild(el('p', 'hint', 'The spec issue has no tickets yet.'));
+    if (t.list && t.list.length) {
+      var list = el('ul', 'ticket-list');
+      t.list.forEach(function (ticket) {
+        var item = el('li', 'ticket');
+        item.dataset.state = ticket.state;
+        item.appendChild(el('span', 'badge ticket-state', ticket.state_name));
+        item.appendChild(githubLink(ticket.url, '#' + ticket.number + ' ' + ticket.title));
+        list.appendChild(item);
+      });
+      box.appendChild(list);
+    }
+    if (t.updated) box.appendChild(el('p', 'hint updated', 'Updated ' + when(t.updated) + '.'));
+    if (t.error) {
+      var failed = el('p', 'error ticket-error', 'The last update failed at ' + when(t.failed) + ': ' + t.error +
+        (t.list ? ' The list above is from the last update that worked.' : ' The list shows when an update works.'));
+      failed.setAttribute('role', 'status');
+      box.appendChild(failed);
+    } else if (!t.list) {
+      box.appendChild(el('p', 'hint', 'Reading the tickets from GitHub…'));
+    }
   }
 
   function refreshWorkflow() {
