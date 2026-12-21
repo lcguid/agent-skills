@@ -9,6 +9,11 @@
   var lastComments = '';
   var shownRound = 0;
   var newBlocks = {};
+  var picks = {};          // question id -> the option id the leader picked
+  var questions = [];      // the question cards of the round, in document order
+  var lastVisited = null;  // the card "Next open question" went to last
+  var RATINGS = [['user_experience', 'User experience'], ['correctness', 'Correctness'],
+                 ['risk', 'Risk'], ['cost', 'Cost']];
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -112,6 +117,119 @@
     return node;
   }
 
+  function pickedOption(card) {
+    return card.options.filter(function (o) { return o.id === picks[card.id]; })[0] || null;
+  }
+
+  function showPick(node, card) {
+    var line = node.querySelector(':scope > .pick');
+    var option = pickedOption(card);
+    node.classList.toggle('answered', !!option);
+    line.textContent = !option ? 'No option picked yet.'
+      : (me.role === 'leader' ? 'Your pick: ' : 'The leader picked: ') + option.label;
+  }
+
+  function renderOption(card, option, error) {
+    var box = el('div', 'option' + (option.id === card.recommended ? ' recommended' : ''));
+    var head = el('label', 'option-head');
+    if (me.role === 'leader') {
+      var radio = el('input');
+      radio.type = 'radio';
+      radio.name = 'pick-' + card.id;
+      radio.value = option.id;
+      radio.checked = picks[card.id] === option.id;
+      radio.addEventListener('change', function () {
+        var before = picks[card.id];
+        error.textContent = '';
+        api('/api/answers', { question: card.id, option: option.id })
+          .then(function (answer) { picks[card.id] = answer.option; })
+          .catch(function (err) {
+            error.textContent = err.message;
+            Array.prototype.forEach.call(box.parentNode.querySelectorAll('input'), function (r) {
+              r.checked = r.value === before;
+            });
+          })
+          .then(function () { showPick(document.getElementById('b-' + card.id), card); renderNext(); });
+      });
+      head.appendChild(radio);
+    }
+    head.appendChild(el('span', 'say option-label', option.label));
+    if (option.id === card.recommended) head.appendChild(el('span', 'badge', 'Recommended'));
+    box.appendChild(head);
+    [['Example: ', option.example], ['Weakest point: ', option.weakness]].forEach(function (f) {
+      var line = el('p', 'option-text');
+      line.appendChild(el('span', 'label', f[0]));
+      line.appendChild(el('span', 'say', f[1]));
+      box.appendChild(line);
+    });
+    var ratings = el('ul', 'ratings');
+    RATINGS.forEach(function (r) {
+      ratings.appendChild(el('li', null, r[1] + ': ' + option.ratings[r[0]] + ' of 5'));
+    });
+    box.appendChild(ratings);
+    return box;
+  }
+
+  // A question card: the problem, what the leader decides, why it matters, and the options.
+  function renderQuestion(card) {
+    var node = el('div', 'item question');
+    node.id = 'b-' + card.id;
+    node.dataset.block = card.id;
+    node.tabIndex = -1;   // "Next open question" moves the focus here
+    markNew(node, card);
+    node.appendChild(el('p', 'badge importance', card.importance));
+    node.appendChild(el('h3', 'say', card.title));
+    [['The problem', card.problem], ['What you decide', card.decide], ['Why it matters', card.why]]
+      .forEach(function (f) {
+        node.appendChild(el('p', 'label', f[0]));
+        node.appendChild(el('p', 'say', f[1]));
+      });
+    var options = el('fieldset', 'options');
+    options.appendChild(el('legend', null, 'Options'));
+    options.appendChild(el('p', 'hint', 'Ratings go from 1 to 5, and 5 is best. For risk, 5 is the least risk.'));
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    card.options.forEach(function (o) { options.appendChild(renderOption(card, o, error)); });
+    options.appendChild(error);
+    node.appendChild(options);
+    var pick = el('p', 'pick');
+    pick.setAttribute('role', 'status');
+    node.appendChild(pick);
+    showPick(node, card);
+    addConversation(node, node, 'Comment');
+    questions.push(card);
+    return node;
+  }
+
+  function openQuestions() {
+    return questions.filter(function (card) { return !pickedOption(card); });
+  }
+
+  // "Next open question" in the sticky bar: the count, and a visit to each unanswered card in turn.
+  function renderNext() {
+    var slot = document.getElementById('next-question');
+    if (!slot) return;
+    slot.textContent = '';
+    if (!questions.length) return;
+    var open = openQuestions();
+    if (!open.length) {
+      slot.appendChild(el('p', 'done', 'Every question has an answer.'));
+      return;
+    }
+    var next = el('button', null, 'Next open question (' + open.length + ' open)');
+    next.type = 'button';
+    next.addEventListener('click', function () {
+      var from = questions.map(function (c) { return c.id; }).indexOf(lastVisited);
+      var later = open.filter(function (c) { return questions.indexOf(c) > from; });
+      var card = later[0] || open[0];
+      lastVisited = card.id;
+      var node = document.getElementById('b-' + card.id);
+      node.scrollIntoView({ block: 'center' });
+      node.focus({ preventScroll: true });
+    });
+    slot.appendChild(next);
+  }
+
   function renderSection(block) {
     var s = el('section', 'block');
     s.id = 'b-' + block.id;
@@ -129,6 +247,9 @@
       } else if (b.type === 'paragraph') {
         list = null;
         s.appendChild(renderItem(b));
+      } else if (b.type === 'question') {
+        list = null;
+        s.appendChild(renderQuestion(b));
       }
     });
     var conversation = el('div', 'section-conversation');
@@ -199,6 +320,10 @@
     notice.id = 'reload';
     notice.setAttribute('role', 'status');
     bar.appendChild(notice);
+    var next = el('div', 'notice');
+    next.id = 'next-question';
+    bar.appendChild(next);
+    renderNext();
     if (me.role !== 'leader' || !state.round) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
@@ -248,6 +373,7 @@
     me = state.me;
     shownRound = state.round;
     newBlocks = {};
+    questions = [];
     state['new'].forEach(function (id) { newBlocks[id] = true; });
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
@@ -263,8 +389,11 @@
     renderBar(state);
   }
 
-  api('/api/state')
-    .then(render)
+  Promise.all([api('/api/state'), api('/api/answers')])
+    .then(function (both) {
+      both[1].answers.forEach(function (a) { picks[a.question] = a.option; });
+      render(both[0]);
+    })
     .then(refreshComments)
     .then(function () { setInterval(function () {
       refreshComments().catch(function () {});

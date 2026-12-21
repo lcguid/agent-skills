@@ -23,7 +23,11 @@ LOCK = threading.Lock()
 WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
-ITEM_TYPES = {"paragraph", "item"}   # the blocks a section holds; each is commentable
+ITEM_TYPES = {"paragraph", "item", "question"}   # the blocks a section holds; each is commentable
+QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
+QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
+RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
+IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -108,13 +112,48 @@ def changes_problem(changes):
     return None
 
 
+def filled(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def question_problem(card):
+    """Why a question card is not usable, or None. The page shows every field, so each one is required."""
+    where = f"question {card['id']!r}"
+    for field in QUESTION_TEXTS:
+        if not filled(card.get(field)):
+            return f"The {where} needs a non-empty text \"{field}\"."
+    options = card.get("options")
+    if not isinstance(options, list) or len(options) < 2:
+        return f"The {where} needs \"options\": a list of at least two options."
+    ids = set()
+    for option in options:
+        if not isinstance(option, dict) or not filled(option.get("id")):
+            return f"Each option of the {where} must be an object with a non-empty text \"id\"."
+        if option["id"] in ids:
+            return f"Two options of the {where} have the id {option['id']!r}."
+        ids.add(option["id"])
+        for field in ("label", "example", "weakness"):
+            if not filled(option.get(field)):
+                return f"Option {option['id']!r} of the {where} needs a non-empty text \"{field}\"."
+        ratings = option.get("ratings")
+        if (not isinstance(ratings, dict) or set(ratings) != set(RATINGS) or
+                not all(type(ratings[r]) is int and 1 <= ratings[r] <= 5 for r in RATINGS)):
+            return (f"Option {option['id']!r} of the {where} needs \"ratings\" with exactly "
+                    f"{', '.join(RATINGS)}, each a whole number from 1 to 5 (5 is best).")
+    if card.get("recommended") not in ids:
+        return f"The \"recommended\" option of the {where} must be the id of one of its options."
+    if card.get("importance") not in IMPORTANCE:
+        return f"The \"importance\" of the {where} must be one of: {', '.join(IMPORTANCE)}."
+    return None
+
+
 def round_problem(blocks):
     """Why a round cannot be published, or None. Every id must be unique, so a comment can anchor to it."""
     if not isinstance(blocks, list):
         return "A round needs a list of blocks."
     seen = set()
     for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get("id"), str) or not block["id"].strip():
+        if not isinstance(block, dict) or not filled(block.get("id")):
             return "Each block must be an object with a non-empty text \"id\"."
         if block.get("type") not in BLOCK_TYPES:
             return f"Unknown block type {block.get('type')!r}; known types: {', '.join(sorted(BLOCK_TYPES))}."
@@ -122,11 +161,15 @@ def round_problem(blocks):
         if not isinstance(items, list):
             return f"The \"blocks\" of {block['id']!r} must be a list."
         for item in items:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+            if not isinstance(item, dict) or not filled(item.get("id")):
                 return f"Each block inside {block['id']!r} must be an object with a non-empty text \"id\"."
             if item.get("type") not in ITEM_TYPES:
                 return (f"Unknown block type {item.get('type')!r} inside {block['id']!r}; "
                         f"known types: {', '.join(sorted(ITEM_TYPES))}.")
+            if item["type"] == "question":
+                problem = question_problem(item)
+                if problem:
+                    return problem
     for block in walk(blocks):
         if block["id"] in seen:
             return f"Two blocks have the id {block['id']!r}; each id must be unique in a round."
@@ -162,8 +205,22 @@ def words(text):
 
 
 def plain_text(block):
-    """The words of a block that a quote may select."""
-    return words(" ".join(str(block.get(key) or "") for key in ("title", "text")))
+    """The words of a block that a quote may select. A question card adds the text of its options."""
+    parts = [block.get(key) for key in QUOTABLE]
+    for option in block.get("options") or []:
+        parts += [option.get(key) for key in ("label", "example", "weakness")]
+    return words(" ".join(str(part or "") for part in parts))
+
+
+def current_answers(state):
+    """The leader's picks for the question cards of the latest round.
+
+    A pick is kept when a card leaves the round, and it counts again if the card
+    comes back; a pick of an option that the card no longer has does not count.
+    """
+    options = {b["id"]: {o["id"] for o in b["options"]}
+               for b in walk(latest_round(state)["blocks"]) if b["type"] == "question"}
+    return [a for a in state.get("answers", []) if a["option"] in options.get(a["question"], ())]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -227,6 +284,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 comments = load(self.review).get("comments", [])
             return self.send(200, json.dumps({"comments": comments}), "application/json")
+        if url.path == "/api/answers":
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps({"answers": current_answers(state)}), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -269,6 +330,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.submit(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
+        if url.path == "/api/answers":
+            return self.pick(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
@@ -296,6 +359,27 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
             event = append_event(self.review, {"type": "submit", "round": latest["number"]})
         return self.send(201, json.dumps(event), "application/json")
+
+    def pick(self, person, payload):
+        """The leader picks one option of a question card in the latest round; a new pick replaces the old one."""
+        if person["role"] != "leader":
+            return self.send(403, "Only the leader picks an option.")
+        with LOCK:
+            state = load(self.review)
+            latest = latest_round(state)
+            card = next((b for b in walk(latest["blocks"])
+                         if b["id"] == payload.get("question") and b["type"] == "question"), None)
+            if card is None:
+                return self.send(400, f"There is no question {payload.get('question')!r} in round {latest['number']}.")
+            if payload.get("option") not in [o["id"] for o in card["options"]]:
+                return self.send(400, f"Question {card['id']!r} has no option {payload.get('option')!r}.")
+            answer = {"question": card["id"], "option": payload["option"], "author": person["name"],
+                      "round": latest["number"]}
+            answers = state.setdefault("answers", [])
+            at = next((i for i, a in enumerate(answers) if a["question"] == card["id"]), len(answers))
+            answers[at:at + 1] = [answer]   # a new pick replaces the old one in its place
+            save(self.review, state)
+        return self.send(201, json.dumps(answer), "application/json")
 
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
@@ -385,6 +469,10 @@ def cmd_comments(args):
     call(args.review, "claude", "/api/comments")
 
 
+def cmd_answers(args):
+    call(args.review, "claude", "/api/answers")
+
+
 def cmd_reply(args):
     call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
 
@@ -441,6 +529,9 @@ def main(argv=None):
     p = sub.add_parser("comments", help="print every comment and its replies as JSON (Claude's command)")
     p.add_argument("--review", required=True)
     p.set_defaults(func=cmd_comments)
+    p = sub.add_parser("answers", help="print the leader's pick for each question card as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_answers)
     p = sub.add_parser("reply", help="reply to a comment as Claude (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--comment", required=True, help="the comment id, for example c3")

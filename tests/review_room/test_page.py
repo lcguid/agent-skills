@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 
 import browser
 
@@ -177,6 +178,90 @@ class ReviewPage(unittest.TestCase):
         self.assertTrue(self.page("block('us-1').classList.contains('new') && ownText('us-1').indexOf('New') >= 0"))
         self.assertFalse(self.page("block('us-2').classList.contains('new')"))
         self.assertFalse(self.page("block('stories').classList.contains('new')"))
+
+    # Question cards, the leader's pick, and "Next open question".
+
+    @staticmethod
+    def question(question_id, title):
+        def option(option_id, label, risk):
+            return {"id": option_id, "label": label, "example": f"For example, {label}.",
+                    "weakness": f"The weakest point of {label}.",
+                    "ratings": {"user_experience": 4, "correctness": 5, "risk": risk, "cost": 2}}
+        return {"id": question_id, "type": "question", "title": title,
+                "problem": f"The problem of {question_id}.", "decide": f"What you decide in {question_id}.",
+                "why": f"Why {question_id} matters.",
+                "options": [option("a", "Option A", 3), option("b", "Option B", 1)],
+                "recommended": "b", "importance": "Decide carefully"}
+
+    def open_questions_round(self, answered=()):
+        self.publish({"blocks": [
+            {"id": "first", "type": "section", "title": "First", "blocks": [
+                self.question("q-1", "Question one?"), self.question("q-2", "Question two?")]},
+            {"id": "second", "type": "section", "title": "Second", "blocks": [
+                {"id": "note", "type": "paragraph", "text": "A note between the questions."},
+                self.question("q-3", "Question three?")]}]})
+        for question_id in answered:   # the leader picked these before the page opened
+            self.post(f"/api/answers?t={self.leader}", {"question": question_id, "option": "a"})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("block('q-3') !== null")
+
+    def post(self, path, payload):
+        req = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status
+
+    def pick_on_page(self, question_id, option_id):
+        self.page(f"block('{question_id}').querySelector('input[value=\"{option_id}\"]').click(); true")
+
+    def answers(self):
+        return json.loads(run("answers", "--review", self.review, env=self.env))["answers"]
+
+    def next_button(self):
+        return ("Array.from(document.querySelectorAll('#bar button')).find(function (b) {"
+                " return b.textContent.indexOf('Next open question') === 0; })")
+
+    def test_a_question_card_shows_every_field_and_marks_the_recommended_option(self):
+        self.open_questions_round()
+        shown = self.page("block('q-1').textContent")
+        for want in ["Question one?", "Decide carefully", "The problem of q-1.", "What you decide in q-1.",
+                     "Why q-1 matters.", "Option A", "For example, Option A.", "The weakest point of Option A.",
+                     "User experience", "Correctness", "Risk", "Cost"]:
+            self.assertIn(want, shown)
+        recommended = self.page("Array.from(block('q-1').querySelectorAll('.option.recommended'))"
+                                ".map(function (n) { return n.textContent; })")
+        self.assertEqual(len(recommended), 1)
+        self.assertIn("Option B", recommended[0])
+        self.assertIn("Recommended", recommended[0])
+
+    def test_the_leaders_pick_is_stored_and_shown_and_a_new_pick_replaces_it(self):
+        self.open_questions_round()
+        self.pick_on_page("q-1", "a")
+        self.wait("ownText('q-1').indexOf('Your pick: Option A') >= 0")
+        self.assertEqual([(a["question"], a["option"]) for a in self.answers()], [("q-1", "a")])
+        self.pick_on_page("q-1", "b")
+        self.wait("ownText('q-1').indexOf('Your pick: Option B') >= 0")
+        self.assertEqual([(a["question"], a["option"]) for a in self.answers()], [("q-1", "b")])
+        self.browser.open(f"{self.base}/?t={self.leader}")   # the pick survives a reload
+        self.wait("block('q-1') && block('q-1').querySelector('input[value=\"b\"]').checked"
+                  " && ownText('q-1').indexOf('Your pick: Option B') >= 0")
+
+    def test_next_open_question_visits_each_unanswered_card_in_turn_and_shows_the_count(self):
+        self.open_questions_round(answered=["q-2"])
+        self.assertEqual(self.page(f"getComputedStyle({self.next_button()}.closest('.bar')).position"), "sticky")
+        self.assertIn("2", self.page(f"{self.next_button()}.textContent"))
+        visited = []
+        for _ in range(3):
+            self.page(f"{self.next_button()}.click(); true")
+            visited.append(self.page("document.activeElement.closest('[data-block]').dataset.block"))
+        self.assertEqual(visited, ["q-1", "q-3", "q-1"])
+        self.pick_on_page("q-1", "a")
+        self.wait(f"{self.next_button()}.textContent.indexOf('1') >= 0")
+        self.page(f"{self.next_button()}.click(); true")
+        self.assertEqual(self.page("document.activeElement.closest('[data-block]').dataset.block"), "q-3")
+        self.pick_on_page("q-3", "b")
+        self.wait("document.getElementById('bar').textContent.indexOf('Every question has an answer.') >= 0")
+        self.assertIsNone(self.page(self.next_button()))
 
 
 if __name__ == "__main__":
