@@ -62,6 +62,7 @@ See "What Belongs in This Repo" in README.md.
 - **init-repo-CI** — Scaffold conventional commits + release-please + CI automation
 - **commit-history-rewrite** — Rewrite messy commit history to conform to conventional commits
 - **ship-it** — The GitHub ticket lifecycle: claim, worktree, PR, approval, merge, cleanup
+- **review-room** — Publish Claude's work as a review page in the browser, round by round (spec #9)
 
 ## Conventions
 
@@ -78,7 +79,7 @@ See "What Belongs in This Repo" in README.md.
     `Common Rationalizations` and `Red Flags` — the two sections that do the
     real work of holding a rule under pressure. They have no `Process`, because
     there is no procedure to run.
-  - **Procedural skills** (`ship-it`, `init-repo-CI`, `commit-history-rewrite`)
+  - **Procedural skills** (`ship-it`, `init-repo-CI`, `commit-history-rewrite`, `review-room`)
     walk through an ordered task. Required: `Overview`, `When to Use`,
     `When NOT to Use`, `Process`.
 - The constitution text is bundled at
