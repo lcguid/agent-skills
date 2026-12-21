@@ -46,6 +46,7 @@ PERMISSIONS = {
     "blind": ({"leader"}, "Only the leader can make a round blind."),
     "vote": ({"invited"}, "Only invited people vote. The leader picks an option, and the pick decides."),
     "done": ({"invited"}, "Only invited people mark that they are done reviewing."),
+    "presence": ({"leader", "invited"}, "Only the leader and invited people have a page that can be open."),
     "read_activity": ({"leader", "claude"}, "Only the leader and Claude can read the activity and who is done."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
@@ -422,6 +423,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "new": new_blocks(state),
                                               "me": {"name": person["name"], "role": person["role"]},
                                               "done": is_done(person, latest),
+                                              "by": link_id(person),
                                               "can": sorted(a for a in PERMISSIONS if may(person, a, latest))}),
                              "application/json")
         if url.path == "/api/events":
@@ -510,6 +512,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/done":
             return self.mark_done(person, payload)
         if url.path == "/api/presence":
+            if not self.allowed(person, "presence"):
+                return None
             Handler.seen[link_id(person)] = time.monotonic()
             return self.send(200, json.dumps({"present": True}), "application/json")
         if url.path == "/api/invites":

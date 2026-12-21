@@ -956,6 +956,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body), {"round": 1, "done": True})
         self.assertTrue(self.state(ana)["done"])
+        self.assertEqual(self.state(ana)["by"], "i1")   # the page tells its own votes apart by this id
         self.assertEqual(self.mark_done(ana)[0], 200)   # twice changes nothing
         self.assertEqual(self.mark_done(ana, done=False)[0], 200)
         self.assertFalse(self.state(ana)["done"])

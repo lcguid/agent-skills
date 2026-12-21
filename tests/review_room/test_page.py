@@ -374,6 +374,18 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"{self.option_text('q-1', 'b')}.indexOf('1 vote: Ana') >= 0")
         self.assertNotIn("Ana", self.page(self.option_text("q-1", "a")))
 
+    def test_a_new_link_with_the_same_name_does_not_take_the_old_links_vote_as_its_own(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            self.question("q-1", "Question one?")]}]})
+        old = self.invite_link("Ana").split("?t=")[1]
+        self.post(f"/api/votes?t={old}", {"question": "q-1", "option": "a"})
+        self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        self.open_as_invited("Ana")
+        shown = self.wait(f"block('q-1') && {self.option_text('q-1', 'a')}.indexOf('1 vote: Ana') >= 0"
+                          f" && {self.option_text('q-1', 'a')}")
+        self.assertNotIn("Your vote", shown)
+        self.assertEqual(self.page("block('q-1').querySelectorAll('button.vote').length"), 2)
+
     def test_the_leader_sees_vote_counts_with_names_but_cannot_vote(self):
         self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
             self.question("q-1", "Question one?")]}]})

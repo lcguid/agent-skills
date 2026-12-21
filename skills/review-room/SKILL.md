@@ -192,7 +192,7 @@ python3 "$RR" answers --review "$REVIEW"
 
 It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
-Invited people vote for one option on each question card. A vote is advice: the leader's pick decides. Each person has one vote per card; a new vote replaces the old one. Read the votes:
+Invited people vote for one option on each question card. A vote is advice: the leader's pick decides. The leader does not vote and does not mark done; the leader picks. Each person has one vote per card; a new vote replaces the old one. Read the votes:
 
 ```bash
 python3 "$RR" votes --review "$REVIEW"

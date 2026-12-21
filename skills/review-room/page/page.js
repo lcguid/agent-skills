@@ -6,6 +6,7 @@
   var token = new URLSearchParams(location.search).get('t') || '';
   var POLL_MS = 3000;
   var me = { name: '', role: '' };
+  var myLink = '';         // the id of this reader's link, as in the "by" of what they wrote
   var can = {};            // the actions the server allows this reader, for example can.comment
   var lastComments = '';
   var lastAnswers = '';
@@ -188,11 +189,11 @@
     var tally = document.querySelector('#b-' + CSS.escape(card.id) + ' .option[data-option="' + CSS.escape(option.id) + '"] .votes');
     if (!tally) return;
     tally.textContent = '';
-    var names = votes.filter(function (v) { return v.question === card.id && v.option === option.id; })
-      .map(function (v) { return v.author; });
+    var cast = votes.filter(function (v) { return v.question === card.id && v.option === option.id; });
+    var names = cast.map(function (v) { return v.author; });
     tally.appendChild(el('span', null, !names.length ? 'No votes yet.'
       : names.length + (names.length === 1 ? ' vote: ' : ' votes: ') + names.join(', ')));
-    var mine = names.indexOf(me.name) >= 0;
+    var mine = cast.some(function (v) { return v.by === myLink; });
     if (mine) tally.appendChild(el('span', 'badge', 'Your vote'));
     if (!can.vote || mine) return;
     var button = el('button', 'vote', 'Vote for this option');
@@ -616,6 +617,7 @@
 
   function render(state) {
     me = state.me;
+    myLink = state.by;
     lastCan = state.can.join();
     can = {};
     state.can.forEach(function (action) { can[action] = true; });
