@@ -1697,6 +1697,7 @@ class ReviewServer(unittest.TestCase):
         "chat": {"leader", "claude"},
         "propose a change": {"claude"},
         "apply a change": {"leader"},
+        "ask Claude to improve a diagram": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
@@ -1710,7 +1711,8 @@ class ReviewServer(unittest.TestCase):
         return seen + [activity]
 
     def test_the_permission_matrix_allows_and_refuses_each_role_for_each_action(self):
-        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."},
+                               self.diagram("d-big", mermaid=self.MERMAID))
         _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "First."})
         cid = json.loads(body)["id"]
         invited = self.invite("Invited")
@@ -1758,6 +1760,7 @@ class ReviewServer(unittest.TestCase):
                 "chat": lambda: self.say(token, "A question."),
                 "propose a change": lambda: self.say(token, "A change.", {"blocks": [{"id": "us-1", "text": "New."}]}),
                 "apply a change": lambda: self.apply(proposal, token),
+                "ask Claude to improve a diagram": lambda: self.improve(token, "d-big"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
