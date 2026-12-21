@@ -2,8 +2,10 @@
 """A fake `gh` for the review-room tests: it never calls GitHub.
 
 It records each call (its arguments, as one JSON line) in $REVIEW_ROOM_HOME/fake-gh/calls, then
-prints $REVIEW_ROOM_HOME/fake-gh/answer and exits 0. With no answer file it fails like gh does.
-A file "sleep" holds seconds to wait first, to test a slow gh.
+prints an answer and exits 0. The answer is $REVIEW_ROOM_HOME/fake-gh/answer-<first argument> if that
+file exists (for example answer-issue for `gh issue create`), else $REVIEW_ROOM_HOME/fake-gh/answer.
+With no answer file it fails like gh does. A file "sleep" holds seconds to wait first, to test a slow gh.
+A call with `--body-file` keeps that body (read from stdin for "-") in $REVIEW_ROOM_HOME/fake-gh/body.
 """
 import json
 import os
@@ -12,16 +14,31 @@ import time
 
 here = os.path.join(os.environ["REVIEW_ROOM_HOME"], "fake-gh")
 os.makedirs(here, exist_ok=True)
+args = sys.argv[1:]
 with open(os.path.join(here, "calls"), "a", encoding="utf-8") as f:
-    f.write(json.dumps(sys.argv[1:]) + "\n")
+    f.write(json.dumps(args) + "\n")
+if "--body-file" in args[:-1]:
+    source = args[args.index("--body-file") + 1]
+    if source == "-":
+        body = sys.stdin.read()
+    else:
+        with open(source, encoding="utf-8") as f:
+            body = f.read()
+    with open(os.path.join(here, "body"), "w", encoding="utf-8") as f:
+        f.write(body)
 try:
     with open(os.path.join(here, "sleep"), encoding="utf-8") as f:
         time.sleep(float(f.read()))
 except FileNotFoundError:
     pass
-try:
-    with open(os.path.join(here, "answer"), encoding="utf-8") as f:
-        sys.stdout.write(f.read())
-except FileNotFoundError:
-    sys.stderr.write("GraphQL: Could not resolve to an Issue with the number of 9. (repository.issue)\n")
-    sys.exit(1)
+answers = [os.path.join(here, f"answer-{args[0]}")] if args else []
+answers.append(os.path.join(here, "answer"))
+for answer in answers:
+    try:
+        with open(answer, encoding="utf-8") as f:
+            sys.stdout.write(f.read())
+        sys.exit(0)
+    except FileNotFoundError:
+        pass
+sys.stderr.write("GraphQL: Could not resolve to an Issue with the number of 9. (repository.issue)\n")
+sys.exit(1)
