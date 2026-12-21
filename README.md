@@ -63,6 +63,8 @@ You:   read the PR and say "approved"
 Agent: merges it, closes #41, and deletes the branch
 ```
 
+**Review the design on a page.** When a grilling or a design review starts, the agent asks: "Do you want to follow this on a review page?" On "yes", the `review-room` skill serves a page from your machine. The page shows the document as it grows, round by round, with each question in the section it affects. You invite teammates with their own secret links; they comment and vote, and you alone decide what goes back to the agent. When you finish the review, the agent writes the spec issue that links the page, ADRs and glossary terms, and the page shows the next command: `/to-tickets <spec issue>`.
+
 ---
 
 ## Get started

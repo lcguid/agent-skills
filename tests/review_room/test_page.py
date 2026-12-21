@@ -825,5 +825,28 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("from the last update that worked", text)
         self.assertEqual(self.page("document.querySelectorAll('#tickets .ticket').length"), 3)
 
+    # The end of a review: Claude's finish command writes the spec issue, and the page shows the next step.
+
+    def test_after_finish_the_page_links_the_spec_issue_shows_the_next_command_and_takes_no_comment(self):
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "answer-issue"), "w") as f:
+            f.write("https://github.com/lcguid/agent-skills/issues/42\n")
+        spec = os.path.join(self.home, "spec.md")
+        with open(spec, "w") as f:
+            f.write("## Problem Statement\n\nReports are hard to share.\n")
+        self.wait("document.getElementById('bar').textContent.indexOf('Submit round to Claude') >= 0")
+        run("finish", "--review", self.review, "--repo", "lcguid/agent-skills", "--title", "CSV export",
+            "--body-file", spec, env=self.env)
+        shown = self.wait("!!document.querySelector('#workflow .finished') && " + self.workflow_text())
+        self.assertIn("This review is finished.", shown)
+        self.assertEqual(self.page("document.querySelector('#workflow .finished a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/42")
+        self.assertEqual(self.page("document.querySelector('#workflow .command code').textContent"), "/to-tickets 42")
+        self.wait("!own('us-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent.trim() === 'Comment'; })")
+        self.wait("document.getElementById('bar').textContent.indexOf('Submit round to Claude') < 0")
+        self.assertIn("The review is finished.", self.page("document.getElementById('round-state').textContent"))
+
+
 if __name__ == "__main__":
     unittest.main()

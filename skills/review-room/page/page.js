@@ -474,10 +474,14 @@
   function renderRoundState(state) {
     var slot = document.getElementById('round-state');
     if (!slot || !state.round) return;
-    var key = [state.comments, state.blind, state.submitted].join();
+    var key = [state.comments, state.blind, state.submitted, state.finished].join();
     if (slot.firstChild && key === shownRoundState) return;
     shownRoundState = key;
     slot.textContent = '';
+    if (state.finished) {
+      slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody comments, votes or picks now.'));
+      return;
+    }
     var said = state.submitted ? 'Round ' + state.round + ' is submitted. Comments open again in the next round.'
       : state.comments === 'closed' ? 'Comments are closed. Only the leader writes.' : 'Comments are open.';
     if (state.blind) said += ' This round is blind. Each invited person sees only their own comments.';
@@ -657,7 +661,7 @@
     bar.appendChild(doneMark);
     shownDone = '';
     renderDone(state);
-    if (!can.submit || !state.round) return;
+    if (!can.submit || !state.round || state.finished) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
     function submitted() {
@@ -1009,6 +1013,15 @@
     if (can.prepare_step) workflowButton(panel, 'Prepare the next step: ' + wf.next_name, '/api/workflow/prepare', wf.step, 'primary');
   }
 
+  // The end of the review: the spec issue that holds its result. The server built the link.
+  function renderFinished(finished) {
+    var box = el('p', 'finished', 'This review is finished. Its result is the spec issue ');
+    box.setAttribute('role', 'status');
+    box.appendChild(githubLink(finished.url, finished.repo + '#' + finished.spec + ' ' + finished.title));
+    box.appendChild(document.createTextNode('.'));
+    return box;
+  }
+
   // The workflow bar at the top of every page: the current step, and what the next step needs.
   function renderWorkflowBar(wf) {
     var panel = document.getElementById('workflow');
@@ -1022,6 +1035,7 @@
       steps.appendChild(item);
     });
     panel.appendChild(steps);
+    if (wf.finished) panel.appendChild(renderFinished(wf.finished));
     if (wf.next) renderNextStep(panel, wf);
     else panel.appendChild(el('p', 'hint', 'This is the last step of the flow.'));
     panel.hidden = false;

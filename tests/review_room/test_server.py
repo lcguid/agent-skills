@@ -672,8 +672,8 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["chat", "draft_final", "link_tickets", "propose", "read", "read_activity", "read_events",
-                          "read_final", "reply", "set_workflow"])
+                         ["chat", "draft_final", "finish", "link_tickets", "propose", "read", "read_activity",
+                          "read_events", "read_final", "reply", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -2016,6 +2016,174 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("link_tickets", self.state(self.claude)["can"])
         self.assertNotIn("link_tickets", self.state(self.leader)["can"])
 
+    # The end of a review: Claude's finish command writes the spec issue with gh, and the page shows the next step.
+
+    SPEC = "## Problem Statement\n\nReports are hard to share.\n\n## User Stories\n\n1. As the leader, I want CSV.\n"
+
+    def finish(self, *args, title="CSV export", repo="lcguid/agent-skills", body=None):
+        """Claude's finish command; return the finished process, so a test reads its refusal too."""
+        file = os.path.join(self.home, "spec.md")
+        with open(file, "w") as f:
+            f.write(self.SPEC if body is None else body)
+        return subprocess.run([sys.executable, "-I", CLI, "finish", "--review", self.review, "--repo", repo,
+                               "--title", title, "--body-file", file, *args],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+
+    def gh_creates_issue(self, text="https://github.com/lcguid/agent-skills/issues/42\n"):
+        """What the fake gh prints for `gh issue create`: the link of the new issue."""
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "answer-issue"), "w") as f:
+            f.write(text)
+
+    def issue_calls(self):
+        return [call for call in self.gh_calls() if call[:1] == ["issue"]]
+
+    def issue_body(self):
+        with open(os.path.join(self.home, "fake-gh", "body")) as f:
+            return f.read()
+
+    def finish_request(self, token=None, **fields):
+        return self.post(f"/api/finish?t={self.claude if token is None else token}",
+                         {"repo": "lcguid/agent-skills", "spec": 42, "title": "CSV export", **fields})
+
+    def test_claudes_finish_command_writes_the_spec_issue_with_gh_and_the_issue_links_the_page(self):
+        self.publish_stories()
+        self.gh_creates_issue()
+        done = self.finish()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.issue_calls(), [["issue", "create", "--repo=lcguid/agent-skills",
+                                               "--title=CSV export", "--body-file", "-"]])
+        body = self.issue_body()
+        self.assertTrue(body.startswith(self.SPEC.rstrip()))
+        self.assertIn(f"{self.base}/", body)          # the page, without a secret link
+        self.assertIn("CSV export", body)
+        for secret in [self.leader, self.claude]:
+            self.assertNotIn(secret, body)
+        shown = json.loads(done.stdout)
+        self.assertEqual(shown["finished"]["spec"], 42)
+        self.assertEqual(shown["finished"]["url"], "https://github.com/lcguid/agent-skills/issues/42")
+
+    def test_after_finish_every_reader_sees_the_spec_issue_and_the_leader_sees_the_next_command(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.gh_creates_issue()
+        self.assertEqual(self.finish().returncode, 0)
+        for token in [self.leader, self.claude, ana]:
+            flow = self.workflow(token)
+            self.assertEqual((flow["finished"]["repo"], flow["finished"]["spec"], flow["finished"]["title"]),
+                             ("lcguid/agent-skills", 42, "CSV export"))
+            self.assertEqual((flow["step"], flow["next"], flow["preparing"]), ("spec", "tickets", False))
+            self.assertEqual(flow["ready"]["command"], "/to-tickets 42")
+            self.assertEqual((flow["tickets"]["linked"], flow["tickets"]["spec"]), (True, 42))
+
+    def test_a_review_that_is_not_finished_says_so(self):
+        self.assertIsNone(self.workflow()["finished"])
+        self.assertFalse(self.state(self.leader)["finished"])
+
+    def test_a_finished_review_takes_no_new_writes_and_no_new_round(self):
+        cid = self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        self.gh_creates_issue()
+        self.assertEqual(self.finish().returncode, 0)
+        for token in [self.leader, ana]:
+            with self.subTest(token=token):
+                status, body = self.post(f"/api/comments?t={token}", {"block": "us-1", "text": "Late."})
+                self.assertEqual(status, 403)
+                self.assertIn("finished", body)
+                self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={token}", {"text": "Late."})[0], 403)
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Late."})[0], 403)
+        self.assertEqual(self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})[0], 403)
+        self.assertEqual(self.vote(ana, "csv")[0], 403)
+        self.assertEqual(self.mark_done(ana)[0], 403)
+        status, body = self.post(f"/api/rounds?t={self.leader}", self.STORIES)
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": self.state(self.leader)["round"]})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.state(self.leader)["round"], 1)
+        self.assertEqual(self.set_round(self.leader, comments="closed")[0], 409)
+        self.assertNotIn("comment", self.state(ana)["can"])
+        self.assertTrue(self.state(ana)["finished"])
+
+    def test_a_review_is_finished_once_and_a_second_finish_never_calls_gh(self):
+        self.publish_stories()
+        self.gh_creates_issue()
+        self.assertEqual(self.finish().returncode, 0)
+        again = self.finish()
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("already finished", again.stderr)
+        self.assertIn("https://github.com/lcguid/agent-skills/issues/42", again.stderr)
+        self.assertEqual(len(self.issue_calls()), 1)
+        self.assertEqual(self.finish_request(spec=43)[0], 409)
+        self.assertEqual(self.workflow()["finished"]["spec"], 42)
+
+    def test_finish_needs_a_published_round_and_then_never_calls_gh(self):
+        self.gh_creates_issue()
+        done = self.finish()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("round", done.stderr)
+        self.assertEqual(self.issue_calls(), [])
+        self.assertEqual(self.finish_request()[0], 409)
+        self.assertIsNone(self.workflow()["finished"])
+
+    def test_a_bad_repo_title_or_empty_body_is_refused_and_gh_is_never_called(self):
+        self.publish_stories()
+        self.gh_creates_issue()
+        for fields in [{"repo": "-x/y"}, {"repo": "a/b;rm -rf x"}, {"title": ""}, {"title": "Two\nlines"},
+                       {"title": "x" * 301}, {"body": "  \n"}]:
+            with self.subTest(fields):
+                done = self.finish(**fields)
+                self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.issue_calls(), [])
+        for fields in [{"repo": "a"}, {"spec": "42"}, {"spec": 0}, {"title": ""}, {"title": None}]:
+            with self.subTest(fields):
+                self.assertEqual(self.finish_request(**fields)[0], 400)
+        self.assertIsNone(self.workflow()["finished"])
+
+    def test_when_gh_fails_or_prints_no_issue_link_nothing_is_finished(self):
+        self.publish_stories()
+        done = self.finish()   # no answer: gh fails
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("gh", done.stderr)
+        for text in ["Created, maybe.\n", "https://github.com/other/place/issues/42\n",
+                     "https://github.com/lcguid/agent-skills/pull/42\n"]:
+            with self.subTest(text):
+                self.gh_creates_issue(text)
+                self.assertNotEqual(self.finish().returncode, 0)
+        self.assertIsNone(self.workflow()["finished"])
+
+    def test_when_the_server_refuses_after_gh_made_the_issue_the_command_prints_its_link(self):
+        self.publish_stories()
+        self.gh_creates_issue()
+        with open(os.path.join(self.home, "fake-gh", "sleep"), "w") as f:
+            f.write("1")
+        file = os.path.join(self.home, "spec.md")
+        with open(file, "w") as f:
+            f.write(self.SPEC)
+        command = subprocess.Popen([sys.executable, "-I", CLI, "finish", "--review", self.review, "--repo",
+                                    "lcguid/agent-skills", "--title", "CSV export", "--body-file", file],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        end = time.monotonic() + 10
+        while not self.issue_calls() and time.monotonic() < end:   # gh is now making the issue
+            time.sleep(0.05)
+        self.assertEqual(self.finish_request(spec=7)[0], 200)   # another finish wins the race
+        _, err = command.communicate(timeout=30)
+        self.assertNotEqual(command.returncode, 0)
+        self.assertIn("The spec issue exists: https://github.com/lcguid/agent-skills/issues/42", err)
+        self.assertEqual(self.workflow()["finished"]["spec"], 7)
+
+    def test_only_claude_finishes_a_review(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.finish_request(token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertIsNone(self.workflow()["finished"])
+        self.assertIn("finish", self.state(self.claude)["can"])
+        self.assertNotIn("finish", self.state(self.leader)["can"])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -2058,6 +2226,7 @@ class ReviewServer(unittest.TestCase):
         "stop waiting for the next step": {"leader"},
         "read the tickets": {"leader", "claude", "invited"},
         "submit": {"leader"},   # a submit is accepted once per round
+        "finish the review": {"claude"},   # after the writes above: a finished review takes none of them
         # Last: once linked, the timer refreshes the tickets in the background, so the leader's view
         # could change during a later action's check.
         "link the spec issue": {"claude"},
@@ -2132,6 +2301,7 @@ class ReviewServer(unittest.TestCase):
                 "read the tickets": lambda: self.get(f"/api/tickets?t={token}"),
                 "link the spec issue": lambda: self.link_spec(token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
+                "finish the review": lambda: self.finish_request(token=token),
             }
             before = self.what_the_leader_sees()
             status, _ = calls[action]()

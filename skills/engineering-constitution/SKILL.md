@@ -30,6 +30,7 @@ A portable charter of engineering practice, decomposed into focused skills. This
 |---|---|
 | Starting any work: the risk check (below) | this skill, then the next row if it applies |
 | Turning an idea into a spec and tickets | Ask the user to run `/grill-with-docs` → `/to-spec` → `/to-tickets` (only a user can start these). Without the user, grill with `mattpocock-skills:grilling` + `mattpocock-skills:domain-modeling` |
+| A grilling, PRD or design review that people should follow and comment on in a browser | `review-room` — offer it and ask first; its finish writes the spec issue, ADRs and glossary terms |
 | A hard-to-reverse decision was made; ADR, glossary term, deferred idea | `mattpocock-skills:domain-modeling`, plus Article II's house rules |
 | Picking up a ticket and shipping it | `ship-it` |
 | Committing, writing messages, automated releases | `conventional-commits-and-releases` |
