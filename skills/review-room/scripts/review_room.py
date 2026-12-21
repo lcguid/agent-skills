@@ -18,6 +18,8 @@ from urllib.parse import parse_qs, urlparse
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
 LOCK = threading.Lock()
+MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
+BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -40,15 +42,21 @@ def load(review):
 
 
 def save(review, state):
+    """Write atomically; the file holds secret links, so only the owner may read it."""
     tmp = state_path(review) + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
     os.replace(tmp, state_path(review))
 
 
 def cmd_new(args):
     review = os.path.join(home(), slug(args.project), slug(args.topic))
-    os.makedirs(review, exist_ok=True)
+    if os.path.exists(state_path(review)):
+        sys.exit(f"A review for this topic already exists: {review}\n"
+                 "Serve it with: review_room.py serve --review <that folder>")
+    os.makedirs(review, mode=0o700, exist_ok=True)
+    os.chmod(review, 0o700)
     token = secrets.token_urlsafe(18)
     save(review, {"topic": args.topic, "people": [{"name": args.leader, "role": "leader", "token": token}],
                   "rounds": []})
@@ -63,7 +71,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def person(self, query):
         token = (query.get("t") or [""])[0]
-        if not token:
+        if not token or not token.isascii():
             return None
         with LOCK:
             state = load(self.review)
@@ -74,6 +82,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -106,15 +116,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, "This link is not valid.")
         try:
             length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self.send(400, "The Content-Length header is not a number.")
+        if length > MAX_BODY:
+            self.close_connection = True
+            return self.send(413, f"The request body is larger than {MAX_BODY} bytes.")
+        try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
             return self.send(400, "The request body is not valid JSON.")
+        if not isinstance(payload, dict):
+            return self.send(400, "The request body must be a JSON object.")
         if url.path == "/api/rounds":
             if person["role"] != "leader":
                 return self.send(403, "Only the leader can publish a round.")
             blocks = payload.get("blocks")
             if not isinstance(blocks, list):
                 return self.send(400, "A round needs a list of blocks.")
+            for block in blocks:
+                if not isinstance(block, dict) or not isinstance(block.get("id"), str):
+                    return self.send(400, "Each block must be an object with a text \"id\".")
+                if block.get("type") not in BLOCK_TYPES:
+                    return self.send(400, f"Unknown block type {block.get('type')!r}; "
+                                          f"known types: {', '.join(sorted(BLOCK_TYPES))}.")
             with LOCK:
                 state = load(self.review)
                 number = len(state["rounds"]) + 1
@@ -148,7 +172,7 @@ def cmd_serve(args):
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}"
     with open(os.path.join(args.review, "server.json"), "w", encoding="utf-8") as f:
-        json.dump({"url": url, "pid": os.getpid()}, f)
+        json.dump({"url": url}, f)
     print(f"ready {url}", flush=True)
     print(f"leader {url}/?t={leader_token(args.review)}", flush=True)
     server.serve_forever()

@@ -2,6 +2,7 @@
 
 Each test starts a real server on a temporary data folder and talks to it the
 way the page and Claude's commands do. Nothing here reads the data files.
+These are medium tests: they use real processes and loopback HTTP.
 """
 import json
 import os
@@ -63,15 +64,6 @@ class ReviewServer(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
-    def test_starting_a_review_gives_the_leader_a_link_and_keeps_data_out_of_the_repo(self):
-        self.assertTrue(self.review.startswith(self.home))
-        self.assertEqual(self.leader_line, ["leader", f"{self.base}/?t={self.leader}"])
-
-    def test_the_leader_link_serves_the_page(self):
-        status, body = self.get(f"/?t={self.leader}")
-        self.assertEqual(status, 200)
-        self.assertIn("<title>", body)
-
     def post(self, path, payload):
         req = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(),
                                      headers={"Content-Type": "application/json"}, method="POST")
@@ -80,6 +72,25 @@ class ReviewServer(unittest.TestCase):
                 return r.status, r.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
+
+    def post_raw(self, path, data, length=None):
+        req = urllib.request.Request(self.base + path, data=data, method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              **({"Content-Length": str(length)} if length is not None else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_starting_a_review_gives_the_leader_a_link_and_keeps_data_out_of_the_repo(self):
+        self.assertTrue(self.review.startswith(self.home))
+        self.assertEqual(self.leader_line, ["leader", f"{self.base}/?t={self.leader}"])
+
+    def test_the_leader_link_serves_the_page(self):
+        status, body = self.get(f"/?t={self.leader}")
+        self.assertEqual(status, 200)
+        self.assertIn("<title>", body)
 
     def test_claude_publishes_a_round_and_the_page_data_shows_it(self):
         round_file = os.path.join(self.home, "round.json")
@@ -97,6 +108,35 @@ class ReviewServer(unittest.TestCase):
     def test_publishing_needs_the_leader_link(self):
         status, _ = self.post("/api/rounds?t=not-a-token", {"blocks": []})
         self.assertEqual(status, 403)
+
+    def test_starting_the_same_review_again_keeps_the_existing_one(self):
+        again = subprocess.run([sys.executable, "-I", CLI, "new", "--topic", "CSV export", "--project", "demo"],
+                               env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("already exists", again.stderr)
+        self.assertEqual(self.get(f"/?t={self.leader}")[0], 200)   # the old leader link still works
+
+    def test_review_data_is_private_to_the_user(self):
+        self.assertEqual(os.stat(self.review).st_mode & 0o777, 0o700)
+
+    def test_a_round_with_an_unknown_block_type_is_rejected(self):
+        status, body = self.post(f"/api/rounds?t={self.leader}",
+                                 {"blocks": [{"id": "x", "type": "secton", "title": "T", "text": "x"}]})
+        self.assertEqual(status, 400)
+        self.assertIn("secton", body)
+
+    def test_malformed_requests_get_a_clear_error_not_a_crash(self):
+        self.assertEqual(self.post_raw(f"/api/rounds?t={self.leader}", b"[1, 2]"), 400)
+        self.assertEqual(self.post(f"/api/rounds?t={self.leader}", {"blocks": ["not a block"]})[0], 400)
+        self.assertEqual(self.get("/?t=%C3%A9t%C3%A9")[0], 403)
+
+    def test_an_oversized_request_is_refused(self):
+        self.assertEqual(self.post_raw(f"/api/rounds?t={self.leader}", b"{}", length=10_000_000), 413)
+
+    def test_pages_carry_protective_headers(self):
+        with urllib.request.urlopen(f"{self.base}/?t={self.leader}", timeout=10) as r:
+            self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("default-src 'self'", r.headers.get("Content-Security-Policy", ""))
 
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
