@@ -50,6 +50,18 @@ def save(review, state):
     os.replace(tmp, state_path(review))
 
 
+def round_problem(blocks):
+    """Why a round cannot be published, or None."""
+    if not isinstance(blocks, list):
+        return "A round needs a list of blocks."
+    for block in blocks:
+        if not isinstance(block, dict) or not isinstance(block.get("id"), str):
+            return "Each block must be an object with a text \"id\"."
+        if block.get("type") not in BLOCK_TYPES:
+            return f"Unknown block type {block.get('type')!r}; known types: {', '.join(sorted(BLOCK_TYPES))}."
+    return None
+
+
 def cmd_new(args):
     review = os.path.join(home(), slug(args.project), slug(args.topic))
     if os.path.exists(state_path(review)):
@@ -131,14 +143,9 @@ class Handler(BaseHTTPRequestHandler):
             if person["role"] != "leader":
                 return self.send(403, "Only the leader can publish a round.")
             blocks = payload.get("blocks")
-            if not isinstance(blocks, list):
-                return self.send(400, "A round needs a list of blocks.")
-            for block in blocks:
-                if not isinstance(block, dict) or not isinstance(block.get("id"), str):
-                    return self.send(400, "Each block must be an object with a text \"id\".")
-                if block.get("type") not in BLOCK_TYPES:
-                    return self.send(400, f"Unknown block type {block.get('type')!r}; "
-                                          f"known types: {', '.join(sorted(BLOCK_TYPES))}.")
+            problem = round_problem(blocks)
+            if problem:
+                return self.send(400, problem)
             with LOCK:
                 state = load(self.review)
                 number = len(state["rounds"]) + 1
