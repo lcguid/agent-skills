@@ -15,7 +15,7 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
 LOCK = threading.Lock()
@@ -52,6 +52,10 @@ def save(review, state):
     os.replace(tmp, state_path(review))
 
 
+def latest_round(state):
+    return state["rounds"][-1] if state["rounds"] else {"number": 0, "blocks": []}
+
+
 def walk(blocks):
     """Every block of a round, sections first and then the items they hold."""
     for block in blocks:
@@ -65,16 +69,16 @@ def round_problem(blocks):
         return "A round needs a list of blocks."
     seen = set()
     for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get("id"), str):
-            return "Each block must be an object with a text \"id\"."
+        if not isinstance(block, dict) or not isinstance(block.get("id"), str) or not block["id"].strip():
+            return "Each block must be an object with a non-empty text \"id\"."
         if block.get("type") not in BLOCK_TYPES:
             return f"Unknown block type {block.get('type')!r}; known types: {', '.join(sorted(BLOCK_TYPES))}."
         items = block.get("blocks", [])
         if not isinstance(items, list):
             return f"The \"blocks\" of {block['id']!r} must be a list."
         for item in items:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                return f"Each block inside {block['id']!r} must be an object with a text \"id\"."
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+                return f"Each block inside {block['id']!r} must be an object with a non-empty text \"id\"."
             if item.get("type") not in ITEM_TYPES:
                 return (f"Unknown block type {item.get('type')!r} inside {block['id']!r}; "
                         f"known types: {', '.join(sorted(ITEM_TYPES))}.")
@@ -107,9 +111,14 @@ def text_problem(text):
     return None
 
 
+def words(text):
+    """Text with every run of white space made one space, so a quote matches across line breaks."""
+    return " ".join(str(text).split())
+
+
 def plain_text(block):
     """The words of a block that a quote may select."""
-    return " ".join(str(block.get(key) or "") for key in ("title", "text"))
+    return words(" ".join(str(block.get(key) or "") for key in ("title", "text")))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -150,7 +159,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/state":
             with LOCK:
                 state = load(self.review)
-            latest = state["rounds"][-1] if state["rounds"] else {"number": 0, "blocks": []}
+            latest = latest_round(state)
             return self.send(200, json.dumps({"topic": state["topic"], "round": latest["number"],
                                               "blocks": latest["blocks"],
                                               "me": {"name": person["name"], "role": person["role"]}}),
@@ -200,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_comment(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
-            return self.add_reply(person, match.group(1), payload)
+            return self.add_reply(person, unquote(match.group(1)), payload)
         return self.send(404, "Not found.")
 
     def add_comment(self, person, payload):
@@ -210,19 +219,19 @@ class Handler(BaseHTTPRequestHandler):
         problem = text_problem(payload.get("text"))
         if problem:
             return self.send(400, problem)
-        quote = payload.get("quote")
+        selection = payload.get("quote")
         with LOCK:
             state = load(self.review)
-            latest = state["rounds"][-1] if state["rounds"] else {"number": 0, "blocks": []}
+            latest = latest_round(state)
             block = next((b for b in walk(latest["blocks"]) if b["id"] == payload.get("block")), None)
             if block is None:
                 return self.send(400, f"There is no block {payload.get('block')!r} in round {latest['number']}.")
-            if quote is not None and (not isinstance(quote, str) or not quote.strip()
-                                      or quote.strip() not in plain_text(block)):
+            if selection is not None and (not isinstance(selection, str) or not selection.strip()
+                                          or words(selection) not in plain_text(block)):
                 return self.send(400, f"The quote is not text of block {block['id']!r}.")
             comments = state.setdefault("comments", [])
             comment = {"id": f"c{len(comments) + 1}", "block": block["id"],
-                       "quote": quote.strip() if quote else None, "author": person["name"],
+                       "quote": words(selection) if selection else None, "author": person["name"],
                        "role": person["role"], "round": latest["number"],
                        "text": payload["text"].strip(), "replies": []}
             comments.append(comment)
@@ -242,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
             if comment is None:
                 return self.send(404, f"There is no comment {comment_id!r}.")
             reply = {"author": person["name"], "role": person["role"],
-                     "round": state["rounds"][-1]["number"] if state["rounds"] else 0,
+                     "round": latest_round(state)["number"],
                      "text": payload["text"].strip()}
             comment["replies"].append(reply)
             save(self.review, state)
@@ -286,7 +295,7 @@ def cmd_comments(args):
 
 
 def cmd_reply(args):
-    call(args.review, "claude", f"/api/comments/{args.comment}/replies", {"text": args.text})
+    call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
 
 
 def cmd_serve(args):

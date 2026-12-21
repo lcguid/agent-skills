@@ -93,4 +93,4 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
 - Claude replies to comments but does not start them.
-- Comments stay on their block in later rounds. Each one shows the round it was written in.
+- Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the page.

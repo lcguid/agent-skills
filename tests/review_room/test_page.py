@@ -120,6 +120,19 @@ class ReviewPage(unittest.TestCase):
         shown = self.wait("ownText('us-1').indexOf('Any current browser.') >= 0 && ownText('us-1')")
         self.assertIn("Claude", shown)
 
+    def test_a_comment_on_an_item_that_left_the_document_stays_on_the_page(self):
+        self.write_comment("us-2", "Is this story still needed?")
+        self.wait("ownText('us-2').indexOf('Is this story still needed?') >= 0")
+        round_file = os.path.join(self.home, "round2.json")
+        with open(round_file, "w") as f:
+            json.dump({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
+                                   "blocks": [ROUND["blocks"][0]["blocks"][1]]}]}, f)
+        run("publish", "--review", self.review, "--file", round_file, env=self.env)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        shown = self.wait("(function () { var n = document.getElementById('earlier');"
+                          " return n && n.textContent.indexOf('Is this story still needed?') >= 0 && n.textContent; })()")
+        self.assertIn("us-2", shown)
+
 
 if __name__ == "__main__":
     unittest.main()

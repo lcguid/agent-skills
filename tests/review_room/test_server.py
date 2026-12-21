@@ -158,6 +158,12 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("us-1", body)
 
+    def test_a_block_with_an_empty_id_is_rejected(self):
+        for round_ in [{"blocks": [{"id": "", "type": "section", "title": "S"}]},
+                       {"blocks": [{"id": "s", "type": "section", "title": "S",
+                                    "blocks": [{"id": " ", "type": "item", "text": "a"}]}]}]:
+            self.assertEqual(self.post(f"/api/rounds?t={self.leader}", round_)[0], 400)
+
     def test_an_item_of_an_unknown_type_inside_a_section_is_rejected(self):
         status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
             {"id": "s", "type": "section", "title": "S", "blocks": [{"id": "x", "type": "itme", "text": "a"}]}]})
@@ -204,6 +210,13 @@ class ReviewServer(unittest.TestCase):
                               {"block": "us-1", "quote": "read in a browser", "text": "Also on a phone?"})
         self.assertEqual(status, 201)
         self.assertEqual(self.comments(self.leader)[0]["quote"], "read in a browser")
+
+    def test_a_quote_across_two_paragraphs_of_a_section_is_accepted(self):
+        self.post(f"/api/rounds?t={self.leader}", {"blocks": [{"id": "problem", "type": "section",
+                  "title": "Problem", "text": "First paragraph ends here.\n \n  Second one starts here."}]})
+        status, _ = self.post(f"/api/comments?t={self.leader}",
+                              {"block": "problem", "quote": "ends here.\n\nSecond one", "text": "Join them?"})
+        self.assertEqual(status, 201)
 
     def test_a_quote_that_is_not_in_the_item_is_rejected(self):
         self.publish_stories()

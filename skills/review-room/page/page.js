@@ -32,12 +32,12 @@
   function selectedQuote(node) {
     var sel = window.getSelection();
     if (!sel || sel.isCollapsed) return '';
-    function own(n) {
+    function isOwnText(n) {
       var e = n && (n.nodeType === 1 ? n : n.parentElement);
       var say = e && e.closest('.say');
       return say && say.closest('[data-block]') === node;
     }
-    return own(sel.anchorNode) && own(sel.focusNode) ? sel.toString().trim() : '';
+    return isOwnText(sel.anchorNode) && isOwnText(sel.focusNode) ? sel.toString().trim() : '';
   }
 
   // The form for a new comment on a block, or for a reply to one comment.
@@ -120,9 +120,9 @@
         s.appendChild(renderItem(b));
       }
     });
-    var own = el('div', 'section-conversation');
-    s.appendChild(own);
-    addConversation(s, own, 'Comment on this section');
+    var conversation = el('div', 'section-conversation');
+    s.appendChild(conversation);
+    addConversation(s, conversation, 'Comment on this section');
     return s;
   }
 
@@ -133,15 +133,22 @@
     return n;
   }
 
+  function renderComment(c) {
+    var card = el('article', 'comment');
+    if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
+    card.appendChild(renderMessage(c, 'message'));
+    c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply')); });
+    return card;
+  }
+
   function renderComments(comments) {
+    var shown = {};
     Array.prototype.forEach.call(document.querySelectorAll('[data-block]'), function (node) {
       var thread = node.querySelector(':scope > .thread, :scope > .section-conversation > .thread');
       thread.textContent = '';
+      shown[node.dataset.block] = true;
       comments.filter(function (c) { return c.block === node.dataset.block; }).forEach(function (c) {
-        var card = el('article', 'comment');
-        if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
-        card.appendChild(renderMessage(c, 'message'));
-        c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply')); });
+        var card = renderComment(c);
         if (me.role === 'leader') {
           var reply = el('button', 'link', 'Reply');
           reply.type = 'button';
@@ -150,6 +157,17 @@
         }
         thread.appendChild(card);
       });
+    });
+    // A comment whose block left the document in a later round stays visible here.
+    var earlier = document.getElementById('earlier');
+    earlier.textContent = '';
+    var left = comments.filter(function (c) { return !shown[c.block]; });
+    earlier.hidden = left.length === 0;
+    if (!left.length) return;
+    earlier.appendChild(el('h2', null, 'Comments on items that are no longer in the document'));
+    left.forEach(function (c) {
+      earlier.appendChild(el('p', 'hint', 'On item ' + c.block + ', round ' + c.round));
+      earlier.appendChild(renderComment(c));
     });
   }
 
@@ -170,6 +188,10 @@
     var doc = document.getElementById('doc');
     doc.textContent = '';
     state.blocks.forEach(function (b) { if (b.type === 'section') doc.appendChild(renderSection(b)); });
+    var earlier = el('section', 'block earlier');
+    earlier.id = 'earlier';
+    earlier.hidden = true;
+    doc.appendChild(earlier);
   }
 
   api('/api/state')
