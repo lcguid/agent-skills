@@ -425,6 +425,139 @@ class ReviewServer(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertIn("changes", body)
 
+    # Question cards and the leader's answers.
+
+    @staticmethod
+    def option(option_id, label, **ratings):
+        return {"id": option_id, "label": label, "example": f"For example, {label.lower()}.",
+                "weakness": f"The weakest point of {label.lower()}.",
+                "ratings": {"user_experience": 4, "correctness": 5, "risk": 3, "cost": 2, **ratings}}
+
+    def question(self, question_id="q-format", **fields):
+        return {"id": question_id, "type": "question", "title": "Which file format does the export use?",
+                "problem": "People open the export in different tools.",
+                "decide": "The file format of the export.",
+                "why": "A wrong format breaks every import.",
+                "options": [self.option("csv", "CSV"), self.option("xlsx", "Excel workbook")],
+                "recommended": "csv", "importance": "Decide carefully", **fields}
+
+    def publish_questions(self, *questions):
+        round_ = {"blocks": [{"id": "export", "type": "section", "title": "Export",
+                              "blocks": list(questions) or [self.question()]}]}
+        status, body = self.post(f"/api/rounds?t={self.leader}", round_)
+        self.assertEqual(status, 201, body)
+
+    def answers(self, token):
+        status, body = self.get(f"/api/answers?t={token}")
+        self.assertEqual(status, 200)
+        return json.loads(body)["answers"]
+
+    def test_a_question_card_is_published_with_every_field_in_its_section(self):
+        self.publish_questions()
+        [card] = self.state(self.leader)["blocks"][0]["blocks"]
+        self.assertEqual(card, self.question())
+
+    def test_a_question_card_that_misses_a_field_is_rejected_and_names_it(self):
+        for field in ["title", "problem", "decide", "why", "options", "recommended", "importance"]:
+            card = self.question()
+            del card[field]
+            status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+                {"id": "export", "type": "section", "title": "Export", "blocks": [card]}]})
+            self.assertEqual(status, 400, field)
+            self.assertIn(field, body)
+
+    def test_a_question_card_with_bad_options_is_rejected(self):
+        bad = {
+            "one option": dict(options=[self.option("csv", "CSV")]),
+            "two options with one id": dict(options=[self.option("csv", "CSV"), self.option("csv", "CSV again")]),
+            "an option without an example": dict(options=[dict(self.option("csv", "CSV"), example=""),
+                                                          self.option("xlsx", "Excel")]),
+            "an option without its weakest point": dict(options=[
+                {k: v for k, v in self.option("csv", "CSV").items() if k != "weakness"}, self.option("xlsx", "Excel")]),
+            "a rating out of range": dict(options=[self.option("csv", "CSV", risk=6), self.option("xlsx", "Excel")]),
+            "a rating that is not a number": dict(options=[self.option("csv", "CSV", cost="low"),
+                                                           self.option("xlsx", "Excel")]),
+            "a missing rating": dict(options=[dict(self.option("csv", "CSV"), ratings={"risk": 3}),
+                                              self.option("xlsx", "Excel")]),
+            "a recommendation that is not an option": dict(recommended="json"),
+            "an unknown importance": dict(importance="Urgent"),
+        }
+        for name, fields in bad.items():
+            status, _ = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+                {"id": "export", "type": "section", "title": "Export", "blocks": [self.question(**fields)]}]})
+            self.assertEqual(status, 400, name)
+
+    def test_every_importance_level_is_accepted(self):
+        for level in ["Skim", "Check", "Decide carefully", "Your call"]:
+            self.publish_questions(self.question(importance=level))
+
+    def test_the_leader_picks_an_option_and_the_pick_is_stored_with_name_and_round(self):
+        self.publish_questions()
+        self.assertEqual(self.answers(self.leader), [])
+        status, body = self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body)["option"], "xlsx")
+        self.assertEqual(self.answers(self.leader),
+                         [{"question": "q-format", "option": "xlsx", "author": "Leader", "round": 1}])
+
+    def test_a_new_pick_replaces_the_one_before(self):
+        self.publish_questions(self.question(), self.question("q-name"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-name", "option": "csv"})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
+        self.assertEqual([(a["question"], a["option"]) for a in self.answers(self.leader)],
+                         [("q-format", "csv"), ("q-name", "csv")])
+
+    def test_a_pick_must_name_a_question_of_the_round_and_one_of_its_options(self):
+        self.publish_questions()
+        self.post(f"/api/comments?t={self.leader}", {"block": "export", "text": "x"})
+        for payload in [{"question": "q-none", "option": "csv"}, {"question": "export", "option": "csv"},
+                        {"question": "q-format", "option": "json"}, {"question": "q-format"}, {}]:
+            self.assertEqual(self.post(f"/api/answers?t={self.leader}", payload)[0], 400, payload)
+        self.assertEqual(self.answers(self.leader), [])
+
+    def test_only_the_leader_picks_an_option(self):
+        self.publish_questions()
+        for token in [self.claude, "not-a-token", ""]:
+            self.assertEqual(self.post(f"/api/answers?t={token}", {"question": "q-format", "option": "csv"})[0],
+                             403)
+        self.assertEqual(self.answers(self.leader), [])
+
+    def test_the_leader_and_claude_read_the_answers_and_a_wrong_or_missing_link_does_not(self):
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
+        self.assertEqual(len(self.answers(self.leader)), 1)
+        self.assertEqual(len(self.answers(self.claude)), 1)
+        for token in ["not-a-token", ""]:
+            self.assertEqual(self.get(f"/api/answers?t={token}")[0], 403)
+
+    def test_claude_reads_the_answers_with_its_command(self):
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        [answer] = json.loads(run("answers", "--review", self.review, env=self.env))["answers"]
+        self.assertEqual((answer["question"], answer["option"]), ("q-format", "xlsx"))
+
+    def test_a_pick_stays_when_the_next_round_keeps_the_question(self):
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        self.publish_questions()
+        self.assertEqual([(a["option"], a["round"]) for a in self.answers(self.leader)], [("xlsx", 1)])
+        self.assertEqual(self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})[0],
+                         201)
+        self.assertEqual([(a["option"], a["round"]) for a in self.answers(self.leader)], [("csv", 2)])
+
+    def test_a_comment_can_quote_the_problem_of_a_question_card(self):
+        self.publish_questions()
+        status, _ = self.post(f"/api/comments?t={self.leader}",
+                              {"block": "q-format", "quote": "different tools", "text": "Which tools?"})
+        self.assertEqual(status, 201)
+
+    def test_a_comment_can_quote_the_text_of_one_option(self):
+        self.publish_questions()
+        status, _ = self.post(f"/api/comments?t={self.leader}",
+                              {"block": "q-format", "quote": "weakest point of excel", "text": "Why?"})
+        self.assertEqual(status, 201)
+
 
 if __name__ == "__main__":
     unittest.main()
