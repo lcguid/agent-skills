@@ -665,7 +665,7 @@ class ReviewServer(unittest.TestCase):
 
     def test_the_page_data_says_what_the_reader_may_do(self):
         ana = self.invite("Ana")
-        self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "read", "reply", "vote"])
+        self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_activity", "read_events", "reply"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
@@ -709,7 +709,7 @@ class ReviewServer(unittest.TestCase):
         status, body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Late."})
         self.assertIn("closed", body)
         self.assertEqual(len(self.comments(ana)), 1)   # reading still works
-        self.assertEqual(sorted(self.state(ana)["can"]), ["read"])
+        self.assertEqual(sorted(self.state(ana)["can"]), ["presence", "read"])
 
     def test_while_comments_are_closed_only_the_leader_writes(self):
         cid = self.publish_round_with_a_comment()
@@ -1067,7 +1067,7 @@ class ReviewServer(unittest.TestCase):
         "lift blind": {"leader"},
         "close comments": {"leader"},
         "reopen comments": {"leader"},
-        "say the page is open": {"leader", "claude", "invited"},
+        "say the page is open": {"leader", "invited"},
         "read votes": {"leader", "claude", "invited"},
         "vote": {"invited"},
         "mark done": {"invited"},
