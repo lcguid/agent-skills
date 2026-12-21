@@ -8,6 +8,9 @@
   var me = { name: '', role: '' };
   var can = {};            // the actions the server allows this reader, for example can.comment
   var lastComments = '';
+  var lastAnswers = '';
+  var lastCan = '';
+  var shownRoundState = '';   // what the round-state line shows now, so a poll redraws it only on a change
   var shownRound = 0;
   var newBlocks = {};
   var picks = {};          // question id -> the option id the leader picked
@@ -313,7 +316,49 @@
     });
   }
 
-  // The sticky bar: "Submit round to Claude" for the leader, and the reload notice.
+  // The state of the round, for everyone; the leader also gets the buttons that change it.
+  function renderRoundState(state) {
+    var slot = document.getElementById('round-state');
+    if (!slot || !state.round) return;
+    var key = [state.comments, state.blind, state.submitted].join();
+    if (slot.firstChild && key === shownRoundState) return;
+    shownRoundState = key;
+    slot.textContent = '';
+    var said = state.submitted ? 'Round ' + state.round + ' is submitted. Comments open again in the next round.'
+      : state.comments === 'closed' ? 'Comments are closed. Only the leader writes.' : 'Comments are open.';
+    if (state.blind) said += ' This round is blind. Each invited person sees only their own comments.';
+    slot.appendChild(el('p', null, said));
+    if (state.submitted) return;
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    function button(label, change) {
+      var b = el('button', null, label);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        change.round = state.round;
+        api('/api/round', change)
+          .then(function (now) {
+            state.comments = now.comments;
+            state.blind = now.blind;
+            renderRoundState(state);
+          })
+          .catch(function (err) { error.textContent = err.message; b.disabled = false; });
+      });
+      slot.appendChild(b);
+    }
+    if (can.close_comments) {
+      if (state.comments === 'closed') button('Reopen comments', { comments: 'open' });
+      else button('Close comments', { comments: 'closed' });
+    }
+    if (can.blind) {
+      if (state.blind) button('End blind', { blind: false });
+      else button('Make this round blind', { blind: true });
+    }
+    slot.appendChild(error);
+  }
+
+  // The sticky bar: the round state, "Submit round to Claude" for the leader, and the reload notice.
   function renderBar(state) {
     var bar = document.getElementById('bar');
     bar.textContent = '';
@@ -325,6 +370,11 @@
     next.id = 'next-question';
     bar.appendChild(next);
     renderNext();
+    var roundState = el('div', 'notice');
+    roundState.id = 'round-state';
+    roundState.setAttribute('role', 'status');
+    bar.appendChild(roundState);
+    renderRoundState(state);
     if (!can.submit || !state.round) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
@@ -349,10 +399,20 @@
   }
 
   // A page opened before Claude published a new round says so, and offers a reload.
+  // In the same round, the page follows the round state: when what the reader may do changes
+  // (comments close, or the leader submits), the page draws the round again.
   function checkRound() {
     return api('/api/state').then(function (state) {
+      if (state.round === shownRound) {
+        if (state.can.join() !== lastCan) {
+          render(state);
+          lastComments = '';
+          return refreshComments();
+        }
+        return renderRoundState(state);
+      }
       var notice = document.getElementById('reload');
-      if (state.round <= shownRound || notice.textContent) return;
+      if (state.round < shownRound || notice.textContent) return;
       notice.appendChild(el('span', null, 'Claude published round ' + state.round + '. '));
       var reload = el('button', 'primary', 'Reload');
       reload.type = 'button';
@@ -370,8 +430,28 @@
     return box;
   }
 
+  // The leader's picks. Other open pages follow a new pick without a reload.
+  function refreshAnswers() {
+    return api('/api/answers').then(function (data) {
+      var text = JSON.stringify(data.answers);
+      if (text === lastAnswers) return;
+      lastAnswers = text;
+      picks = {};
+      data.answers.forEach(function (a) { picks[a.question] = a.option; });
+      questions.forEach(function (card) {
+        var node = document.getElementById('b-' + card.id);
+        Array.prototype.forEach.call(node.querySelectorAll('input'), function (r) {
+          r.checked = r.value === picks[card.id];
+        });
+        showPick(node, card);
+      });
+      renderNext();
+    });
+  }
+
   function render(state) {
     me = state.me;
+    lastCan = state.can.join();
     can = {};
     state.can.forEach(function (action) { can[action] = true; });
     shownRound = state.round;
@@ -393,14 +473,13 @@
     renderBar(state);
   }
 
-  Promise.all([api('/api/state'), api('/api/answers')])
-    .then(function (both) {
-      both[1].answers.forEach(function (a) { picks[a.question] = a.option; });
-      render(both[0]);
-    })
+  api('/api/state')
+    .then(render)
+    .then(refreshAnswers)
     .then(refreshComments)
     .then(function () { setInterval(function () {
       refreshComments().catch(function () {});
+      refreshAnswers().catch(function () {});
       checkRound().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
