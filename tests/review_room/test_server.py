@@ -2153,6 +2153,26 @@ class ReviewServer(unittest.TestCase):
                 self.assertNotEqual(self.finish().returncode, 0)
         self.assertIsNone(self.workflow()["finished"])
 
+    def test_when_the_server_refuses_after_gh_made_the_issue_the_command_prints_its_link(self):
+        self.publish_stories()
+        self.gh_creates_issue()
+        with open(os.path.join(self.home, "fake-gh", "sleep"), "w") as f:
+            f.write("1")
+        file = os.path.join(self.home, "spec.md")
+        with open(file, "w") as f:
+            f.write(self.SPEC)
+        command = subprocess.Popen([sys.executable, "-I", CLI, "finish", "--review", self.review, "--repo",
+                                    "lcguid/agent-skills", "--title", "CSV export", "--body-file", file],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        end = time.monotonic() + 10
+        while not self.issue_calls() and time.monotonic() < end:   # gh is now making the issue
+            time.sleep(0.05)
+        self.assertEqual(self.finish_request(spec=7)[0], 200)   # another finish wins the race
+        _, err = command.communicate(timeout=30)
+        self.assertNotEqual(command.returncode, 0)
+        self.assertIn("The spec issue exists: https://github.com/lcguid/agent-skills/issues/42", err)
+        self.assertEqual(self.workflow()["finished"]["spec"], 7)
+
     def test_only_claude_finishes_a_review(self):
         self.publish_stories()
         ana = self.invite("Ana")

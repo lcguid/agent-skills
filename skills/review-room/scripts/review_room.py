@@ -534,6 +534,10 @@ def finished_problem(state):
     return None
 
 
+def already_finished(finished):
+    return f"This review is already finished. Its result is the spec issue {finished['url']}."
+
+
 def workflow_page(state):
     """The workflow bar and the Workflow tab: the step, the tickets, and the end of the review."""
     return {**workflow.view(workflow_of(state)), "tickets": tickets.view(state.get("tickets")),
@@ -1028,10 +1032,8 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             if not state["rounds"]:
                 return self.send(409, "There is no round yet. Publish the document before you finish the review.")
-            problem = finished_problem(state)
-            if problem:
-                return self.send(409, f"The review is already finished. Its result is the spec issue "
-                                      f"{finished_view(state)['url']}.")
+            if state.get("finished"):
+                return self.send(409, already_finished(finished_view(state)))
             state["finished"] = {"repo": payload["repo"], "spec": payload["spec"],
                                  "title": payload["title"].strip(), "at": now()}
             latest_round(state)["finished"] = True
@@ -1482,7 +1484,8 @@ def cmd_tickets(args):
 def cmd_finish(args):
     """End the review: write the spec issue with gh, record it on the page, and link its tickets.
 
-    The checks run before gh, so a refused finish never leaves an issue behind on GitHub.
+    The checks run before gh, so a finish that they refuse creates no issue. If the server refuses after gh
+    made the issue, the command says so and prints the issue's link, so it is not made twice.
     """
     with open(args.body_file, encoding="utf-8") as f:
         body = f.read()
@@ -1491,7 +1494,7 @@ def cmd_finish(args):
         sys.exit(problem)
     finished = json.loads(request(args.review, "claude", "/api/workflow"))["finished"]
     if finished:
-        sys.exit(f"This review is already finished. Its result is the spec issue {finished['url']}.")
+        sys.exit(already_finished(finished))
     page = json.loads(request(args.review, "claude", "/api/state"))
     if not page["round"]:
         sys.exit("There is no round yet. Publish the document before you finish the review.")
@@ -1500,8 +1503,12 @@ def cmd_finish(args):
                                     spec_issue.with_page_link(body, page["topic"], server_url(args.review) + "/"))
     if why:
         sys.exit(why)
-    request(args.review, "claude", "/api/finish", {"repo": args.repo, "spec": number, "title": title})
-    request(args.review, "claude", "/api/tickets", {"repo": args.repo, "spec": number})
+    try:
+        request(args.review, "claude", "/api/finish", {"repo": args.repo, "spec": number, "title": title})
+        request(args.review, "claude", "/api/tickets", {"repo": args.repo, "spec": number})
+    except SystemExit as e:
+        sys.exit(f"{e.code}\nThe spec issue exists: {tickets.issue_url(args.repo, number)}. "
+                 "Do not run finish again; tell the leader.")
     call(args.review, "claude", "/api/workflow")
 
 

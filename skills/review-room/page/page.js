@@ -479,7 +479,7 @@
     shownRoundState = key;
     slot.textContent = '';
     if (state.finished) {
-      slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody writes on it now.'));
+      slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody comments, votes or picks now.'));
       return;
     }
     var said = state.submitted ? 'Round ' + state.round + ' is submitted. Comments open again in the next round.'
