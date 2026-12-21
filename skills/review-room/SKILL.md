@@ -7,9 +7,9 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 ## Overview
 
-A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
+A review page shows Claude's work — a living document such as a PRD, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The workflow bar comes in a later version of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The workflow bar comes in a later version of this skill.
 
 ## When to Use
 
@@ -99,7 +99,7 @@ Write the round as a JSON file of blocks, then publish it:
 python3 "$RR" publish --review "$REVIEW" --file round.json
 ```
 
-- A section holds a `title`, an optional `text`, and optional `blocks`: `paragraph`, `item` and `question` blocks. Items that follow each other show as one list. People comment on a section, a paragraph, an item or a question card.
+- A section holds a `title`, an optional `text`, and optional `blocks`: `paragraph`, `item`, `question` and `diagram` blocks. Items that follow each other show as one list. People comment on a section, a paragraph, an item, a question card or a diagram.
 - Give every block a stable `id`, unique in the round. Keep the same `id` for the same block in later rounds: comments stay on the block with that `id`. For example, user story 3 is `us-3` in every round.
 - Make each user story, decision or paragraph that people may discuss its own block. Text in a section's `text` can only get comments on the whole section.
 - Write the text in plain English, in the spirit of ASD-STE100: short sentences, active voice, a concrete example for each abstract point.
@@ -135,6 +135,21 @@ Put each open question in the section it affects, as a `question` block. Every f
 - `recommended` is the `id` of the option you recommend. The page marks it "Recommended".
 - `importance` is one of `Skim`, `Check`, `Decide carefully` or `Your call`. Use `Decide carefully` for a decision that is hard to undo.
 - Keep the same question `id` in later rounds while the question is open. The leader's pick stays with that `id`.
+
+#### Diagrams
+
+Put a diagram in the section it explains, as a `diagram` block. Read `references/diagrams.md` (next to this file) before you draw one: it has the style rules, what the server allows, and a brief for a subagent.
+
+```json
+{"id": "d-submit", "type": "diagram", "title": "How a submit wakes Claude",
+ "caption": "The server writes one line to events.log.",
+ "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 560 120\">...</svg>"}
+```
+
+- `title` is required; `caption` is optional. Give exactly one of `svg` or `mermaid`.
+- Draw by hand as SVG first. Colour each box by its role with a class, for example `class="store"`; the page gives each role its colours in the light and the dark theme. The server refuses scripts, event handlers, links, styles and colour attributes, and names what it refused.
+- Use `mermaid` only for a flowchart with more than about 15 boxes, for example `"mermaid": "flowchart LR\n  page[Page] --> server(Server):::service"`. The server draws it in the same style. Mermaid groups (`subgraph`) are not supported.
+- For a large SVG, use a subagent with the brief in `references/diagrams.md`, so the markup stays out of this session.
 
 ### 5. Close comments, or make a round blind
 
@@ -257,7 +272,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10). `apply`: the leader applied a change that you proposed (step 10).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -310,9 +325,28 @@ python3 "$RR" say --review "$REVIEW" --text "I can make story 3 clearer. Click A
 ```
 
 - Name each block of the latest round by its `id`, once. Give only the new text of the fields that change.
-- A proposal can change only these fields: of a section, `title` and `text`; of a paragraph or an item, `text`; of a question card, `title`, `problem`, `decide` and `why`. The server refuses other fields, for example `options`, `recommended` or `importance`.
+- A proposal can change only these fields: of a section, `title` and `text`; of a paragraph or an item, `text`; of a question card, `title`, `problem`, `decide` and `why`; of a diagram, `title`, `caption`, and its drawing, `svg` or `mermaid`. The server refuses other fields, for example `options`, `recommended` or `importance`.
+- A new drawing passes the same checks as a published one. Give one of `svg` or `mermaid`; it replaces the drawing of either kind. The page shows the drawing now and the drawing after Apply.
 - The page shows the text now and the text after Apply, with an Apply button. Nothing changes until the leader clicks Apply.
 - Apply changes the latest round in place, on the same link. The page marks each changed block "Updated". Comments, picks and votes stay. Another open page shows the reload bar.
 - A proposal is applied once. A proposal for an older round, or for a submitted round, cannot be applied.
 
 When the wait command prints a line with `"type": "apply"`, for example `{"n": 5, "type": "apply", "round": 2, "message": "m4", "blocks": ["us-3"], "at": "..."}`, the leader applied your proposal `m4`. Put the same new text in your round file now, so the next round keeps it. A block that keeps the applied text does not show as "New" in the next round. Then start the wait command again.
+
+### 11. Improve a diagram
+
+The leader clicks "Improve this diagram" under a Mermaid diagram. It sends a chat message that names the diagram, and the wait command prints a `chat` line with `improve`, for example `{"n": 6, "type": "chat", "round": 2, "message": "m5", "text": "Please redraw the diagram \"The flow\" (d-flow) as a clearer, hand-drawn SVG.", "improve": "d-flow", "at": "..."}`.
+
+1. Read the diagram's `mermaid` source in your round file.
+2. Redraw it as a hand-drawn SVG, with the style rules in `references/diagrams.md`. For a large diagram, give the subagent brief in that file to a subagent.
+3. Propose the new drawing in the chat. The leader sees it next to the old one, and clicks Apply:
+
+   ```json
+   {"blocks": [{"id": "d-flow", "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\">...</svg>"}]}
+   ```
+
+   ```bash
+   python3 "$RR" say --review "$REVIEW" --text "Here is a clearer drawing of the flow. Click Apply to use it." --propose change.json
+   ```
+
+4. Start the wait command again. When the `apply` line comes, put the `svg` in your round file in place of the `mermaid`.

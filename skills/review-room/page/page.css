@@ -89,3 +89,30 @@ p.entry{color:var(--muted)}
 .proposal .was{color:var(--muted);margin:0 0 2px;white-space:pre-wrap}
 .proposal .said{margin:0 0 6px;white-space:pre-wrap}
 @media (prefers-color-scheme:dark){.error{color:#f2b8b5}}
+/* Diagrams: colour by role. A drawing holds no colour of its own; these tokens give each role its
+   colours in the light and the dark theme, and the text uses the page's font. */
+:root{--d-actor:#2f4f8f;--d-actor-bg:#e6edfa;--d-service:#2e7d4f;--d-service-bg:#e5f4ea;--d-store:#9a5b0b;--d-store-bg:#fcf0de;--d-external:#5d6878;--d-external-bg:#f1f2f5;--d-accent:#b3261e;--d-accent-bg:#fde9e7;--d-box:#5d6878;--d-box-bg:#fff}
+@media (prefers-color-scheme:dark){:root{--d-actor:#8fb0ec;--d-actor-bg:#1d2a44;--d-service:#7fcf9d;--d-service-bg:#173126;--d-store:#f0b45f;--d-store-bg:#3a2a12;--d-external:#9aa4b5;--d-external-bg:#232a35;--d-accent:#f2b8b5;--d-accent-bg:#43201d;--d-box:#9aa4b5;--d-box-bg:#1a1f28}}
+.diagram{margin:0 0 12px}
+.diagram-title{font-weight:600}
+.drawing{overflow-x:auto;margin:6px 0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--surface)}
+.drawing svg{display:block;max-width:100%;height:auto;margin:0 auto;font-family:inherit;font-size:14px}
+.drawing :is(rect,circle,ellipse,polygon,polyline,path){fill:none;stroke:var(--ink);stroke-width:1.5}
+.drawing line{stroke:var(--ink);stroke-width:1.5}
+.drawing text,.drawing tspan{fill:var(--ink);stroke:none}
+.drawing .actor{fill:var(--d-actor-bg);stroke:var(--d-actor)}
+.drawing .service{fill:var(--d-service-bg);stroke:var(--d-service)}
+.drawing .store{fill:var(--d-store-bg);stroke:var(--d-store)}
+.drawing .external{fill:var(--d-external-bg);stroke:var(--d-external);stroke-dasharray:5 4}
+.drawing .accent{fill:var(--d-accent-bg);stroke:var(--d-accent)}
+.drawing .box{fill:var(--d-box-bg);stroke:var(--d-box)}
+.drawing .line{fill:none;stroke:var(--muted);stroke-width:1.5}
+.drawing .dashed{stroke-dasharray:6 4}
+.drawing .thick{stroke-width:3}
+.drawing .arrowhead{fill:var(--muted);stroke:none}
+.drawing .paper{fill:var(--surface);stroke:none}
+.drawing .muted{fill:var(--muted)}
+.drawing .strong{font-weight:600}
+.drawing .small{font-size:12px}
+.caption{color:var(--muted);font-size:14px}
+.diagram .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0}
