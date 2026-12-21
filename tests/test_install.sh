@@ -54,10 +54,13 @@ assert_file_exists "$PROJ2/.claude/skills/cloud-delivery-aks/SKILL.md"
 # whatever repo it lands in. Both modes must carry those along.
 assert_file_exists "$PROJ/.claude/skills/engineering-constitution/templates/CODING_STANDARDS.md"
 assert_file_exists "$HOME/.claude/skills/engineering-constitution/templates/CODING_STANDARDS.md"
+# review-room serves its page from files next to its script.
+assert_file_exists "$PROJ/.claude/skills/review-room/page/index.html"
+assert_file_exists "$PROJ/.claude/skills/review-room/page/page.js"
 
-# Any bundled script keeps its executable bit in a project install, and uses
-# bash alone: these ship into arbitrary repos (no yq/jq/just).
-for src in "$REPO_ROOT"/skills/*/scripts/*.sh; do
+# Any bundled script keeps its executable bit in a project install, and needs
+# no extra tooling: these ship into arbitrary repos (no yq/jq/just).
+for src in "$REPO_ROOT"/skills/*/scripts/*; do
   [[ -e "$src" ]] || continue
   rel=${src#"$REPO_ROOT"/skills/}
   if [[ -x "$PROJ/.claude/skills/$rel" ]]; then _pass; else _fail "project install lost the executable bit on $rel"; fi
