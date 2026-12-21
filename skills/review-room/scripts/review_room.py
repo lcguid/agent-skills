@@ -306,15 +306,31 @@ def invited_people(state):
     return [p for p in state["people"] if p["role"] == "invited"]
 
 
-def current_answers(state):
-    """The leader's picks for the question cards of the latest round.
+def on_current_cards(state, records):
+    """The records (picks) that name an option of a question card in the latest round.
 
-    A pick is kept when a card leaves the round, and it counts again if the card
-    comes back; a pick of an option that the card no longer has does not count.
+    A record is kept when a card leaves the round, and it counts again if the card
+    comes back; a record of an option that the card no longer has does not count.
     """
     options = {b["id"]: {o["id"] for o in b["options"]}
                for b in walk(latest_round(state)["blocks"]) if b["type"] == "question"}
-    return [a for a in state.get("answers", []) if a["option"] in options.get(a["question"], ())]
+    return [r for r in records if r["option"] in options.get(r["question"], ())]
+
+
+def current_answers(state):
+    """The leader's picks for the question cards of the latest round."""
+    return on_current_cards(state, state.get("answers", []))
+
+
+def chosen_option(round_, payload):
+    """The question card and option that a pick names in this round, or (None, why it is not usable)."""
+    card = next((b for b in walk(round_["blocks"])
+                 if b["id"] == payload.get("question") and b["type"] == "question"), None)
+    if card is None:
+        return None, f"There is no question {payload.get('question')!r} in round {round_['number']}."
+    if payload.get("option") not in [o["id"] for o in card["options"]]:
+        return None, f"Question {card['id']!r} has no option {payload.get('option')!r}."
+    return card, None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -556,12 +572,9 @@ class Handler(BaseHTTPRequestHandler):
             if not self.allowed(person, "pick", state):
                 return None
             latest = latest_round(state)
-            card = next((b for b in walk(latest["blocks"])
-                         if b["id"] == payload.get("question") and b["type"] == "question"), None)
-            if card is None:
-                return self.send(400, f"There is no question {payload.get('question')!r} in round {latest['number']}.")
-            if payload.get("option") not in [o["id"] for o in card["options"]]:
-                return self.send(400, f"Question {card['id']!r} has no option {payload.get('option')!r}.")
+            card, problem = chosen_option(latest, payload)
+            if problem:
+                return self.send(400, problem)
             answer = {"question": card["id"], "option": payload["option"], "author": person["name"],
                       "round": latest["number"]}
             answers = state.setdefault("answers", [])
