@@ -41,7 +41,14 @@ PERMISSIONS = {
     "pick": ({"leader"}, "Only the leader picks an option."),
     "submit": ({"leader"}, "Only the leader can submit a round to Claude."),
     "invite": ({"leader"}, "Only the leader can make, list or revoke invite links."),
+    "close_comments": ({"leader"}, "Only the leader can close or reopen comments."),
+    "blind": ({"leader"}, "Only the leader can make a round blind."),
 }
+# The writes that the state of the latest round limits, on top of the table above. One rule for all:
+# an open round takes them from every role the table allows; a closed round takes them from the
+# leader only; a submitted round takes them from nobody, until Claude publishes the next round.
+ROUND_WRITES = {"comment", "reply", "pick"}
+COMMENT_STATES = ("open", "closed")
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -240,9 +247,39 @@ def plain_text(block):
     return words(" ".join(str(part or "") for part in parts))
 
 
-def may(person, action):
-    """True when the permission table lets this person's role do the action."""
-    return person["role"] in PERMISSIONS[action][0]
+def refusal(person, action, round_):
+    """Why this person may not do the action in this round (the latest one), or None when they may."""
+    roles, message = PERMISSIONS[action]
+    if person["role"] not in roles:
+        return message
+    if action in ROUND_WRITES:
+        if round_.get("submitted"):
+            return (f"Round {round_['number']} is submitted. "
+                    "You can write again when Claude publishes the next round.")
+        if round_.get("comments") == "closed" and person["role"] != "leader":
+            return f"The leader closed comments for round {round_['number']}. You can still read the page."
+    return None
+
+
+def may(person, action, round_):
+    return refusal(person, action, round_) is None
+
+
+def round_state(round_):
+    """What every reader sees of the state of a round."""
+    return {"round": round_["number"], "comments": round_.get("comments", "open"),
+            "blind": bool(round_.get("blind")), "submitted": bool(round_.get("submitted"))}
+
+
+def visible_comments(state, person):
+    """The comments this person receives. In a blind round, an invited person receives only the
+    conversations they started, without the replies of other invited people."""
+    comments = state.get("comments", [])
+    if person["role"] != "invited" or not latest_round(state).get("blind"):
+        return comments
+    me = link_id(person)
+    return [dict(c, replies=[r for r in c["replies"] if r["role"] != "invited" or r["by"] == me])
+            for c in comments if c["by"] == me]
 
 
 def link_id(person):
@@ -280,11 +317,17 @@ class Handler(BaseHTTPRequestHandler):
         person = next((p for p in state["people"] if secrets.compare_digest(p["token"], token)), None)
         return None if person is None or person.get("revoked") else person   # a revoked link can do nothing
 
-    def allowed(self, person, action):
-        """True when the person may do the action; otherwise send the refusal and return False."""
-        if may(person, action):
+    def allowed(self, person, action, state=None):
+        """True when the person may do the action; otherwise send the refusal and return False.
+
+        A write that the round's state limits (ROUND_WRITES) needs the review state, read under LOCK.
+        """
+        if action in ROUND_WRITES and state is None:
+            raise ValueError(f"{action!r} needs the review state")
+        message = refusal(person, action, latest_round(state) if state else {})
+        if message is None:
             return True
-        self.send(403, PERMISSIONS[action][1])
+        self.send(403, message)
         return False
 
     def send(self, code, body, ctype="text/plain; charset=utf-8"):
@@ -315,13 +358,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             latest = latest_round(state)
-            return self.send(200, json.dumps({"topic": state["topic"], "round": latest["number"],
+            return self.send(200, json.dumps({"topic": state["topic"], **round_state(latest),
                                               "blocks": latest["blocks"],
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
-                                              "submitted": bool(latest.get("submitted")),
                                               "me": {"name": person["name"], "role": person["role"]},
-                                              "can": sorted(a for a in PERMISSIONS if may(person, a))}),
+                                              "can": sorted(a for a in PERMISSIONS if may(person, a, latest))}),
                              "application/json")
         if url.path == "/api/events":
             if not self.allowed(person, "read_events"):
@@ -336,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
                              "application/json")
         if url.path == "/api/comments":
             with LOCK:
-                comments = load(self.review).get("comments", [])
+                comments = visible_comments(load(self.review), person)
             return self.send(200, json.dumps({"comments": comments}), "application/json")
         if url.path == "/api/answers":
             with LOCK:
@@ -388,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(201, json.dumps({"round": number}), "application/json")
         if url.path == "/api/submit":
             return self.submit(person, payload)
+        if url.path == "/api/round":
+            return self.set_round_state(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
         if url.path == "/api/answers":
@@ -425,6 +469,37 @@ class Handler(BaseHTTPRequestHandler):
             event = append_event(self.review, {"type": "submit", "round": latest["number"]})
         return self.send(201, json.dumps(event), "application/json")
 
+    def set_round_state(self, person, payload):
+        """The leader closes or reopens comments, or makes the round blind or lifts it, for the round they read."""
+        changes = {key: payload[key] for key in ("comments", "blind") if key in payload}
+        if not changes:
+            return self.send(400, "Say what to change: \"comments\" (open or closed), \"blind\" (true or false), or both.")
+        if "comments" in changes and not self.allowed(person, "close_comments"):
+            return None
+        if "blind" in changes and not self.allowed(person, "blind"):
+            return None
+        if changes.get("comments", "open") not in COMMENT_STATES:
+            return self.send(400, "\"comments\" must be \"open\" or \"closed\".")
+        if not isinstance(changes.get("blind", False), bool):
+            return self.send(400, "\"blind\" must be true or false.")
+        number = payload.get("round")
+        if not isinstance(number, int) or isinstance(number, bool):
+            return self.send(400, "A change of the round state needs the \"round\" number that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            if not state["rounds"]:
+                return self.send(409, "There is no round yet.")
+            latest = latest_round(state)
+            if number != latest["number"]:
+                return self.send(409, f"Claude published round {latest['number']} after round {number}. "
+                                      "Reload the page and read it first.")
+            if latest.get("submitted"):
+                return self.send(409, f"Round {latest['number']} is submitted. "
+                                      "Change the state of the next round when Claude publishes it.")
+            latest.update(changes)
+            save(self.review, state)
+        return self.send(200, json.dumps(round_state(latest)), "application/json")
+
     def add_invite(self, person, payload):
         """The leader invites one named person: a new secret link that acts under that name."""
         if not self.allowed(person, "invite"):
@@ -461,10 +536,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def pick(self, person, payload):
         """The leader picks one option of a question card in the latest round; a new pick replaces the old one."""
-        if not self.allowed(person, "pick"):
-            return None
         with LOCK:
             state = load(self.review)
+            if not self.allowed(person, "pick", state):
+                return None
             latest = latest_round(state)
             card = next((b for b in walk(latest["blocks"])
                          if b["id"] == payload.get("question") and b["type"] == "question"), None)
@@ -482,14 +557,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
-        if not self.allowed(person, "comment"):
-            return None
         problem = text_problem(payload.get("text"))
-        if problem:
-            return self.send(400, problem)
         selection = payload.get("quote")
         with LOCK:
             state = load(self.review)
+            if not self.allowed(person, "comment", state):
+                return None
+            if problem:
+                return self.send(400, problem)
             latest = latest_round(state)
             block = next((b for b in walk(latest["blocks"]) if b["id"] == payload.get("block")), None)
             if block is None:
@@ -509,16 +584,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_reply(self, person, comment_id, payload):
         """A reply in the conversation of one comment, from anyone whose role may reply."""
-        if not self.allowed(person, "reply"):
-            return None
         problem = text_problem(payload.get("text"))
-        if problem:
-            return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            comment = next((c for c in state.get("comments", []) if c["id"] == comment_id), None)
-            if comment is None:
+            if not self.allowed(person, "reply", state):
+                return None
+            if problem:
+                return self.send(400, problem)
+            # A comment that this person does not receive (in a blind round) is not there for them.
+            if comment_id not in {c["id"] for c in visible_comments(state, person)}:
                 return self.send(404, f"There is no comment {comment_id!r}.")
+            comment = next(c for c in state["comments"] if c["id"] == comment_id)
             reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
                      "round": latest_round(state)["number"],
                      "text": payload["text"].strip()}
@@ -585,6 +661,16 @@ def cmd_invites(args):
 def cmd_revoke(args):
     invited = json.loads(request(args.review, "leader", f"/api/invites/{quote(args.id, safe='')}/revoke", {}))
     print(json.dumps(with_link(args.review, invited), ensure_ascii=False))
+
+
+def cmd_round(args):
+    """Close or reopen comments, or make the latest round blind or lift it, as the leader asks."""
+    payload = {"round": json.loads(request(args.review, "leader", "/api/state"))["round"]}
+    if args.comments:
+        payload["comments"] = args.comments
+    if args.blind:
+        payload["blind"] = args.blind == "on"
+    call(args.review, "leader", "/api/round", payload)
 
 
 def cmd_comments(args):
@@ -659,6 +745,11 @@ def main(argv=None):
     p.add_argument("--review", required=True)
     p.add_argument("--id", required=True, help="the invite id from the invites command, for example i2")
     p.set_defaults(func=cmd_revoke)
+    p = sub.add_parser("round", help="close or reopen comments, or make the latest round blind (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--comments", choices=COMMENT_STATES, help="open: everyone writes; closed: only the leader")
+    p.add_argument("--blind", choices=("on", "off"), help="on: each invited person sees only their own comments")
+    p.set_defaults(func=cmd_round)
     p = sub.add_parser("comments", help="print every comment and its replies as JSON (Claude's command)")
     p.add_argument("--review", required=True)
     p.set_defaults(func=cmd_comments)
