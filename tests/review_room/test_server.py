@@ -567,6 +567,168 @@ class ReviewServer(unittest.TestCase):
                               {"block": "q-format", "quote": "weakest point of excel", "text": "Why?"})
         self.assertEqual(status, 201)
 
+    # Invited people: a secret link per person, made and revoked by Claude's commands for the leader.
+
+    def invite(self, name):
+        """Claude's invite command; return the token of the new link."""
+        invited = json.loads(run("invite", "--review", self.review, "--name", name, env=self.env))
+        self.assertTrue(invited["link"].startswith(f"{self.base}/?t="), invited)
+        return invited["link"].split("?t=", 1)[1]
+
+    def invites(self):
+        status, body = self.get(f"/api/invites?t={self.leader}")
+        self.assertEqual(status, 200)
+        return json.loads(body)["invites"]
+
+    def test_the_invite_command_makes_a_link_that_reads_the_page_under_the_persons_name(self):
+        ana = self.invite("Ana")
+        self.assertEqual(self.get(f"/?t={ana}")[0], 200)
+        self.assertEqual(self.state(ana)["me"], {"name": "Ana", "role": "invited"})
+
+    def test_an_invite_needs_a_name_that_is_not_empty_and_not_too_long(self):
+        for name in ["", "   ", None, 7, "A" * 61, "Ana\nBen"]:
+            status, _ = self.post(f"/api/invites?t={self.leader}", {"name": name})
+            self.assertEqual(status, 400, name)
+        self.assertEqual(self.post(f"/api/invites?t={self.leader}", {"name": "  Ana Lima  "})[0], 201)
+        self.assertEqual([g["name"] for g in self.invites()], ["Ana Lima"])
+
+    def test_an_invite_cannot_take_the_name_of_a_person_who_has_a_link(self):
+        self.invite("Ana")
+        for name in ["Ana", "ana", "Leader", "CLAUDE"]:
+            status, body = self.post(f"/api/invites?t={self.leader}", {"name": name})
+            self.assertEqual(status, 409, name)
+            self.assertIn("already", body)
+
+    def test_the_invites_command_lists_each_invited_person_with_link_and_state(self):
+        ana = self.invite("Ana")
+        self.invite("Ben")
+        listed = json.loads(run("invites", "--review", self.review, env=self.env))["invites"]
+        self.assertEqual([(g["id"], g["name"], g["revoked"]) for g in listed],
+                         [("i1", "Ana", False), ("i2", "Ben", False)])
+        self.assertEqual(listed[0]["link"], f"{self.base}/?t={ana}")
+        self.assertNotIn("token", listed[0])
+
+    def test_the_revoke_command_stops_a_link_at_once_and_keeps_the_persons_comments(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.assertEqual(self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Kept after revoke"})[0], 201)
+        revoked = json.loads(run("revoke", "--review", self.review, "--id", "i1", env=self.env))
+        self.assertEqual((revoked["name"], revoked["revoked"]), ("Ana", True))
+        self.assertIn("revoked_at", revoked)
+        self.assertEqual(self.get(f"/?t={ana}")[0], 403)
+        self.assertEqual(self.get(f"/api/state?t={ana}")[0], 403)
+        self.assertEqual([(c["author"], c["text"]) for c in self.comments(self.leader)],
+                         [("Ana", "Kept after revoke")])
+        self.assertEqual([g["revoked"] for g in self.invites()], [True])
+
+    def test_revoking_an_unknown_invite_is_not_found_and_revoking_twice_changes_nothing(self):
+        self.assertEqual(self.post(f"/api/invites/i9/revoke?t={self.leader}", {})[0], 404)
+        self.invite("Ana")
+        _, first = self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        status, second = self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(first)["revoked_at"], json.loads(second)["revoked_at"])
+
+    def test_after_a_revoke_the_name_can_be_invited_again_with_a_new_link(self):
+        old = self.invite("Ana")
+        self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        new = self.invite("Ana")
+        self.assertNotEqual(old, new)
+        self.assertEqual(self.get(f"/?t={old}")[0], 403)
+        self.assertEqual(self.state(new)["me"]["name"], "Ana")
+
+    def test_an_invited_person_comments_and_replies_under_their_own_name(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        status, body = self.post(f"/api/comments?t={ana}",
+                                 {"block": "us-1", "text": "Phones too?", "author": "Leader", "role": "leader"})
+        self.assertEqual(status, 201)
+        cid = json.loads(body)["id"]
+        self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Yes."})
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={ana}", {"text": "Thanks.", "author": "Ben"})[0], 201)
+        [comment] = self.comments(ana)
+        self.assertEqual((comment["author"], comment["role"], comment["text"]), ("Ana", "invited", "Phones too?"))
+        self.assertEqual([(r["author"], r["text"]) for r in comment["replies"]], [("Claude", "Yes."), ("Ana", "Thanks.")])
+
+    def test_the_page_data_says_what_the_reader_may_do(self):
+        ana = self.invite("Ana")
+        self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "read", "reply"])
+        self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_events", "reply"])
+        self.assertIn("submit", self.state(self.leader)["can"])
+        self.assertIn("pick", self.state(self.leader)["can"])
+
+    def test_pages_do_not_send_the_secret_link_to_other_sites(self):
+        with urllib.request.urlopen(f"{self.base}/?t={self.leader}", timeout=10) as r:
+            self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
+
+    # The permission matrix: every role and every action that exists, allow and deny.
+    # A refused request gets 403 and changes nothing that the leader can see.
+
+    ROLES = ["leader", "claude", "invited", "revoked", "wrong link", "no link"]
+    ALLOWED = {   # action -> the roles that may do it; every other role is refused
+        "open the page": {"leader", "claude", "invited"},
+        "read the round": {"leader", "claude", "invited"},
+        "read comments": {"leader", "claude", "invited"},
+        "read answers": {"leader", "claude", "invited"},
+        "comment": {"leader", "invited"},
+        "reply": {"leader", "claude", "invited"},
+        "read the event log": {"leader", "claude"},
+        "pick an option": {"leader"},
+        "publish a round": {"leader"},
+        "list invites": {"leader"},
+        "invite": {"leader"},
+        "revoke an invite": {"leader"},
+        "submit": {"leader"},   # last: a submit is accepted once per round
+    }
+
+    def what_the_leader_sees(self):
+        return [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
+            ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
+            ("/api/invites", "")]]
+
+    def test_the_permission_matrix_allows_and_refuses_each_role_for_each_action(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "First."})
+        cid = json.loads(body)["id"]
+        invited = self.invite("Invited")
+        revoked = self.invite("Revoked")
+        self.post(f"/api/invites/i2/revoke?t={self.leader}", {})
+        tokens = {"leader": self.leader, "claude": self.claude, "invited": invited, "revoked": revoked,
+                  "wrong link": "not-a-token", "no link": ""}
+        names = iter(f"Guest {n}" for n in range(100))
+
+        def act(action, token):
+            if action == "revoke an invite":   # a fresh link to revoke on each call
+                target = json.loads(self.post(f"/api/invites?t={self.leader}", {"name": next(names)})[1])["id"]
+            calls = {
+                "open the page": lambda: self.get(f"/?t={token}"),
+                "read the round": lambda: self.get(f"/api/state?t={token}"),
+                "read comments": lambda: self.get(f"/api/comments?t={token}"),
+                "read answers": lambda: self.get(f"/api/answers?t={token}"),
+                "comment": lambda: self.post(f"/api/comments?t={token}", {"block": "us-1", "text": "x"}),
+                "reply": lambda: self.post(f"/api/comments/{cid}/replies?t={token}", {"text": "x"}),
+                "read the event log": lambda: self.get(f"/api/events?t={token}&after=0"),
+                "pick an option": lambda: self.post(f"/api/answers?t={token}", {"question": "q-format", "option": "csv"}),
+                "publish a round": lambda: self.post(f"/api/rounds?t={token}", {"blocks": self.state(self.leader)["blocks"]}),
+                "list invites": lambda: self.get(f"/api/invites?t={token}"),
+                "invite": lambda: self.post(f"/api/invites?t={token}", {"name": next(names)}),
+                "revoke an invite": lambda: self.post(f"/api/invites/{target}/revoke?t={token}", {}),
+                "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
+            }
+            before = self.what_the_leader_sees()
+            status, _ = calls[action]()
+            return status, before, self.what_the_leader_sees()
+
+        for action, allowed in self.ALLOWED.items():
+            for role in sorted(self.ROLES, key=lambda r: r in allowed):   # refused roles first
+                with self.subTest(action=action, role=role):
+                    status, before, after = act(action, tokens[role])
+                    if role in allowed:
+                        self.assertIn(status, (200, 201))
+                    else:
+                        self.assertEqual(status, 403)
+                        self.assertEqual(before, after)
+
 
 if __name__ == "__main__":
     unittest.main()
