@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """review-room diagrams: check a hand-drawn SVG against an allowlist, and draw a Mermaid flowchart.
 
 Python 3, standard library only. Both kinds give the page a drawing as plain data, not markup:
