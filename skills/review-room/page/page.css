@@ -142,3 +142,10 @@ p.entry{color:var(--muted)}
 .flow-steps li{margin:0 0 12px}
 .flow-steps h3 .badge{margin:0 0 0 8px;vertical-align:middle}
 .flow-steps p.label{margin:4px 0 0;font-size:13px;font-weight:600;color:var(--muted)}
+.tickets{margin-top:24px;border-top:1px solid var(--line);padding-top:8px}
+.ticket-list{list-style:none;margin:0 0 8px;padding:0}
+.ticket{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin:0 0 6px;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+.ticket a{color:var(--accent);overflow-wrap:anywhere}
+.ticket .ticket-state{margin:0;min-width:84px;text-align:center}
+.ticket[data-state=open] .ticket-state,.ticket[data-state=closed] .ticket-state{background:none;border:1px solid var(--muted);color:var(--muted)}
+.ticket[data-state=in_progress] .ticket-state{background:none;border:1px solid var(--accent);color:var(--accent)}

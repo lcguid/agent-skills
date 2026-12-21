@@ -13,10 +13,12 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import time
 import urllib.request
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI = os.path.join(REPO, "skills", "review-room", "scripts", "review_room.py")
+FAKE_GH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_gh")
 
 
 def run(*args, env):
@@ -39,7 +41,10 @@ def read_line(stream, timeout=10):
 class ReviewServer(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="review-room-test-")
-        self.env = dict(os.environ, REVIEW_ROOM_HOME=self.home)
+        # A fake gh comes first on the PATH, so no test ever calls GitHub. The ticket tracker refreshes
+        # often and gives up on a slow gh soon, so a test sees a refresh without a long wait.
+        self.env = dict(os.environ, REVIEW_ROOM_HOME=self.home, PATH=FAKE_GH + os.pathsep + os.environ["PATH"],
+                        REVIEW_ROOM_TICKETS_S="0.2", REVIEW_ROOM_GH_TIMEOUT_S="1")
         started = json.loads(run("new", "--topic", "CSV export", "--project", "demo", env=self.env))
         self.review = started["review"]
         self.leader = started["leader_token"]
@@ -667,8 +672,8 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["chat", "draft_final", "propose", "read", "read_activity", "read_events", "read_final",
-                          "reply", "set_workflow"])
+                         ["chat", "draft_final", "link_tickets", "propose", "read", "read_activity", "read_events",
+                          "read_final", "reply", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -1829,6 +1834,188 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("set_workflow", self.state(self.claude)["can"])
         self.assertNotIn("prepare_step", self.state(self.invite("Ana"))["can"])
 
+    # The ticket tracker: the spec issue's tickets on the Workflow tab, read from a fake gh on a timer.
+
+    @staticmethod
+    def sub_issue(number, title, state="OPEN", labels=(), prs=(), repo="lcguid/agent-skills"):
+        return {"number": number, "title": title, "state": state, "repository": {"nameWithOwner": repo},
+                "labels": {"nodes": [{"name": n} for n in labels]},
+                "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]}}
+
+    def gh_answers(self, *nodes, raw=None):
+        """What the fake gh prints from now on: the sub-issues of the spec issue, or a raw text."""
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+        text = raw if raw is not None else json.dumps(
+            {"data": {"repository": {"issue": {"subIssues": {"nodes": list(nodes)}}}}})
+        with open(os.path.join(folder, "answer"), "w") as f:
+            f.write(text)
+
+    def gh_fails(self):
+        os.remove(os.path.join(self.home, "fake-gh", "answer"))
+
+    def gh_calls(self):
+        try:
+            with open(os.path.join(self.home, "fake-gh", "calls")) as f:
+                return [json.loads(line) for line in f]
+        except FileNotFoundError:
+            return []
+
+    def link_spec(self, spec=9, repo="lcguid/agent-skills", token=None):
+        return self.post(f"/api/tickets?t={self.claude if token is None else token}", {"repo": repo, "spec": spec})
+
+    def tickets(self, token=None):
+        return self.workflow(token)["tickets"]
+
+    def tickets_when(self, check, token=None, timeout=10):
+        """The tickets as the page reads them, once check(tickets) holds; fail if it never does."""
+        end = time.monotonic() + timeout
+        while True:
+            shown = self.tickets(token)
+            if check(shown):
+                return shown
+            if time.monotonic() > end:
+                self.fail(f"the tickets never reached the expected state: {shown}")
+            time.sleep(0.05)
+
+    def test_a_review_with_no_spec_issue_lists_no_tickets_and_calls_no_gh(self):
+        self.assertEqual(self.tickets(), {"linked": False})
+        self.assertEqual(json.loads(self.get(f"/api/tickets?t={self.leader}")[1]), {"linked": False})
+        time.sleep(0.5)   # a few timer ticks
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_claudes_tickets_command_links_the_spec_and_every_reader_sees_each_ticket_with_its_state(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"),
+                        self.sub_issue(11, "Comments", labels=["enhancement", "in-progress"]),
+                        self.sub_issue(12, "Submit", labels=["in-progress"], prs=["CLOSED", "OPEN"]),
+                        self.sub_issue(13, "Questions", state="CLOSED", prs=["MERGED"]),
+                        self.sub_issue(14, "Not needed", state="CLOSED", labels=["wontfix"]),
+                        self.sub_issue(3, "Elsewhere", repo="other/place"))
+        linked = json.loads(run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "9",
+                                env=self.env))
+        self.assertEqual((linked["linked"], linked["repo"], linked["spec"]), (True, "lcguid/agent-skills", 9))
+        self.assertEqual(linked["spec_url"], "https://github.com/lcguid/agent-skills/issues/9")
+        shown = self.tickets_when(lambda t: t["list"] is not None)
+        self.assertEqual([(t["number"], t["title"], t["state"], t["state_name"]) for t in shown["list"]],
+                         [(10, "Tracer bullet", "open", "Open"), (11, "Comments", "in_progress", "In progress"),
+                          (12, "Submit", "pr_open", "PR open"), (13, "Questions", "merged", "Merged"),
+                          (14, "Not needed", "closed", "Closed"), (3, "Elsewhere", "open", "Open")])
+        self.assertEqual(shown["list"][0]["url"], "https://github.com/lcguid/agent-skills/issues/10")
+        self.assertEqual(shown["list"][5]["url"], "https://github.com/other/place/issues/3")
+        self.assertIsNotNone(shown["updated"])
+        self.assertIsNone(shown["error"])
+        ana = self.invite("Ana")
+        for token in [self.claude, ana]:
+            self.assertEqual(self.tickets(token)["list"], shown["list"])
+        self.assertEqual(json.loads(run("tickets", "--review", self.review, env=self.env))["list"], shown["list"])
+
+    def test_gh_is_called_with_an_argument_list_that_names_the_repo_and_the_spec_issue(self):
+        self.gh_answers()
+        self.link_spec(42, "some-owner/some.repo")
+        self.tickets_when(lambda t: t["list"] == [])
+        call = self.gh_calls()[0]
+        self.assertEqual(call[:2], ["api", "graphql"])
+        self.assertEqual(call[call.index("-F") + 1], "number=42")
+        pairs = [call[i + 1] for i, flag in enumerate(call) if flag == "-f"]
+        self.assertIn("owner=some-owner", pairs)
+        self.assertIn("name=some.repo", pairs)
+        self.assertIn("subIssues", next(p for p in pairs if p.startswith("query=")))
+
+    def test_the_server_refreshes_the_list_on_a_timer_with_no_claude_turn(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] and t["list"][0]["state"] == "open")
+        self.gh_answers(self.sub_issue(10, "Tracer bullet", labels=["in-progress"], prs=["OPEN"]))
+        shown = self.tickets_when(lambda t: t["list"][0]["state"] == "pr_open")
+        self.assertEqual(shown["list"][0]["state_name"], "PR open")
+
+    def test_a_failed_refresh_keeps_the_last_list_and_says_when_the_list_was_updated(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))
+        self.link_spec()
+        good = self.tickets_when(lambda t: t["list"] is not None)
+        self.gh_fails()
+        shown = self.tickets_when(lambda t: t["error"] is not None)
+        self.assertEqual((shown["list"], shown["updated"]), (good["list"], good["updated"]))
+        self.assertIn("Could not resolve to an Issue", shown["error"])
+        self.assertIsNotNone(shown["failed"])
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))   # the next good refresh clears the error
+        shown = self.tickets_when(lambda t: t["error"] is None)
+        self.assertIsNone(shown["failed"])
+
+    def test_a_failed_first_refresh_shows_the_error_and_no_list(self):
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["error"] is not None)
+        self.assertEqual((shown["list"], shown["updated"]), (None, None))
+
+    def test_an_answer_that_github_did_not_send_is_a_failed_refresh(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))
+        self.link_spec()
+        good = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        for raw, why in [("not json", "not JSON"), ("[1]", "not a JSON object"),
+                         (json.dumps({"errors": [{"message": "Bad\ncredentials"}]}), "Bad credentials"),
+                         (json.dumps({"data": {"repository": {"issue": None}}}), "does not know the spec issue")]:
+            with self.subTest(raw):
+                self.gh_answers(raw=raw)
+                shown = self.tickets_when(lambda t: t["error"] and why in t["error"])
+                self.assertEqual(shown["list"], good)
+
+    def test_untrusted_fields_from_gh_are_checked_and_each_link_is_built_by_the_server(self):
+        self.gh_answers(self.sub_issue(10, "<img src=x onerror=alert(1)>\nTwo lines" + "x" * 400),
+                        {**self.sub_issue(11, "A bad repo"), "repository": {"nameWithOwner": "evil/../../x"}},
+                        {**self.sub_issue(12, "A bad number"), "number": "12"},
+                        {**self.sub_issue(13, "A link from GitHub"), "url": "javascript:alert(1)"},
+                        "not an issue")
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        self.assertEqual([t["number"] for t in shown], [10, 13])
+        self.assertTrue(shown[0]["title"].startswith("<img src=x onerror=alert(1)> Two lines"))
+        self.assertEqual(len(shown[0]["title"]), 300)
+        self.assertEqual(shown[1]["url"], "https://github.com/lcguid/agent-skills/issues/13")
+
+    def test_a_slow_gh_never_blocks_the_page_and_times_out(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))
+        with open(os.path.join(self.home, "fake-gh", "sleep"), "w") as f:
+            f.write("3")
+        self.link_spec()
+        time.sleep(0.3)   # the refresh is now waiting for gh
+        started = time.monotonic()
+        self.assertEqual(self.tickets()["list"], None)
+        self.assertLess(time.monotonic() - started, 0.5)
+        shown = self.tickets_when(lambda t: t["error"] is not None)
+        self.assertIn("did not answer", shown["error"])
+
+    def test_a_bad_repo_or_spec_number_is_refused_and_gh_is_never_called(self):
+        for repo, spec in [("-x/y", 9), ("@file/y", 9), ("a/b;rm -rf x", 9), ("a", 9), ("a/..", 9), ("a/b/c", 9),
+                           ("../x", 9), (None, 9), ("lcguid/agent-skills", "9"), ("lcguid/agent-skills", 0),
+                           ("lcguid/agent-skills", True), ("lcguid/agent-skills", -1),
+                           ("lcguid/agent-skills", 10**12), ("lcguid/agent-skills", None)]:
+            with self.subTest(repo=repo, spec=spec):
+                self.assertEqual(self.link_spec(spec, repo)[0], 400)
+        self.assertEqual(self.tickets(), {"linked": False})
+        time.sleep(0.5)
+        self.assertEqual(self.gh_calls(), [])
+
+    def test_a_new_spec_issue_starts_a_new_list_and_the_same_one_keeps_its_list(self):
+        self.gh_answers(self.sub_issue(10, "Tracer bullet"))
+        self.link_spec(9)
+        first = self.tickets_when(lambda t: t["list"] is not None)
+        self.gh_fails()
+        self.assertEqual(self.link_spec(9)[0], 200)
+        self.assertEqual(self.tickets()["list"], first["list"])   # the same spec issue: the list stays
+        self.assertEqual(self.link_spec(20)[0], 200)
+        shown = self.tickets()
+        self.assertEqual((shown["spec"], shown["list"], shown["updated"]), (20, None, None))
+
+    def test_only_claude_links_the_spec_issue(self):
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.link_spec(token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertEqual(self.tickets(), {"linked": False})
+        self.assertIn("link_tickets", self.state(self.claude)["can"])
+        self.assertNotIn("link_tickets", self.state(self.leader)["can"])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -1869,14 +2056,18 @@ class ReviewServer(unittest.TestCase):
         "mark the next step ready": {"claude"},
         "prepare the next step": {"leader"},
         "stop waiting for the next step": {"leader"},
-        "submit": {"leader"},   # last: a submit is accepted once per round
+        "read the tickets": {"leader", "claude", "invited"},
+        "submit": {"leader"},   # a submit is accepted once per round
+        # Last: once linked, the timer refreshes the tickets in the background, so the leader's view
+        # could change during a later action's check.
+        "link the spec issue": {"claude"},
     }
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
             ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
-            ("/api/workflow", "")]]
+            ("/api/workflow", ""), ("/api/tickets", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -1938,6 +2129,8 @@ class ReviewServer(unittest.TestCase):
                 "mark the next step ready": lambda: self.ready("/to-tickets 9", token=token),
                 "prepare the next step": lambda: self.prepare("spec", token=token),
                 "stop waiting for the next step": lambda: self.post(f"/api/workflow/stop?t={token}", {"step": "spec"}),
+                "read the tickets": lambda: self.get(f"/api/tickets?t={token}"),
+                "link the spec issue": lambda: self.link_spec(token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()

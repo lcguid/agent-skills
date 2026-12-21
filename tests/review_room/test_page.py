@@ -20,6 +20,7 @@ import browser
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI = os.path.join(REPO, "skills", "review-room", "scripts", "review_room.py")
+FAKE_GH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_gh")
 BROWSER = browser.find()
 if BROWSER is None and os.environ.get("CI"):
     raise RuntimeError("no Chromium found in CI")
@@ -57,7 +58,9 @@ def read_line(stream, timeout=10):
 class ReviewPage(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="review-room-test-")
-        self.env = dict(os.environ, REVIEW_ROOM_HOME=self.home)
+        # A fake gh comes first on the PATH, so no test ever calls GitHub (see fake_gh/gh).
+        self.env = dict(os.environ, REVIEW_ROOM_HOME=self.home, PATH=FAKE_GH + os.pathsep + os.environ["PATH"],
+                        REVIEW_ROOM_TICKETS_S="0.2", REVIEW_ROOM_GH_TIMEOUT_S="1")
         started = json.loads(run("new", "--topic", "CSV export", "--project", "demo", env=self.env))
         self.review, self.leader = started["review"], started["leader_token"]
         self.server = subprocess.Popen(
@@ -784,6 +787,43 @@ class ReviewPage(unittest.TestCase):
         self.wait("document.querySelector('#workflow-tab svg rect.accent').parentNode.textContent === 'Build'")
         self.page("document.getElementById('tab-review').click(); true")
         self.wait("!document.getElementById('review-tab').hidden && document.getElementById('workflow-tab').hidden")
+
+    # The ticket tracker on the Workflow tab.
+
+    def gh_answers(self, *nodes):
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "answer"), "w") as f:
+            json.dump({"data": {"repository": {"issue": {"subIssues": {"nodes": [
+                {"number": n, "title": title, "state": "CLOSED" if prs == ["MERGED"] else "OPEN",
+                 "repository": {"nameWithOwner": "lcguid/agent-skills"}, "labels": {"nodes": []},
+                 "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]}}
+                for n, title, prs in nodes]}}}}}, f)
+
+    def test_the_workflow_tab_lists_each_ticket_with_its_state_and_a_link_and_keeps_it_after_a_failed_update(self):
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("document.getElementById('tickets').textContent.indexOf('No spec issue yet') >= 0")
+        self.gh_answers((10, "Tracer bullet", []), (11, "<img src=x onerror=alert(1)>", ["OPEN"]),
+                        (12, "Comments", ["MERGED"]))
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "9", env=self.env)
+        self.wait("document.querySelectorAll('#tickets .ticket').length === 3")
+        shown = self.page("Array.from(document.querySelectorAll('#tickets .ticket')).map(function (t) {"
+                          " var a = t.querySelector('a'); return [t.querySelector('.ticket-state').textContent,"
+                          " a.textContent, a.getAttribute('href')]; })")
+        self.assertEqual(shown, [
+            ["Open", "#10 Tracer bullet", "https://github.com/lcguid/agent-skills/issues/10"],
+            ["PR open", "#11 <img src=x onerror=alert(1)>", "https://github.com/lcguid/agent-skills/issues/11"],
+            ["Merged", "#12 Comments", "https://github.com/lcguid/agent-skills/issues/12"]])
+        self.assertIsNone(self.page("document.querySelector('#tickets img')"))   # a title is text, never markup
+        self.assertEqual(self.page("document.querySelector('#tickets p a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/9")
+        self.assertIn("Updated", self.page("document.getElementById('tickets').textContent"))
+        os.remove(os.path.join(self.home, "fake-gh", "answer"))   # GitHub stops answering
+        self.wait("!!document.querySelector('#tickets .ticket-error')")
+        text = self.page("document.getElementById('tickets').textContent")
+        self.assertIn("The last update failed", text)
+        self.assertIn("from the last update that worked", text)
+        self.assertEqual(self.page("document.querySelectorAll('#tickets .ticket').length"), 3)
 
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # path, so name it here: it is this skill's own code, not a file from the current folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
+import tickets  # noqa: E402
 import workflow  # noqa: E402
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
@@ -30,6 +31,8 @@ WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 MAX_NAME = 60                 # characters in an invited person's name
 PRESENT_S = 10                # a page that said "I am open" this recently counts as open now (it says so every 3 s)
+TICKETS_EVERY_S = float(os.environ.get("REVIEW_ROOM_TICKETS_S") or 60)       # how often the server reads the tickets
+GH_TIMEOUT_S = float(os.environ.get("REVIEW_ROOM_GH_TIMEOUT_S") or tickets.GH_TIMEOUT_S)
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question", "diagram"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
@@ -68,6 +71,7 @@ PERMISSIONS = {
     "improve_diagram": ({"leader"}, "Only the leader asks Claude to improve a diagram."),
     "set_workflow": ({"claude"}, "Only Claude sets the workflow step, its checklist, and the command to type."),
     "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step, or stops waiting for it."),
+    "link_tickets": ({"claude"}, "Only Claude links the spec issue whose tickets the Workflow tab lists."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -511,6 +515,30 @@ def workflow_of(state):
     return state.setdefault("workflow", workflow.start())
 
 
+def track_tickets(review, wake):
+    """The ticket tracker: read the spec issue's tickets with gh on a timer, off the request path.
+
+    gh runs without LOCK, so no request waits for GitHub. A result for a spec issue that Claude changed
+    in the meantime is dropped. wake starts a refresh at once, for example when Claude links a spec issue.
+    """
+    while True:
+        wake.clear()   # before the read: a link that Claude makes during the read starts the next one at once
+        try:
+            with LOCK:
+                linked = load(review).get("tickets")
+            if linked:
+                result = tickets.fetch(linked["repo"], linked["spec"], GH_TIMEOUT_S)
+                with LOCK:
+                    state = load(review)
+                    tracker = state.get("tickets")
+                    if tracker and (tracker["repo"], tracker["spec"]) == (linked["repo"], linked["spec"]):
+                        tickets.record(tracker, result, now())
+                        save(review, state)
+        except Exception as e:   # noqa: BLE001 — the tracker must outlive one bad refresh
+            print(f"The ticket tracker skipped a refresh: {e}", file=sys.stderr, flush=True)
+        wake.wait(TICKETS_EVERY_S)
+
+
 def empty_final():
     """A final input with no text and no points: what a round has before Claude drafts or the leader writes."""
     return {"summary": "", "text": "", "covers": [], "left_out": []}
@@ -572,6 +600,7 @@ def give_statuses(state, round_):
 
 class Handler(BaseHTTPRequestHandler):
     review = None
+    wake_tracker = threading.Event()   # set it, and the ticket tracker refreshes at once
     seen = {}   # link id -> time.monotonic() of the last "the page is open" from that link; kept in memory only
 
     def log_message(self, fmt, *args):
@@ -687,8 +716,13 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/workflow":
             with LOCK:
                 state = load(self.review)
-            return self.send(200, json.dumps(workflow.view(workflow_of(state))),
+            return self.send(200, json.dumps({**workflow.view(workflow_of(state)),
+                                              "tickets": tickets.view(state.get("tickets"))}),
                              "application/json")
+        if url.path == "/api/tickets":
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(tickets.view(state.get("tickets"))), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -758,6 +792,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.prepare_step(person, payload)
         if url.path == "/api/workflow/ready":
             return self.step_ready(person, payload)
+        if url.path == "/api/tickets":
+            return self.link_tickets(person, payload)
         if url.path == "/api/workflow/stop":
             return self.stop_waiting(person, payload)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
@@ -930,6 +966,21 @@ class Handler(BaseHTTPRequestHandler):
             flow["preparing"] = False
             save(self.review, state)
         return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+
+    def link_tickets(self, person, payload):
+        """Claude names the spec issue whose sub-issues the Workflow tab lists. The tracker reads them at once."""
+        if not self.allowed(person, "link_tickets"):
+            return None
+        problem = tickets.link_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            state["tickets"] = tickets.link(state.get("tickets"), payload["repo"], payload["spec"])
+            save(self.review, state)
+            shown = tickets.view(state["tickets"])
+        self.wake_tracker.set()
+        return self.send(200, json.dumps(shown), "application/json")
 
     def apply_proposal(self, person, message_id):
         """The leader applies a change that Claude proposed: the latest round shows the new text, marked
@@ -1358,6 +1409,15 @@ def cmd_workflow(args):
     call(args.review, "claude", "/api/workflow")
 
 
+def cmd_tickets(args):
+    """Link the spec issue whose tickets the Workflow tab lists, then print the tickets as the page shows them."""
+    if (args.spec is None) != (args.repo is None):
+        sys.exit("Give --spec and --repo together, for example: --repo lcguid/agent-skills --spec 9")
+    if args.spec is not None:
+        request(args.review, "claude", "/api/tickets", {"repo": args.repo, "spec": args.spec})
+    call(args.review, "claude", "/api/tickets")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -1392,6 +1452,7 @@ def cmd_serve(args):
         json.dump({"url": url}, f)
     print(f"ready {url}", flush=True)
     print(f"leader {url}/?t={token_of(args.review, 'leader')}", flush=True)
+    threading.Thread(target=track_tickets, args=(args.review, Handler.wake_tracker), daemon=True).start()
     server.serve_forever()
 
 
@@ -1469,6 +1530,12 @@ def main(argv=None):
                                                       "for example \"/to-spec\"")
     p.add_argument("--note", help="with --ready: one line that says what you prepared")
     p.set_defaults(func=cmd_workflow)
+    p = sub.add_parser("tickets", help="link the spec issue whose tickets the Workflow tab lists; print the "
+                                       "tickets as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--repo", help="the GitHub repository of the spec issue, as owner/name")
+    p.add_argument("--spec", type=int, help="the number of the spec issue, for example 9")
+    p.set_defaults(func=cmd_tickets)
     p = sub.add_parser("wait", help="wait for the leader's next submit, chat message or \"Prepare the next "
                                     "step\" and print it (Claude's command)")
     p.add_argument("--review", required=True)
