@@ -48,6 +48,9 @@ PERMISSIONS = {
     "done": ({"invited"}, "Only invited people mark that they are done reviewing."),
     "presence": ({"leader", "invited"}, "Only the leader and invited people have a page that can be open."),
     "read_activity": ({"leader", "claude"}, "Only the leader and Claude can read the activity and who is done."),
+    "read_final": ({"leader", "claude"}, "Only the leader and Claude can read the final input."),
+    "draft_final": ({"claude"}, "Only Claude drafts the final input. The leader edits it."),
+    "edit_final": ({"leader"}, "Only the leader can edit the final input."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -58,6 +61,7 @@ WRITERS_WHILE = {
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
 }
 COMMENT_STATES = ("open", "closed")
+LEFT_OUT_STATES = ("open", "added", "dismissed")   # a left-out point is undecided, in the final input, or not
 # The roles that read every comment of a blind round. Every other role reads only what it wrote there.
 SEES_BLIND_ROUNDS = {"leader", "claude"}
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
@@ -360,6 +364,98 @@ def log_activity(state, kind, record, **fields):
                                              "round": record["round"], **fields, "at": record["at"]})
 
 
+def round_comments(state, number):
+    """The comments written in this round. The left-out check and the comment statuses look at these."""
+    return [c for c in state.get("comments", []) if c["round"] == number]
+
+
+def stale_round(state, number):
+    """Why the round that a request names is not the latest round, or None. A 409 problem."""
+    if not state["rounds"]:
+        return "There is no round yet."
+    latest = latest_round(state)
+    if number != latest["number"]:
+        return (f"Claude published round {latest['number']} after round {number}. "
+                "Reload the page and read it first.")
+    if latest.get("submitted"):
+        return f"Round {latest['number']} is already submitted. Claude answers it in the next round."
+    return None
+
+
+def round_number(payload):
+    """The "round" number a request names, or None when it is missing or not a whole number."""
+    number = payload.get("round")
+    return None if not isinstance(number, int) or isinstance(number, bool) else number
+
+
+def draft_problem(payload, ids):
+    """Why Claude's draft of the final input is not usable, or None. ids: the comments of the round."""
+    if not filled(payload.get("summary")):
+        return "A draft needs a non-empty \"summary\": the text that starts the leader's final input."
+
+    def unknown(names):
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            return "must be a list of comment ids, for example [\"c1\", \"c3\"]"
+        missing = [n for n in names if n not in ids]
+        return f"names comments that are not in this round: {', '.join(missing)}" if missing else None
+
+    problem = unknown(payload.get("covers", []))
+    if problem:
+        return f"\"covers\" {problem}."
+    points = payload.get("left_out", [])
+    if not isinstance(points, list):
+        return "\"left_out\" must be a list of points."
+    for point in points:
+        if not isinstance(point, dict) or not filled(point.get("text")):
+            return "Each left-out point must be an object with a non-empty \"text\"."
+        problem = unknown(point.get("comments", []))
+        if problem:
+            return f"The \"comments\" of a left-out point {problem}."
+    return None
+
+
+def left_out_check(final, comments):
+    """Add a left-out point for each comment that the final input does not name yet; return how many.
+
+    It runs when Claude drafts and again when the leader submits, so a comment written after the
+    draft is not lost by mistake.
+    """
+    named = set(final["covers"]) | {c for p in final["left_out"] for c in p["comments"]}
+    added = 0
+    for comment in comments:
+        if comment["id"] not in named:
+            final["left_out"].append({"id": f"l{len(final['left_out']) + 1}",
+                                      "text": f"{comment['author']}: {comment['text']}",
+                                      "comments": [comment["id"]], "state": "open", "from": "check"})
+            added += 1
+    return added
+
+
+def final_input(final):
+    """Exactly the text Claude receives: the leader's text, then each left-out point the leader added."""
+    added = [p["text"] for p in final["left_out"] if p["state"] == "added"]
+    parts = [final["text"].strip()]
+    if added:
+        parts.append("Points added from the left-out list:\n" + "\n".join(f"- {t}" for t in added))
+    return "\n\n".join(part for part in parts if part)
+
+
+def final_view(round_):
+    """What the leader and Claude read of the final input of a round, with its preview."""
+    final = round_.get("final") or {"summary": "", "text": "", "covers": [], "left_out": []}
+    return {"round": round_["number"], "started": "final" in round_, **final,
+            "open": sum(p["state"] == "open" for p in final["left_out"]),
+            "preview": final_input(final), "submitted": bool(round_.get("submitted"))}
+
+
+def give_statuses(state, round_):
+    """After a submit with a final input: mark each comment of the round "included" or "not_included"."""
+    final = round_["final"]
+    included = set(final["covers"]) | {c for p in final["left_out"] if p["state"] == "added" for c in p["comments"]}
+    for comment in round_comments(state, round_["number"]):
+        comment["status"] = "included" if comment["id"] in included else "not_included"
+
+
 class Handler(BaseHTTPRequestHandler):
     review = None
     seen = {}   # link id -> time.monotonic() of the last "the page is open" from that link; kept in memory only
@@ -461,6 +557,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps({"invites": invited_people(state)}), "application/json")
+        if url.path == "/api/final":
+            if not self.allowed(person, "read_final"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(final_view(latest_round(state))), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -518,6 +620,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"present": True}), "application/json")
         if url.path == "/api/invites":
             return self.add_invite(person, payload)
+        if url.path == "/api/final/draft":
+            return self.draft_final(person, payload)
+        if url.path == "/api/final":
+            return self.edit_final(person, payload)
+        match = re.fullmatch(r"/api/final/left-out/([^/]+)", url.path)
+        if match:
+            return self.decide_left_out(person, unquote(match.group(1)), payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
@@ -544,10 +653,95 @@ class Handler(BaseHTTPRequestHandler):
             if latest.get("submitted"):
                 return self.send(409, f"Round {latest['number']} is already submitted. "
                                       "Claude answers it in the next round.")
+            event = {"type": "submit", "round": latest["number"]}
+            final = latest.get("final")
+            if final:
+                found = left_out_check(final, round_comments(state, latest["number"]))
+                if found:
+                    save(self.review, state)
+                    return self.send(409, f"The left-out check found {found} new comment(s) that your input "
+                                          f"does not cover. Add or dismiss the {found} new left-out point(s), "
+                                          "then submit again.")
+                still_open = sum(p["state"] == "open" for p in final["left_out"])
+                if still_open:
+                    return self.send(409, f"Decide each left-out point first: {still_open} still open. "
+                                          "Add it to your input or dismiss it.")
+                event["input"] = final_input(final)
+                give_statuses(state, latest)
             latest["submitted"] = True
             save(self.review, state)
-            event = append_event(self.review, {"type": "submit", "round": latest["number"]})
+            event = append_event(self.review, event)
         return self.send(201, json.dumps(event), "application/json")
+
+    def final_of(self, person, action, payload):
+        """Check a change to the final input of the latest round. Call it under LOCK.
+
+        Return (state, round) when the change may go ahead; otherwise send the refusal and return (None, None).
+        """
+        if not self.allowed(person, action):
+            return None, None
+        number = round_number(payload)
+        if number is None:
+            self.send(400, "A change to the final input needs the \"round\" number that you read.")
+            return None, None
+        state = load(self.review)
+        problem = stale_round(state, number)
+        if problem:
+            self.send(409, problem)
+            return None, None
+        return state, latest_round(state)
+
+    def draft_final(self, person, payload):
+        """Claude writes the summary draft and the left-out list; the draft starts the leader's text.
+
+        A new draft replaces the one before, with the leader's edits and decisions.
+        """
+        with LOCK:
+            state, latest = self.final_of(person, "draft_final", payload)
+            if state is None:
+                return None
+            comments = round_comments(state, latest["number"])
+            problem = draft_problem(payload, {c["id"] for c in comments})
+            if problem:
+                return self.send(400, problem)
+            final = {"summary": payload["summary"].strip(), "text": payload["summary"].strip(),
+                     "covers": list(payload.get("covers", [])), "left_out": []}
+            for point in payload.get("left_out", []):
+                final["left_out"].append({"id": f"l{len(final['left_out']) + 1}", "text": point["text"].strip(),
+                                          "comments": list(point.get("comments", [])), "state": "open",
+                                          "from": "draft"})
+            left_out_check(final, comments)
+            latest["final"] = final
+            save(self.review, state)
+        return self.send(200, json.dumps(final_view(latest)), "application/json")
+
+    def edit_final(self, person, payload):
+        """The leader edits the text of the final input. Without a draft, this starts the final input."""
+        if not isinstance(payload.get("text"), str):
+            return self.send(400, "An edit of the final input needs its \"text\".")
+        with LOCK:
+            state, latest = self.final_of(person, "edit_final", payload)
+            if state is None:
+                return None
+            latest.setdefault("final", {"summary": "", "text": "", "covers": [], "left_out": []})
+            latest["final"]["text"] = payload["text"]
+            save(self.review, state)
+        return self.send(200, json.dumps(final_view(latest)), "application/json")
+
+    def decide_left_out(self, person, point_id, payload):
+        """The leader adds one left-out point to the final input, dismisses it, or makes it open again."""
+        if payload.get("state") not in LEFT_OUT_STATES:
+            return self.send(400, f"\"state\" must be one of: {', '.join(LEFT_OUT_STATES)}.")
+        with LOCK:
+            state, latest = self.final_of(person, "edit_final", payload)
+            if state is None:
+                return None
+            point = next((p for p in (latest.get("final") or {}).get("left_out", []) if p["id"] == point_id), None)
+            if point is None:
+                return self.send(404, f"There is no left-out point {point_id!r}.")
+            point["state"] = payload["state"]
+            save(self.review, state)
+        return self.send(200, json.dumps(final_view(latest)), "application/json")
 
     def set_round_state(self, person, payload):
         """The leader closes or reopens comments, or makes the round blind or lifts it, for the round they read."""
@@ -822,6 +1016,20 @@ def cmd_reply(args):
     call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
 
 
+def cmd_draft(args):
+    """Write the summary draft and the left-out list into the leader's box, for the latest round."""
+    with open(args.file, encoding="utf-8") as f:
+        payload = json.load(f)
+    if not isinstance(payload, dict):
+        sys.exit("The draft file must hold one JSON object: {\"summary\": ..., \"covers\": [...], \"left_out\": [...]}.")
+    payload["round"] = json.loads(request(args.review, "claude", "/api/state"))["round"]
+    call(args.review, "claude", "/api/final/draft", payload)
+
+
+def cmd_final(args):
+    call(args.review, "claude", "/api/final")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -905,6 +1113,15 @@ def main(argv=None):
     p.add_argument("--comment", required=True, help="the comment id, for example c3")
     p.add_argument("--text", required=True)
     p.set_defaults(func=cmd_reply)
+    p = sub.add_parser("draft", help="write the summary draft and the left-out list of the final input "
+                                     "(Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--file", required=True, help="JSON file: {\"summary\": ..., \"covers\": [...], \"left_out\": [...]}")
+    p.set_defaults(func=cmd_draft)
+    p = sub.add_parser("final", help="print the final input of the latest round, with its preview, as JSON "
+                                     "(Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_final)
     p = sub.add_parser("wait", help="wait for the leader's next submit and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
