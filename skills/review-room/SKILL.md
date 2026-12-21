@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The workflow bar comes in a later version of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The workflow bar comes in a later version of this skill.
 
 ## When to Use
 
@@ -61,7 +61,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, read the event log, use the chat, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -246,9 +246,9 @@ If the leader's box holds text that is not saved, the first click on "Submit rou
 
 If the leader submits without a final input, nothing is checked, and the comments get no status.
 
-### 8. Wait for the leader's submit
+### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. A chat message from the leader, and each Apply, add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -257,9 +257,10 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10). `apply`: the leader applied a change that you proposed (step 10).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
-- Start it again after each round you publish. Each round can be submitted once.
+- Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
 
 ### 9. Answer a submit with the next round
 
@@ -270,3 +271,48 @@ When the wait command prints a line with `"type": "submit"`:
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.
 5. Start the wait command again, with `--after` set to the `n` of the submit you handled.
+
+### 10. Answer a chat message, and propose a change
+
+Only the leader chats with you, in the chat panel of the page. When the wait command prints a line with `"type": "chat"`, for example `{"n": 4, "type": "chat", "round": 2, "message": "m3", "text": "What does story 3 mean?", "at": "..."}`:
+
+1. Read the whole chat, if you need the messages before it:
+
+   ```bash
+   python3 "$RR" chat --review "$REVIEW"
+   ```
+
+   It prints `{"messages": [...]}`. Each message has an `id` (for example `m3`), the `author`, the `role` (`leader` or `claude`), the `round`, the `text` and the time `at`.
+
+2. Answer in the chat. The answer shows on the page without a reload:
+
+   ```bash
+   python3 "$RR" say --review "$REVIEW" --text "Story 3 means that the export also works on a phone."
+   ```
+
+   Your answer does not wake you again.
+
+3. Start the wait command again, with `--after` set to the `n` of the line you handled.
+
+The chat explains; it does not decide. Do not change an answer, a decision, a question card's options or its recommendation in the chat. Those change only in the next round.
+
+You may propose a change to the presentation, when wording, an explanation or a title would be clearer. Write the change as a file:
+
+```json
+{"blocks": [
+  {"id": "us-3", "text": "As the leader, I want the export to work on a phone, so that I can check it away from my desk."},
+  {"id": "q-format", "problem": "People open the export in different tools. For example, Ana uses Excel and Ben uses a script."}
+]}
+```
+
+```bash
+python3 "$RR" say --review "$REVIEW" --text "I can make story 3 clearer. Click Apply to use it." --propose change.json
+```
+
+- Name each block of the latest round by its `id`, once. Give only the new text of the fields that change.
+- A proposal can change only these fields: of a section, `title` and `text`; of a paragraph or an item, `text`; of a question card, `title`, `problem`, `decide` and `why`. The server refuses other fields, for example `options`, `recommended` or `importance`.
+- The page shows the text now and the text after Apply, with an Apply button. Nothing changes until the leader clicks Apply.
+- Apply changes the latest round in place, on the same link. The page marks each changed block "Updated". Comments, picks and votes stay. Another open page shows the reload bar.
+- A proposal is applied once. A proposal for an older round, or for a submitted round, cannot be applied.
+
+When the wait command prints a line with `"type": "apply"`, for example `{"n": 5, "type": "apply", "round": 2, "message": "m4", "blocks": ["us-3"], "at": "..."}`, the leader applied your proposal `m4`. Put the same new text in your round file now, so the next round keeps it. A block that keeps the applied text does not show as "New" in the next round. Then start the wait command again.

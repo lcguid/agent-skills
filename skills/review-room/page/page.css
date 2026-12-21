@@ -67,10 +67,10 @@ button.link,.comment-button{border:0;background:none;color:var(--accent);padding
 p.entry{color:var(--muted)}
 .entry .when{color:var(--muted);font-size:13px}
 .entry .text{flex-basis:100%;white-space:pre-wrap;color:var(--muted)}
-.final{max-width:860px;box-sizing:border-box;margin:0 auto 16px}
+.final,.chat{max-width:860px;box-sizing:border-box;margin:0 auto 16px}
 .final h3{font-size:16px;margin:14px 0 6px}
-.final textarea{box-sizing:border-box;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}
-.final .actions{display:flex;gap:8px;margin-top:6px}
+.final textarea,.chat textarea{box-sizing:border-box;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}
+.final .actions,.chat .actions{display:flex;gap:8px;margin-top:6px}
 .points{list-style:none;margin:0;padding:0}
 .point{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 6px;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
 .point .said{flex-basis:100%;white-space:pre-wrap}
@@ -79,4 +79,13 @@ p.entry{color:var(--muted)}
 .preview{margin:0;padding:10px 12px;white-space:pre-wrap;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px}
 .badge.status{margin:2px 0 0}
 .badge.not_included{background:none;border:1px solid var(--muted);color:var(--muted)}
+.badge.outline{background:none;border:1px solid var(--accent);color:var(--accent)}
+.updated{border-left:3px solid var(--accent);padding-left:12px}
+.block.updated{padding-left:20px}
+.chat .messages{max-height:360px;overflow-y:auto;margin:0 0 8px}
+.chat .from-claude{border-left:3px solid var(--accent);padding-left:10px}
+.proposal{margin:6px 0 0;padding:8px 12px;border:1px solid var(--line);border-radius:8px}
+.proposal .label{font-size:13px;font-weight:600;color:var(--muted);margin:6px 0 2px}
+.proposal .was{color:var(--muted);margin:0 0 2px;white-space:pre-wrap}
+.proposal .said{margin:0 0 6px;white-space:pre-wrap}
 @media (prefers-color-scheme:dark){.error{color:#f2b8b5}}
