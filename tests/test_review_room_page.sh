@@ -8,7 +8,12 @@ source "$REPO_ROOT/tests/lib/assert.sh"
 CLI="$REPO_ROOT/skills/review-room/scripts/review_room.py"
 
 BROWSER=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
-if [[ -z "$BROWSER" ]]; then echo "  skipped: no Chromium found"; exit 0; fi
+if [[ -z "$BROWSER" ]]; then
+  # Locally a missing browser is a skip; in CI it is a failure, or seam 2 would
+  # silently never run there.
+  if [[ -n "${CI:-}" ]]; then echo "FAIL: no Chromium found in CI" >&2; exit 1; fi
+  echo "  skipped: no Chromium found"; exit 0
+fi
 
 export REVIEW_ROOM_HOME=$(mktemp -d)
 review=$(python3 -I "$CLI" new --topic "CSV export" --project demo | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["review"]+" "+d["leader_token"])')
