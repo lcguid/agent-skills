@@ -30,6 +30,10 @@ QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question i
 QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
+# The fields of each block type that a proposal from the chat may change: the presentation only.
+# Ids, types, options, ratings, the recommendation and the importance change only in a round.
+PRESENTATION = {"section": ("title", "text"), "paragraph": ("text",), "item": ("text",),
+                "question": QUESTION_TEXTS}
 # The permission rules: for each action, the roles that may do it, and what a refused person reads.
 # Every handler asks allowed() before it acts, so the rules live here and nowhere else. A revoked or
 # unknown link has no role at all, so "read" refuses nobody today; it is the gate a later role uses.
@@ -51,6 +55,9 @@ PERMISSIONS = {
     "read_final": ({"leader", "claude"}, "Only the leader and Claude can read the final input."),
     "draft_final": ({"claude"}, "Only Claude drafts the final input. The leader edits it."),
     "edit_final": ({"leader"}, "Only the leader can edit the final input."),
+    "chat": ({"leader", "claude"}, "Only the leader chats with Claude."),
+    "propose": ({"claude"}, "Only Claude proposes a change to the page. The leader applies it."),
+    "apply": ({"leader"}, "Only the leader applies a change that Claude proposes."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -130,11 +137,16 @@ def own_content(block):
 
 
 def new_blocks(state):
-    """The ids of the blocks that are new or changed since the round before the latest one."""
+    """The ids of the blocks that are new or changed since the round before the latest one.
+
+    A block that the leader changed with Apply counts as Claude published it: it is "updated", not new.
+    """
     if len(state["rounds"]) < 2:
         return []
     before = {b["id"]: own_content(b) for b in walk(state["rounds"][-2]["blocks"])}
-    return [b["id"] for b in walk(state["rounds"][-1]["blocks"]) if before.get(b["id"]) != own_content(b)]
+    latest = state["rounds"][-1]
+    published = latest.get("published", {})
+    return [b["id"] for b in walk(latest["blocks"]) if before.get(b["id"]) != published.get(b["id"], own_content(b))]
 
 
 def walk(blocks):
@@ -414,6 +426,35 @@ def draft_problem(payload, ids):
     return None
 
 
+def proposal_problem(proposal, round_):
+    """Why a change that Claude proposes in the chat is not usable, or None.
+
+    A proposal names existing blocks of the round and gives new text for their presentation fields only.
+    """
+    blocks = proposal.get("blocks") if isinstance(proposal, dict) else None
+    if not isinstance(blocks, list) or not blocks:
+        return "A proposal needs \"blocks\": a list of the blocks it changes, for example [{\"id\": \"us-1\", \"text\": \"...\"}]."
+    known = {b["id"]: b for b in walk(round_["blocks"])}
+    seen = set()
+    for change in blocks:
+        if not isinstance(change, dict) or not isinstance(change.get("id"), str) or change["id"] not in known:
+            return f"Each change must name a block of round {round_['number']} by its \"id\"."
+        if change["id"] in seen:
+            return f"Two changes name block {change['id']!r}. Put all its new text in one change."
+        seen.add(change["id"])
+        fields = PRESENTATION[known[change["id"]]["type"]]
+        other = sorted(set(change) - {"id"} - set(fields))
+        if other:
+            return (f"A proposal changes only the presentation. Block {change['id']!r} can change "
+                    f"{', '.join(fields)}, not {', '.join(other)}. Answers and decisions change in a round.")
+        if len(change) < 2:
+            return f"The change of block {change['id']!r} gives no new text."
+        for field in fields:
+            if field in change and not filled(change[field]):
+                return f"The new \"{field}\" of block {change['id']!r} must be a non-empty text."
+    return None
+
+
 def empty_final():
     """A final input with no text and no points: what a round has before Claude drafts or the leader writes."""
     return {"summary": "", "text": "", "covers": [], "left_out": []}
@@ -534,6 +575,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "blocks": latest["blocks"],
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
+                                              "updated": latest.get("updated", []),
                                               "me": {"name": person["name"], "role": person["role"]},
                                               "done": is_done(person, latest),
                                               "by": link_id(person),
@@ -580,6 +622,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps(final_view(latest_round(state))), "application/json")
+        if url.path == "/api/chat":
+            if not self.allowed(person, "chat"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps({"messages": state.get("chat", [])}), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -641,6 +689,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.draft_final(person, payload)
         if url.path == "/api/final":
             return self.edit_final(person, payload)
+        if url.path == "/api/chat":
+            return self.add_chat(person, payload)
+        match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
+        if match:
+            return self.apply(person, unquote(match.group(1)))
         match = re.fullmatch(r"/api/final/left-out/([^/]+)", url.path)
         if match:
             return self.decide_left_out(person, unquote(match.group(1)), payload)
@@ -689,6 +742,69 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
             event = append_event(self.review, event)
         return self.send(201, json.dumps(event), "application/json")
+
+    def add_chat(self, person, payload):
+        """One chat message. A message from the leader adds a line to the event log, which wakes Claude.
+
+        Claude's answer may hold a proposal: new text for the presentation of some blocks of the round.
+        """
+        if not self.allowed(person, "chat"):
+            return None
+        if "proposal" in payload and not self.allowed(person, "propose"):
+            return None
+        if not filled(payload.get("text")):
+            return self.send(400, "A chat message needs a non-empty \"text\".")
+        with LOCK:
+            state = load(self.review)
+            latest = latest_round(state)
+            chat = state.setdefault("chat", [])
+            message = {"id": f"m{len(chat) + 1}", "author": person["name"], "role": person["role"],
+                       "round": latest["number"], "text": payload["text"].strip(), "at": now()}
+            if "proposal" in payload:
+                problem = proposal_problem(payload["proposal"], latest)
+                if problem:
+                    return self.send(400, problem)
+                message["proposal"] = {"round": latest["number"], "blocks": payload["proposal"]["blocks"],
+                                       "applied": False}
+            chat.append(message)
+            save(self.review, state)
+            if person["role"] == "leader":   # Claude's own answer wakes nobody
+                append_event(self.review, {"type": "chat", "round": message["round"], "message": message["id"],
+                                           "text": message["text"]})
+        return self.send(201, json.dumps(message), "application/json")
+
+    def apply(self, person, message_id):
+        """The leader applies a change that Claude proposed: the latest round shows the new text, marked
+        "updated". It stays the same round; answers and decisions change only in a round."""
+        if not self.allowed(person, "apply"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            message = next((m for m in state.get("chat", []) if m["id"] == message_id), None)
+            if message is None:
+                return self.send(404, f"There is no chat message {message_id!r}.")
+            proposal = message.get("proposal")
+            if proposal is None:
+                return self.send(400, f"Chat message {message_id!r} proposes no change.")
+            if proposal["applied"]:
+                return self.send(409, f"The change of chat message {message_id!r} is already applied.")
+            problem = stale_round(state, proposal["round"])
+            if problem:
+                return self.send(409, problem)
+            latest = latest_round(state)
+            blocks = {b["id"]: b for b in walk(latest["blocks"])}
+            published = latest.setdefault("published", {})
+            for change in proposal["blocks"]:
+                block = blocks[change["id"]]
+                published.setdefault(block["id"], own_content(block))
+                block.update({key: value for key, value in change.items() if key != "id"})
+            changed = [change["id"] for change in proposal["blocks"]]
+            latest["updated"] = latest.get("updated", []) + [i for i in changed if i not in latest.get("updated", [])]
+            proposal["applied"] = True
+            save(self.review, state)
+            append_event(self.review, {"type": "apply", "round": latest["number"], "message": message_id,
+                                       "blocks": changed})
+        return self.send(200, json.dumps(message), "application/json")
 
     def open_final_round(self, person, action, payload):
         """Check a change to the final input of the latest round. Call it under LOCK.
@@ -1051,6 +1167,19 @@ def cmd_final(args):
     call(args.review, "claude", "/api/final")
 
 
+def cmd_chat(args):
+    call(args.review, "claude", "/api/chat")
+
+
+def cmd_say(args):
+    """Answer the leader in the chat, and propose a change to the presentation with --propose."""
+    payload = {"text": args.text}
+    if args.propose:
+        with open(args.propose, encoding="utf-8") as f:
+            payload["proposal"] = json.load(f)
+    call(args.review, "claude", "/api/chat", payload)
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -1145,7 +1274,17 @@ def main(argv=None):
                                      "(Claude's command)")
     p.add_argument("--review", required=True)
     p.set_defaults(func=cmd_final)
-    p = sub.add_parser("wait", help="wait for the leader's next submit and print it (Claude's command)")
+    p = sub.add_parser("chat", help="print the chat with the leader as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_chat)
+    p = sub.add_parser("say", help="answer the leader in the chat as Claude (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--text", required=True)
+    p.add_argument("--propose", help="JSON file: {\"blocks\": [{\"id\": ..., \"text\": ...}]}, a change to the "
+                                     "presentation that the leader applies with Apply")
+    p.set_defaults(func=cmd_say)
+    p = sub.add_parser("wait", help="wait for the leader's next submit or chat message and print it "
+                                    "(Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")

@@ -1275,6 +1275,192 @@ class ReviewServer(unittest.TestCase):
         for token in [ana, "not-a-token", ""]:
             self.assertEqual(self.get(f"/api/final?t={token}")[0], 403)
 
+    # The chat: the leader asks, Claude answers, and Claude may propose a change to the presentation,
+    # which the leader applies. Answers and decisions change only in a round.
+
+    def chat(self, token):
+        status, body = self.get(f"/api/chat?t={token}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)["messages"]
+
+    def say(self, token, text, proposal=None):
+        payload = {"text": text}
+        if proposal is not None:
+            payload["proposal"] = proposal
+        return self.post(f"/api/chat?t={token}", payload)
+
+    def propose(self, *blocks, text="I can say it more clearly."):
+        """Claude proposes new wording for some blocks; return the id of its message."""
+        status, body = self.say(self.claude, text, {"blocks": list(blocks)})
+        self.assertEqual(status, 201, body)
+        return json.loads(body)["id"]
+
+    def apply(self, message, token=None):
+        return self.post(f"/api/chat/{message}/apply?t={self.leader if token is None else token}", {})
+
+    def block(self, block_id, token=None):
+        state = self.state(token or self.leader)
+        return next(b for s in state["blocks"] for b in [s, *s.get("blocks", [])] if b["id"] == block_id)
+
+    def test_the_leader_chats_and_the_message_is_kept_with_name_and_round(self):
+        self.publish_stories()
+        status, body = self.say(self.leader, "What does story 1 mean?")
+        self.assertEqual(status, 201)
+        [message] = self.chat(self.leader)
+        self.assertEqual(message["id"], json.loads(body)["id"])
+        self.assertEqual((message["author"], message["role"], message["round"], message["text"]),
+                         ("Leader", "leader", 1, "What does story 1 mean?"))
+        self.assertEqual(self.chat(self.claude), [message])
+
+    def test_a_chat_message_from_the_leader_appends_one_line_that_wakes_claude(self):
+        self.publish_stories()
+        _, body = self.say(self.leader, "What does story 1 mean?")
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["round"], event["message"], event["text"]),
+                         ("chat", 1, json.loads(body)["id"], "What does story 1 mean?"))
+        self.assertEqual(json.loads(self.wait("--after", "0").stdout)["type"], "chat")
+
+    def test_claude_answers_in_the_chat_with_its_commands_and_its_answer_wakes_nobody(self):
+        self.publish_stories()
+        self.say(self.leader, "What does story 1 mean?")
+        said = json.loads(run("say", "--review", self.review, "--text", "It means a web page.", env=self.env))
+        self.assertEqual((said["author"], said["role"]), ("Claude", "claude"))
+        printed = json.loads(run("chat", "--review", self.review, env=self.env))["messages"]
+        self.assertEqual([(m["author"], m["text"]) for m in printed],
+                         [("Leader", "What does story 1 mean?"), ("Claude", "It means a web page.")])
+        self.assertEqual([e["type"] for e in self.events(self.claude)], ["chat"])   # only the leader's line
+
+    def test_an_empty_chat_message_is_rejected(self):
+        for text in ["", "   ", None, 7]:
+            self.assertEqual(self.post(f"/api/chat?t={self.leader}", {"text": text})[0], 400, text)
+        self.assertEqual(self.chat(self.leader), [])
+        self.assertEqual(self.events(self.leader), [])
+
+    def test_the_chat_stays_open_when_comments_are_closed_and_after_a_submit(self):
+        self.publish_stories()
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.say(self.leader, "Still there?")[0], 201)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.say(self.leader, "One more thing.")[0], 201)
+        self.assertEqual(self.say(self.claude, "Yes.")[0], 201)
+
+    def test_only_the_leader_and_claude_read_and_write_the_chat(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.say(self.leader, "A question.")
+        for token in [ana, "not-a-token", ""]:
+            self.assertEqual(self.get(f"/api/chat?t={token}")[0], 403)
+            self.assertEqual(self.say(token, "Me too.")[0], 403)
+        self.assertIn("leader", self.say(ana, "Me too.")[1].lower())
+        self.assertEqual(len(self.chat(self.leader)), 1)
+        self.assertNotIn("chat", self.state(ana)["can"])
+
+    def test_claude_proposes_new_wording_and_the_page_changes_only_after_apply(self):
+        self.publish_stories()
+        message = self.propose({"id": "us-1", "text": "As the leader, I want a web page."})
+        [proposed] = self.chat(self.leader)
+        self.assertEqual(proposed["proposal"]["blocks"], [{"id": "us-1", "text": "As the leader, I want a web page."}])
+        self.assertEqual((proposed["proposal"]["round"], proposed["proposal"]["applied"]), (1, False))
+        self.assertEqual(self.block("us-1")["text"], self.STORIES["blocks"][0]["blocks"][1]["text"])
+        status, body = self.apply(message)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(json.loads(body)["proposal"]["applied"])
+        state = self.state(self.leader)
+        self.assertEqual((state["round"], state["updated"]), (1, ["us-1"]))
+        self.assertEqual(self.block("us-1")["text"], "As the leader, I want a web page.")
+        self.assertTrue(self.chat(self.leader)[0]["proposal"]["applied"])
+
+    def test_apply_changes_only_presentation_and_keeps_comments_picks_and_round_state(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Unclear."})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        message = self.propose({"id": "q-format", "title": "Which format?", "why": "Imports depend on it."},
+                               {"id": "export", "title": "The export"})
+        self.assertEqual(self.apply(message)[0], 200)
+        card = self.block("q-format")
+        self.assertEqual((card["title"], card["why"]), ("Which format?", "Imports depend on it."))
+        self.assertEqual((card["options"], card["recommended"], card["problem"]),
+                         (self.question()["options"], "csv", self.question()["problem"]))
+        self.assertEqual(self.block("export")["title"], "The export")
+        self.assertEqual(sorted(self.state(self.leader)["updated"]), ["export", "q-format"])
+        self.assertEqual([c["text"] for c in self.comments(self.leader)], ["Unclear."])
+        self.assertEqual([a["option"] for a in self.answers(self.leader)], ["xlsx"])
+        self.assertEqual(self.state(self.leader)["round"], 1)
+
+    def test_a_proposal_cannot_change_an_answer_or_a_decision(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        for blocks in [[{"id": "q-format", "recommended": "xlsx"}],
+                       [{"id": "q-format", "importance": "Skim"}],
+                       [{"id": "q-format", "options": []}],
+                       [{"id": "us-1", "type": "section"}],
+                       [{"id": "us-1", "title": "A title that an item does not have."}],
+                       [{"id": "us-1", "text": ""}],
+                       [{"id": "us-1", "text": 7}],
+                       [{"id": "us-1"}],
+                       [{"id": "nowhere", "text": "x"}],
+                       [{"id": "us-1", "text": "a"}, {"id": "us-1", "text": "b"}],
+                       [{"id": ["us-1"], "text": "x"}],
+                       [], "us-1", ["us-1"]]:
+            status, body = self.say(self.claude, "A change.", {"blocks": blocks})
+            self.assertEqual(status, 400, blocks)
+        for proposal in ["text", [], {}]:
+            self.assertEqual(self.say(self.claude, "A change.", proposal)[0], 400, proposal)
+        self.assertEqual(self.chat(self.leader), [])
+
+    def test_only_claude_proposes_and_only_the_leader_applies(self):
+        self.publish_stories()
+        status, _ = self.say(self.leader, "My change.", {"blocks": [{"id": "us-1", "text": "Mine."}]})
+        self.assertEqual(status, 403)
+        ana = self.invite("Ana")
+        message = self.propose({"id": "us-1", "text": "Clearer."})
+        for token in [self.claude, ana, "not-a-token"]:
+            self.assertEqual(self.apply(message, token)[0], 403)
+        self.assertEqual(self.state(self.leader)["updated"], [])
+        self.assertEqual(self.apply(message)[0], 200)
+
+    def test_a_proposal_is_applied_once(self):
+        self.publish_stories()
+        message = self.propose({"id": "us-1", "text": "Clearer."})
+        self.assertEqual(self.apply(message)[0], 200)
+        status, body = self.apply(message)
+        self.assertEqual(status, 409)
+        self.assertIn("already", body)
+        self.assertEqual(self.apply("m9")[0], 404)
+        self.say(self.leader, "Thanks.")
+        self.assertEqual(self.apply("m2")[0], 400)   # a message without a proposal
+
+    def test_a_proposal_for_an_older_round_or_a_submitted_round_is_not_applied(self):
+        self.publish_stories()
+        old = self.propose({"id": "us-1", "text": "Clearer."})
+        self.publish_stories()
+        status, body = self.apply(old)
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        submitted = self.propose({"id": "us-1", "text": "Clearer."})
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+        self.assertEqual(self.apply(submitted)[0], 409)
+        self.assertEqual(self.block("us-1")["text"], self.STORIES["blocks"][0]["blocks"][1]["text"])
+
+    def test_apply_appends_one_line_that_tells_claude_what_changed(self):
+        self.publish_stories()
+        message = self.propose({"id": "us-1", "text": "Clearer."})
+        self.apply(message)
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["round"], event["message"], event["blocks"]),
+                         ("apply", 1, message, ["us-1"]))
+
+    def test_an_applied_block_is_marked_updated_not_new_and_the_next_round_keeps_it(self):
+        self.publish_stories()
+        self.publish_stories()
+        self.apply(self.propose({"id": "us-1", "text": "Clearer."}))
+        state = self.state(self.leader)
+        self.assertEqual((state["new"], state["updated"]), ([], ["us-1"]))
+        kept = json.loads(json.dumps(self.STORIES))
+        kept["blocks"][0]["blocks"][1]["text"] = "Clearer."
+        self.post(f"/api/rounds?t={self.leader}", kept)
+        state = self.state(self.leader)
+        self.assertEqual((state["new"], state["updated"]), ([], []))
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -1305,13 +1491,17 @@ class ReviewServer(unittest.TestCase):
         "draft the final input": {"claude"},
         "edit the final input": {"leader"},
         "decide a left-out point": {"leader"},
+        "read the chat": {"leader", "claude"},
+        "chat": {"leader", "claude"},
+        "propose a change": {"claude"},
+        "apply a change": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
-            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", "")]]
+            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -1331,6 +1521,8 @@ class ReviewServer(unittest.TestCase):
         def act(action, token):
             if action == "revoke an invite":   # a fresh link to revoke on each call
                 target = json.loads(self.post(f"/api/invites?t={self.leader}", {"name": next(names)})[1])["id"]
+            if action == "apply a change":   # a fresh proposal to apply on each call
+                proposal = self.propose({"id": "us-1", "text": f"A story for {next(names)}."})
             calls = {
                 "open the page": lambda: self.get(f"/?t={token}"),
                 "read the round": lambda: self.get(f"/api/state?t={token}"),
@@ -1360,6 +1552,10 @@ class ReviewServer(unittest.TestCase):
                             if c["round"] == self.state(self.leader)["round"]]),
                 "edit the final input": lambda: self.edit_final("Edited.", token=token),
                 "decide a left-out point": lambda: self.decide("l1", "added", token=token),
+                "read the chat": lambda: self.get(f"/api/chat?t={token}"),
+                "chat": lambda: self.say(token, "A question."),
+                "propose a change": lambda: self.say(token, "A change.", {"blocks": [{"id": "us-1", "text": "New."}]}),
+                "apply a change": lambda: self.apply(proposal, token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
