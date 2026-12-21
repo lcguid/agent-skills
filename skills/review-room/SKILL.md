@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs and list items. The leader comments on any one of them, or on a quoted part of one, and Claude replies in place. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Questions, invitations, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Invitations, votes, the final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -69,7 +69,7 @@ Write the round as a JSON file of blocks, then publish it:
 python3 "$RR" publish --review "$REVIEW" --file round.json
 ```
 
-- A section holds a `title`, an optional `text`, and optional `blocks`: `paragraph` and `item` blocks. Items that follow each other show as one list. People comment on a section, a paragraph or an item.
+- A section holds a `title`, an optional `text`, and optional `blocks`: `paragraph`, `item` and `question` blocks. Items that follow each other show as one list. People comment on a section, a paragraph, an item or a question card.
 - Give every block a stable `id`, unique in the round. Keep the same `id` for the same block in later rounds: comments stay on the block with that `id`. For example, user story 3 is `us-3` in every round.
 - Make each user story, decision or paragraph that people may discuss its own block. Text in a section's `text` can only get comments on the whole section.
 - Write the text in plain English, in the spirit of ASD-STE100: short sentences, active voice, a concrete example for each abstract point.
@@ -77,7 +77,36 @@ python3 "$RR" publish --review "$REVIEW" --file round.json
 - The page marks each block that is new or changed since the round before with "New". Keep the `id` of a block that did not change, and keep its text the same, or it shows as new.
 - A page that is open when you publish shows a bar: "Claude published round N." with a Reload button. The link stays the same for every round.
 
-### 4. Read the comments and reply
+#### Question cards
+
+Put each open question in the section it affects, as a `question` block. Every field is required; the server refuses a card that misses one and names the field.
+
+```json
+{"id": "q-format", "type": "question",
+ "title": "Which file format does the export use?",
+ "problem": "People open the export in different tools. For example, Ana uses Excel and Ben uses a script.",
+ "decide": "The file format of the export.",
+ "why": "Every import depends on it. A change later breaks the scripts that people wrote.",
+ "importance": "Decide carefully",
+ "recommended": "csv",
+ "options": [
+   {"id": "csv", "label": "CSV", "example": "orders.csv opens in Excel and in a script.",
+    "weakness": "It has no types: a date is only text.",
+    "ratings": {"user_experience": 4, "correctness": 3, "risk": 4, "cost": 5}},
+   {"id": "xlsx", "label": "Excel workbook", "example": "orders.xlsx keeps dates as dates.",
+    "weakness": "A script needs an extra library to read it.",
+    "ratings": {"user_experience": 4, "correctness": 5, "risk": 3, "cost": 2}}
+ ]}
+```
+
+- `title` is the question itself. `problem` states the problem, `decide` says what the leader decides, and `why` says why it matters.
+- Give at least two `options`. Each has a unique `id`, a `label`, an `example`, its weakest point (`weakness`), and `ratings`.
+- `ratings` has exactly `user_experience`, `correctness`, `risk` and `cost`. Each is a whole number from 1 to 5, and 5 is best. For risk, 5 is the least risk; for cost, 5 is the lowest cost.
+- `recommended` is the `id` of the option you recommend. The page marks it "Recommended".
+- `importance` is one of `Skim`, `Check`, `Decide carefully` or `Your call`. Use `Decide carefully` for a decision that is hard to undo.
+- Keep the same question `id` in later rounds while the question is open. The leader's pick stays with that `id`.
+
+### 4. Read the comments and the answers, and reply
 
 The leader writes comments on the page. Read them all:
 
@@ -96,6 +125,14 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
 - Claude replies to comments but does not start them.
 - Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the page.
+
+The leader picks an option on each question card. A new pick replaces the old one. Read the picks:
+
+```bash
+python3 "$RR" answers --review "$REVIEW"
+```
+
+It prints `{"answers": [...]}`. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round`. A question without an answer is still open.
 
 ### 5. Wait for the leader's submit
 
@@ -116,8 +153,8 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 
 When the wait command prints a line with `"type": "submit"`:
 
-1. Read all comments with the `comments` command. The comments of the submitted round are the leader's input.
-2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block.
+1. Read all comments with the `comments` command, and the picks with the `answers` command. The comments of the submitted round and the picks are the leader's input.
+2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.
 5. Start the wait command again, with `--after` set to the `n` of the submit you handled.
