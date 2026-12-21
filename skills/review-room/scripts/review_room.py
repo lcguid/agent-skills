@@ -18,6 +18,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+# The diagrams module sits next to this script. "python3 -I" does not put the script's folder on the
+# path, so name it here: it is this skill's own code, not a file from the current folder.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import diagrams  # noqa: E402
+
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
 LOCK = threading.Lock()
 WAIT_POLL_S = 1.0         # how often the wait command asks for new events
@@ -25,15 +30,16 @@ MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 MAX_NAME = 60                 # characters in an invited person's name
 PRESENT_S = 10                # a page that said "I am open" this recently counts as open now (it says so every 3 s)
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
-ITEM_TYPES = {"paragraph", "item", "question"}   # the blocks a section holds; each is commentable
+ITEM_TYPES = {"paragraph", "item", "question", "diagram"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
-QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
+QUOTABLE = ("title", "text", "caption", "problem", "decide", "why")   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
+DRAWINGS = ("svg", "mermaid")   # the two kinds of drawing a diagram holds; it holds exactly one
 # The fields of each block type that a proposal from the chat may change: the presentation only.
 # Ids, types, options, ratings, the recommendation and the importance change only in a round.
 PRESENTATION = {"section": ("title", "text"), "paragraph": ("text",), "item": ("text",),
-                "question": QUESTION_TEXTS}
+                "question": QUESTION_TEXTS, "diagram": ("title", "caption") + DRAWINGS}
 # The permission rules: for each action, the roles that may do it, and what a refused person reads.
 # Every handler asks allowed() before it acts, so the rules live here and nowhere else. A revoked or
 # unknown link has no role at all, so "read" refuses nobody today; it is the gate a later role uses.
@@ -58,6 +64,7 @@ PERMISSIONS = {
     "chat": ({"leader", "claude"}, "Only the leader chats with Claude."),
     "propose": ({"claude"}, "Only Claude proposes a change to the page. The leader applies it."),
     "apply": ({"leader"}, "Only the leader applies a change that Claude proposes."),
+    "improve_diagram": ({"leader"}, "Only the leader asks Claude to improve a diagram."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -201,6 +208,9 @@ def question_problem(card):
     return None
 
 
+ITEM_CHECKS = {"question": question_problem, "diagram": diagrams.diagram_problem}   # the item types with more fields
+
+
 def round_problem(blocks):
     """Why a round cannot be published, or None. Every id must be unique, so a comment can anchor to it."""
     if not isinstance(blocks, list):
@@ -220,10 +230,9 @@ def round_problem(blocks):
             if item.get("type") not in ITEM_TYPES:
                 return (f"Unknown block type {item.get('type')!r} inside {block['id']!r}; "
                         f"known types: {', '.join(sorted(ITEM_TYPES))}.")
-            if item["type"] == "question":
-                problem = question_problem(item)
-                if problem:
-                    return problem
+            problem = ITEM_CHECKS[item["type"]](item) if item["type"] in ITEM_CHECKS else None
+            if problem:
+                return problem
     for block in walk(blocks):
         if block["id"] in seen:
             return f"Two blocks have the id {block['id']!r}; each id must be unique in a round."
@@ -455,6 +464,42 @@ def proposal_problem(proposal, round_):
         for field in fields:
             if field in change and not filled(change[field]):
                 return f"The new \"{field}\" of block {change['id']!r} must be a non-empty text."
+        kinds = [kind for kind in DRAWINGS if kind in change]
+        if len(kinds) > 1:
+            return f"The change of block {change['id']!r} gives both an svg and a mermaid drawing. Give one."
+        if kinds:
+            _, problem = diagrams.drawing(change, "check-")
+            if problem:
+                return f"The new drawing of block {change['id']!r} cannot be drawn. {problem}"
+    return None
+
+
+def with_drawings(blocks, prefix):
+    """The blocks as the page reads them: each diagram, or each proposed drawing, also holds its "drawing",
+    a tree of plain data that the page turns into SVG elements. The round itself keeps only the source."""
+    def view(block):
+        block = dict(block)
+        if "blocks" in block:
+            block["blocks"] = [view(b) for b in block["blocks"]]
+        if any(kind in block for kind in DRAWINGS):
+            block["drawing"], _ = diagrams.drawing(block, f"{prefix}{block['id']}-")
+        return block
+    return [view(b) for b in blocks]
+
+
+def chat_view(messages):
+    """The chat as the page reads it: a proposed drawing also holds the drawing that the leader sees."""
+    return [dict(m, proposal=dict(m["proposal"], blocks=with_drawings(m["proposal"]["blocks"], f"p-{m['id']}-")))
+            if m.get("proposal") else m for m in messages]
+
+
+def improve_problem(round_, diagram_id):
+    """Why "Improve this diagram" cannot name this block, or None. Only a Mermaid diagram is improved."""
+    block = isinstance(diagram_id, str) and next((b for b in walk(round_["blocks"]) if b["id"] == diagram_id), None)
+    if not block or block["type"] != "diagram":
+        return f"There is no diagram {diagram_id!r} in round {round_['number']}."
+    if "mermaid" not in block:
+        return f"Diagram {diagram_id!r} is already a hand-drawn SVG. Ask in the chat what to change."
     return None
 
 
@@ -575,7 +620,7 @@ class Handler(BaseHTTPRequestHandler):
                 state = load(self.review)
             latest = latest_round(state)
             return self.send(200, json.dumps({"topic": state["topic"], **round_state(latest),
-                                              "blocks": latest["blocks"],
+                                              "blocks": with_drawings(latest["blocks"], "d-"),
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
                                               "updated": latest.get("updated", []),
@@ -630,7 +675,7 @@ class Handler(BaseHTTPRequestHandler):
                 return None
             with LOCK:
                 state = load(self.review)
-            return self.send(200, json.dumps({"messages": state.get("chat", [])}), "application/json")
+            return self.send(200, json.dumps({"messages": chat_view(state.get("chat", []))}), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -755,6 +800,8 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if "proposal" in payload and not self.allowed(person, "propose"):
             return None
+        if "improve" in payload and not self.allowed(person, "improve_diagram"):
+            return None
         if not filled(payload.get("text")):
             return self.send(400, "A chat message needs a non-empty \"text\".")
         with LOCK:
@@ -770,11 +817,18 @@ class Handler(BaseHTTPRequestHandler):
                 blocks = [{key: value.strip() if key != "id" else value for key, value in change.items()}
                           for change in payload["proposal"]["blocks"]]
                 message["proposal"] = {"round": latest["number"], "blocks": blocks, "applied": False}
+            if "improve" in payload:   # "Improve this diagram": a chat request that names the diagram
+                problem = improve_problem(latest, payload["improve"])
+                if problem:
+                    return self.send(400, problem)
+                message["improve"] = payload["improve"]
             chat.append(message)
             save(self.review, state)
             if person["role"] in CHAT_WAKES:
-                append_event(self.review, {"type": "chat", "round": message["round"], "message": message["id"],
-                                           "text": message["text"]})
+                event = {"type": "chat", "round": message["round"], "message": message["id"], "text": message["text"]}
+                if "improve" in message:
+                    event["improve"] = message["improve"]
+                append_event(self.review, event)
         return self.send(201, json.dumps(message), "application/json")
 
     def apply_proposal(self, person, message_id):
@@ -801,6 +855,9 @@ class Handler(BaseHTTPRequestHandler):
             for change in proposal["blocks"]:
                 block = blocks[change["id"]]
                 published.setdefault(block["id"], own_content(block))
+                if any(kind in change for kind in DRAWINGS):   # a new drawing replaces the old one, of either kind
+                    for kind in DRAWINGS:
+                        block.pop(kind, None)
                 block.update({key: value for key, value in change.items() if key != "id"})
             changed = [change["id"] for change in proposal["blocks"]]
             updated = latest.setdefault("updated", [])

@@ -1467,6 +1467,202 @@ class ReviewServer(unittest.TestCase):
         state = self.state(self.leader)
         self.assertEqual((state["new"], state["updated"]), ([], []))
 
+    # Diagrams: hand-drawn SVG first, Mermaid for large graphs, and "Improve this diagram".
+
+    SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+           '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" orient="auto">'
+           '<path class="arrowhead" d="M0 0L10 5L0 10z"/></marker></defs>'
+           '<rect id="leader" class="actor" x="10" y="40" width="100" height="40" rx="6"/>'
+           '<text x="60" y="60" text-anchor="middle">Leader &lt;b&gt;</text>'
+           '<line class="line" x1="110" y1="60" x2="200" y2="60" marker-end="url(#arrow)"/>'
+           '<rect class="store" x="200" y="40" width="100" height="40"/></svg>')
+    MERMAID = "flowchart LR\n  page[Page] -->|submit| server(Server):::service\n  server --> log[(events.log)]:::store"
+
+    def diagram(self, diagram_id="d-flow", **fields):
+        drawing = {} if {"svg", "mermaid"} & set(fields) else {"svg": self.SVG}
+        return {"id": diagram_id, "type": "diagram", "title": "How a submit wakes Claude", **drawing, **fields}
+
+    def publish_diagrams(self, *diagrams):
+        round_ = {"blocks": [{"id": "design", "type": "section", "title": "Design", "blocks": list(diagrams)}]}
+        return self.post(f"/api/rounds?t={self.leader}", round_)
+
+    def drawn(self, block_id, token=None):
+        return self.block(block_id, token)["drawing"]
+
+    @staticmethod
+    def flat(tree):
+        """Every element of a drawing, depth first, and every text in it."""
+        tags, texts = [], []
+
+        def visit(node):
+            if isinstance(node, str):
+                texts.append(node)
+                return
+            tags.append(node)
+            for child in node["children"]:
+                visit(child)
+        visit(tree)
+        return tags, texts
+
+    def test_a_hand_drawn_svg_diagram_is_published_as_a_drawing_of_plain_data(self):
+        self.assertEqual(self.publish_diagrams(self.diagram(caption="The server writes one line."))[0], 201)
+        block = self.block("d-flow")
+        self.assertEqual((block["title"], block["caption"]), ("How a submit wakes Claude", "The server writes one line."))
+        tags, texts = self.flat(block["drawing"])
+        self.assertEqual(tags[0]["tag"], "svg")
+        self.assertEqual(tags[0]["attrs"]["viewBox"], "0 0 320 120")
+        self.assertIn({"tag": "rect", "attrs": {"id": "d-d-flow-leader", "class": "actor", "x": "10", "y": "40",
+                                                "width": "100", "height": "40", "rx": "6"}, "children": []}, tags)
+        self.assertIn("Leader <b>", texts)   # markup in a label stays text
+        line = next(t for t in tags if t["tag"] == "line")
+        self.assertEqual(line["attrs"]["marker-end"], "url(#d-d-flow-arrow)")   # ids carry the diagram's prefix
+
+    MALICIOUS = {
+        "script": '<svg viewBox="0 0 9 9"><script>window.pwned = 1</script></svg>',
+        "onload": '<svg viewBox="0 0 9 9" onload="window.pwned = 1"><rect/></svg>',
+        "onclick": '<svg viewBox="0 0 9 9"><rect class="actor" onclick="window.pwned = 1"/></svg>',
+        "foreignObject": '<svg viewBox="0 0 9 9"><foreignObject><div>x</div></foreignObject></svg>',
+        "a": '<svg viewBox="0 0 9 9"><a href="javascript:alert(1)"><rect/></a></svg>',
+        "image": '<svg viewBox="0 0 9 9"><image href="http://evil.example/x.png"/></svg>',
+        "use": '<svg viewBox="0 0 9 9"><use href="http://evil.example/x.svg#a"/></svg>',
+        "xlink:href": ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                       'viewBox="0 0 9 9"><rect xlink:href="javascript:alert(1)"/></svg>'),
+        "style element": '<svg viewBox="0 0 9 9"><style>rect{fill:url(http://evil.example)}</style></svg>',
+        "style attribute": '<svg viewBox="0 0 9 9"><rect style="fill:red"/></svg>',
+        "fill": '<svg viewBox="0 0 9 9"><rect fill="red"/></svg>',
+        "external marker": '<svg viewBox="0 0 9 9"><line marker-end="url(http://evil.example/m.svg#a)"/></svg>',
+        "url in a value": '<svg viewBox="0 0 9 9"><rect transform="url(http://evil.example)"/></svg>',
+        "entity": '<!DOCTYPE svg [<!ENTITY x "boom">]><svg viewBox="0 0 9 9"><text>&x;</text></svg>',
+        "xhtml": '<svg viewBox="0 0 9 9"><h:p xmlns:h="http://www.w3.org/1999/xhtml">x</h:p></svg>',
+        "unknown class": '<svg viewBox="0 0 9 9"><rect class="bar"/></svg>',
+        "not xml": '<svg viewBox="0 0 9 9"><rect></svg>',
+        "no viewBox": '<svg><rect class="actor"/></svg>',
+        "not svg": '<html><body>x</body></html>',
+        "css escape": '<svg viewBox="0 0 9 9"><line class="line" stroke-dasharray="\\75 rl(x)"/></svg>',
+        "quote in a value": '<svg viewBox="0 0 9 9"><rect x="1&quot;;x:url(a)"/></svg>',
+        "too deep": '<svg viewBox="0 0 9 9">' + '<g>' * 1200 + '</g>' * 1200 + '</svg>',
+    }
+
+    def test_an_svg_with_script_events_links_or_styles_is_refused_and_nothing_is_published(self):
+        for name, svg in self.MALICIOUS.items():
+            with self.subTest(name):
+                status, body = self.publish_diagrams(self.diagram(svg=svg))
+                self.assertEqual(status, 400, body)
+                self.assertIn("d-flow", body)
+        self.assertEqual(self.state(self.leader)["round"], 0)
+
+    def test_a_diagram_needs_a_title_and_exactly_one_drawing(self):
+        for block in [self.diagram(title=""), {"id": "d", "type": "diagram", "svg": self.SVG},
+                      self.diagram(svg=self.SVG, mermaid=self.MERMAID), {"id": "d", "type": "diagram", "title": "T"},
+                      self.diagram(svg="  "), self.diagram(mermaid=7), self.diagram(svg=self.SVG, caption="")]:
+            with self.subTest(block):
+                self.assertEqual(self.publish_diagrams(block)[0], 400)
+
+    def test_a_mermaid_diagram_is_drawn_by_the_server_with_a_box_per_node_and_its_role(self):
+        self.assertEqual(self.publish_diagrams(self.diagram(mermaid=self.MERMAID))[0], 201)
+        block = self.block("d-flow")
+        self.assertEqual(block["mermaid"], self.MERMAID)
+        tags, texts = self.flat(block["drawing"])
+        for label in ["Page", "Server", "events.log", "submit"]:
+            self.assertIn(label, texts)
+        roles = [t["attrs"]["class"] for t in tags if t["tag"] in ("rect", "polygon", "ellipse")
+                 and t["attrs"].get("class") != "paper"]
+        self.assertEqual(roles, ["box", "service", "store"])
+        self.assertEqual(sum(t["tag"] == "line" for t in tags), 2)
+
+    def test_mermaid_labels_stay_text_and_every_shape_and_arrow_kind_is_drawn(self):
+        source = ("graph TD\n%% a comment\nA{\"<img src=x onerror=alert(1)>\"} -- yes --> B((Done))\n"
+                  "A -.-> C([Later]); A ==> D\nD --- A\nclass D accent")
+        self.assertEqual(self.publish_diagrams(self.diagram(mermaid=source))[0], 201)
+        tags, texts = self.flat(self.drawn("d-flow"))
+        self.assertIn("<img src=x onerror=alert(1)>", texts)
+        self.assertEqual({t["tag"] for t in tags} - {"svg", "defs", "marker", "path", "g", "rect", "text", "line",
+                                                     "polygon", "ellipse"}, set())
+        self.assertIn("accent", [t["attrs"].get("class") for t in tags])
+        self.assertIn("line dashed", [t["attrs"].get("class") for t in tags])
+
+    def test_mermaid_that_the_page_cannot_draw_is_refused_with_the_line_that_fails(self):
+        for source, said in [("sequenceDiagram\nA->>B: hi", "flowchart"),
+                             ("flowchart TD\nsubgraph One\nA --> B\nend", "subgraph"),
+                             ("flowchart TD\nA --> B\nclassDef red fill:#f00", "roles"),
+                             ("flowchart TD\nA --> B\nclick A call evil()", "click"),
+                             ("flowchart TD\nA:::purple --> B", "purple"),
+                             ("flowchart TD\nA --> B\nthis is not mermaid", "Line 3"),
+                             ("flowchart TD\nA[Open --> B", "closing")]:
+            with self.subTest(source):
+                status, body = self.publish_diagrams(self.diagram(mermaid=source))
+                self.assertEqual(status, 400, body)
+                self.assertIn(said, body)
+
+    def test_people_comment_on_a_diagram_and_quote_its_caption(self):
+        self.publish_diagrams(self.diagram(caption="The server writes one line."))
+        ana = self.invite("Ana")
+        status, _ = self.post(f"/api/comments?t={ana}", {"block": "d-flow", "quote": "writes one line", "text": "Which?"})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.comments(self.leader)[0]["block"], "d-flow")
+
+    def improve(self, token, diagram_id="d-flow", text="Please redraw this diagram as a hand-drawn SVG."):
+        return self.post(f"/api/chat?t={token}", {"text": text, "improve": diagram_id})
+
+    def test_improve_this_diagram_sends_a_chat_request_that_names_the_diagram_and_wakes_claude(self):
+        self.publish_diagrams(self.diagram(mermaid=self.MERMAID))
+        status, body = self.improve(self.leader)
+        self.assertEqual(status, 201, body)
+        [message] = self.chat(self.leader)
+        self.assertEqual((message["role"], message["improve"]), ("leader", "d-flow"))
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["message"], event["improve"]), ("chat", message["id"], "d-flow"))
+        woke = json.loads(self.wait("--after", "0").stdout)
+        self.assertEqual((woke["type"], woke["improve"]), ("chat", "d-flow"))
+
+    def test_improve_names_a_mermaid_diagram_of_the_latest_round(self):
+        self.publish_diagrams(self.diagram(), self.diagram("d-big", mermaid=self.MERMAID),
+                              {"id": "us-1", "type": "item", "text": "A story."})
+        for diagram_id in ["d-flow", "us-1", "nowhere", 7, None]:
+            with self.subTest(diagram_id):
+                self.assertEqual(self.improve(self.leader, diagram_id)[0], 400)
+        self.assertEqual(self.events(self.claude), [])
+        self.assertEqual(self.improve(self.leader, "d-big")[0], 201)
+
+    def test_only_the_leader_asks_claude_to_improve_a_diagram(self):
+        self.publish_diagrams(self.diagram(mermaid=self.MERMAID))
+        ana = self.invite("Ana")
+        for token in [self.claude, ana, "not-a-token", ""]:
+            self.assertEqual(self.improve(token)[0], 403)
+        self.assertEqual(self.chat(self.leader), [])
+        self.assertIn("improve_diagram", self.state(self.leader)["can"])
+        self.assertNotIn("improve_diagram", self.state(self.claude)["can"])
+        self.assertNotIn("improve_diagram", self.state(ana)["can"])
+
+    def test_claude_proposes_an_svg_for_a_mermaid_diagram_and_apply_replaces_it(self):
+        self.publish_diagrams(self.diagram(mermaid=self.MERMAID))
+        proposal = os.path.join(self.home, "svg.json")
+        with open(proposal, "w") as f:
+            json.dump({"blocks": [{"id": "d-flow", "svg": self.SVG}]}, f)
+        said = json.loads(run("say", "--review", self.review, "--text", "Here is a clearer drawing.",
+                              "--propose", proposal, env=self.env))
+        [message] = self.chat(self.leader)
+        tags, _ = self.flat(message["proposal"]["blocks"][0]["drawing"])   # the leader sees it before Apply
+        self.assertIn("actor", [t["attrs"].get("class") for t in tags])
+        self.assertIn("mermaid", self.block("d-flow"))
+        self.assertEqual(self.apply(said["id"])[0], 200)
+        block = self.block("d-flow")
+        self.assertNotIn("mermaid", block)
+        self.assertEqual(block["svg"], self.SVG)
+        self.assertEqual(self.state(self.leader)["updated"], ["d-flow"])
+        self.assertEqual(self.flat(block["drawing"])[0][0]["attrs"]["viewBox"], "0 0 320 120")
+
+    def test_a_proposed_drawing_passes_the_same_checks_as_a_published_one(self):
+        self.publish_diagrams(self.diagram(mermaid=self.MERMAID))
+        for change in [{"id": "d-flow", "svg": self.MALICIOUS["script"]},
+                       {"id": "d-flow", "svg": self.MALICIOUS["onclick"]},
+                       {"id": "d-flow", "mermaid": "flowchart TD\nsubgraph X"},
+                       {"id": "d-flow", "svg": self.SVG, "mermaid": self.MERMAID}]:
+            with self.subTest(change):
+                self.assertEqual(self.say(self.claude, "A drawing.", {"blocks": [change]})[0], 400)
+        self.assertEqual(self.say(self.claude, "New words.", {"blocks": [{"id": "d-flow", "title": "Submit",
+                                                                          "caption": "One line."}]})[0], 201)
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 

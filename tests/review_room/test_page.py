@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import urllib.request
 
 import browser
@@ -597,6 +598,106 @@ class ReviewPage(unittest.TestCase):
         self.assertFalse(self.page("!!document.getElementById('chat') && !document.getElementById('chat').hidden"))
         self.assertNotIn("An answer for the leader only.", self.page("document.body.textContent"))
 
+    # Diagrams: a hand-drawn SVG and a Mermaid diagram render in place, in both themes, and the leader
+    # asks Claude to improve a Mermaid diagram.
+
+    SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+           '<rect class="actor" x="10" y="40" width="100" height="40" rx="6"/>'
+           '<text x="60" y="60" text-anchor="middle">Leader &lt;img src=x onerror="window.pwned = 1"&gt;</text>'
+           '<line class="line" x1="110" y1="60" x2="200" y2="60"/>'
+           '<rect class="store" x="200" y="40" width="100" height="40"/></svg>')
+    MERMAID = ("flowchart LR\n  page[Page] -->|submit| server(Server):::service\n"
+               "  server --> log[(events.log)]:::store\n  log --> bad[\"<img src=x onerror=window.pwned=1>\"]")
+
+    def diagrams_round(self):
+        self.publish({"blocks": [{"id": "design", "type": "section", "title": "Design", "blocks": [
+            {"id": "d-svg", "type": "diagram", "title": "The parts", "svg": self.SVG, "caption": "Two parts."},
+            {"id": "d-big", "type": "diagram", "title": "The flow", "mermaid": self.MERMAID}]}]})
+
+    def open_diagrams(self, link=None):
+        self.diagrams_round()
+        self.browser.open(link or f"{self.base}/?t={self.leader}")
+        self.wait("!!block('d-big') && !!block('d-big').querySelector('svg')")
+
+    def theme(self, scheme):
+        self.browser.send("Emulation.setEmulatedMedia",
+                          {"features": [{"name": "prefers-color-scheme", "value": scheme}]})
+
+    def colours(self):
+        return self.page("(function () { var svg = block('d-svg').querySelector('svg');"
+                         " function c(sel, p) { return getComputedStyle(svg.querySelector(sel))[p]; }"
+                         " return [c('rect.actor', 'fill'), c('rect.actor', 'stroke'), c('rect.store', 'fill'),"
+                         " c('text', 'fill')]; })()")
+
+    def test_a_hand_drawn_svg_diagram_renders_in_place_in_the_light_and_the_dark_theme(self):
+        self.open_diagrams()
+        self.theme("light")
+        shown = self.page("(function () { var svg = block('d-svg').querySelector('.drawing svg');"
+                          " return [svg.namespaceURI, svg.getAttribute('aria-label'), svg.getBoundingClientRect().width > 0,"
+                          " svg.querySelectorAll('rect').length, block('d-svg').textContent]; })()")
+        self.assertEqual(shown[:4], ["http://www.w3.org/2000/svg", "The parts", True, 2])
+        for want in ["The parts", "Two parts.", 'Leader <img src=x onerror="window.pwned = 1">']:
+            self.assertIn(want, shown[4])
+        light = self.colours()
+        self.theme("dark")
+        dark = self.colours()
+        for before, after in zip(light, dark):
+            self.assertNotEqual(before, after)   # every role colour and the text follow the theme
+        self.assertNotEqual(light[0], "rgb(0, 0, 0)")
+        self.assertFalse(self.page("Array.from(block('d-svg').querySelectorAll('button')).some(function (b) {"
+                                   " return b.textContent.trim() === 'Improve this diagram'; })"))
+
+    def test_a_mermaid_diagram_renders_as_boxes_and_arrows_with_its_labels(self):
+        self.open_diagrams()
+        shown = self.page("(function () { var svg = block('d-big').querySelector('.drawing svg');"
+                          " return [svg.querySelectorAll('rect.service, rect.store').length,"
+                          " svg.querySelectorAll('line').length, svg.textContent,"
+                          " svg.getBoundingClientRect().height > 0]; })()")
+        self.assertEqual(shown[0], 2)
+        self.assertEqual(shown[1], 3)
+        for label in ["Page", "Server", "events.log", "submit"]:
+            self.assertIn(label, shown[2])
+        self.assertTrue(shown[3])
+
+    def test_a_malicious_svg_cannot_run_script_on_the_page(self):
+        bad = {"blocks": [{"id": "design", "type": "section", "title": "Design", "blocks": [
+            {"id": "d-bad", "type": "diagram", "title": "Bad",
+             "svg": '<svg viewBox="0 0 9 9" onload="window.pwned = 1"><script>window.pwned = 1</script></svg>'}]}]}
+        req = urllib.request.Request(f"{self.base}/api/rounds?t={self.leader}", data=json.dumps(bad).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(refused.exception.code, 400)
+        self.open_diagrams()   # labels that look like markup stay text
+        self.assertEqual(self.page("[typeof window.pwned, document.querySelectorAll('#doc img, #doc script,"
+                                   " #doc foreignObject').length]"), ["undefined", 0])
+        self.assertIn("<img src=x onerror=window.pwned=1>", self.page("block('d-big').textContent"))
+
+    def test_improve_this_diagram_sends_a_chat_request_that_names_the_diagram(self):
+        self.open_diagrams()
+        self.page("press('d-big', 'Improve this diagram')")
+        self.wait(f"{self.chat_text()}.indexOf('d-big') >= 0")
+        self.wait("ownText('d-big').indexOf('Sent to Claude in the chat.') >= 0")
+        event = json.loads(self.wait_command("--after", "0").stdout)   # the request woke Claude
+        self.assertEqual((event["type"], event["improve"]), ("chat", "d-big"))
+        self.assertIn("The flow", event["text"])
+
+    def test_an_invited_person_has_no_improve_button(self):
+        self.diagrams_round()
+        link = self.invite_link("Ana")
+        self.browser.open(link)
+        self.wait("!!block('d-big') && !!block('d-big').querySelector('svg')")
+        self.assertNotIn("Improve this diagram", self.page("block('d-big').textContent"))
+
+    def test_applying_a_proposed_svg_replaces_the_mermaid_drawing(self):
+        self.open_diagrams()
+        self.claude_says("Here is a clearer drawing.", {"blocks": [{"id": "d-big", "svg": self.SVG}]})
+        self.wait("!!document.querySelector('#chat .proposal svg rect.actor')")   # the leader sees it first
+        self.assertEqual(self.page("block('d-big').querySelectorAll('rect.actor').length"), 0)
+        self.press_in_chat("Apply")
+        self.wait("!!block('d-big') && block('d-big').querySelectorAll('.drawing rect.actor').length === 1")
+        self.assertNotIn("Improve this diagram", self.page("block('d-big').textContent"))
+        self.assertIn("Updated", self.page("ownText('d-big')"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,12 @@
                       why: 'Why it matters' };
   var RATINGS = [['user_experience', 'User experience'], ['correctness', 'Correctness'],
                  ['risk', 'Risk'], ['cost', 'Cost']];
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  // The server sends a drawing as plain data, already checked against its allowlist. The page draws
+  // only the same elements, and never an event handler, link or style, even if the server's check had a gap.
+  var DRAWN = ['svg', 'g', 'title', 'desc', 'defs', 'marker', 'rect', 'circle', 'ellipse', 'line', 'polyline',
+               'polygon', 'path', 'text', 'tspan'];
+  var NEVER_SET = /^on|href|style|src/i;
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -140,6 +146,78 @@
     node.dataset.block = block.id;
     markNew(node, block);
     node.appendChild(el('p', 'say', block.text || ''));
+    addConversation(node, node, 'Comment');
+    return node;
+  }
+
+  // Build the SVG elements of a drawing with createElementNS, setAttribute and text nodes. The browser
+  // never parses markup from a round.
+  function buildDrawing(tree) {
+    if (DRAWN.indexOf(tree.tag) < 0) return document.createTextNode('');
+    var node = document.createElementNS(SVG_NS, tree.tag);
+    Object.keys(tree.attrs).forEach(function (name) {
+      if (NEVER_SET.test(name)) return;
+      node.setAttribute(name, tree.attrs[name]);
+    });
+    tree.children.forEach(function (child) {
+      node.appendChild(typeof child === 'string' ? document.createTextNode(child) : buildDrawing(child));
+    });
+    return node;
+  }
+
+  function drawingOf(block) {
+    var box = el('div', 'drawing');
+    if (!block.drawing) {
+      box.appendChild(el('p', 'hint', 'This drawing cannot be shown.'));
+      return box;
+    }
+    var svg = buildDrawing(block.drawing);
+    var view = String(block.drawing.attrs.viewBox || '').trim().split(/[\s,]+/).map(Number);
+    if (!svg.hasAttribute('width') && view.length === 4 && view[2] > 0) {
+      svg.setAttribute('width', view[2]);   // its own size; the styles only shrink it to fit the page
+      svg.setAttribute('height', view[3]);
+    }
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', block.title || 'Diagram');
+    box.appendChild(svg);
+    return box;
+  }
+
+  // "Improve this diagram": a chat request to Claude that names the diagram. It wakes Claude, and
+  // Claude proposes a hand-drawn SVG in the chat; the leader applies it.
+  function improveButton(block) {
+    var row = el('div', 'actions');
+    var button = el('button', null, 'Improve this diagram');
+    button.type = 'button';
+    var status = el('p', 'hint');
+    status.setAttribute('role', 'status');
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      status.textContent = '';
+      api('/api/chat', { improve: block.id,
+                         text: 'Please redraw the diagram "' + block.title + '" (' + block.id + ') as a clearer, ' +
+                               'hand-drawn SVG.' })
+        .then(function () {
+          status.textContent = 'Sent to Claude in the chat. Claude proposes a new drawing there.';
+          return refreshChat();
+        })
+        .catch(function (err) { status.textContent = err.message; button.disabled = false; });
+    });
+    row.appendChild(button);
+    row.appendChild(status);
+    return row;
+  }
+
+  // A diagram: its title, the drawing (hand-drawn SVG, or Mermaid drawn by the server), and a caption.
+  function renderDiagram(block) {
+    var node = el('figure', 'item diagram');
+    node.id = 'b-' + block.id;
+    node.dataset.block = block.id;
+    markNew(node, block);
+    node.appendChild(el('p', 'say diagram-title', block.title));
+    node.appendChild(drawingOf(block));
+    if (block.caption) node.appendChild(el('p', 'say caption', block.caption));
+    if (block.mermaid !== undefined && can.improve_diagram) node.appendChild(improveButton(block));
     addConversation(node, node, 'Comment');
     return node;
   }
@@ -323,6 +401,9 @@
       } else if (b.type === 'question') {
         list = null;
         s.appendChild(renderQuestion(b));
+      } else if (b.type === 'diagram') {
+        list = null;
+        s.appendChild(renderDiagram(b));
       }
     });
     var conversation = el('div', 'section-conversation');
@@ -787,7 +868,16 @@
     m.proposal.blocks.forEach(function (change) {
       box.appendChild(el('p', 'label', 'Change to: ' + blockName(change.id)));
       Object.keys(change).forEach(function (field) {
-        if (field === 'id') return;
+        if (field === 'id' || field === 'drawing') return;
+        if (field === 'svg' || field === 'mermaid') {   // a new drawing: show it, not its markup
+          if (current && blocksById[change.id]) {
+            box.appendChild(el('p', 'was', 'Drawing now:'));
+            box.appendChild(drawingOf(blocksById[change.id]));
+          }
+          box.appendChild(el('p', 'said', current ? 'Drawing after Apply:' : 'Drawing:'));
+          box.appendChild(drawingOf({ title: blockName(change.id), drawing: change.drawing }));
+          return;
+        }
         var name = FIELD_NAMES[field] || field;
         if (current && blocksById[change.id]) {
           box.appendChild(el('p', 'was', name + ' now: ' + (blocksById[change.id][field] || '')));
