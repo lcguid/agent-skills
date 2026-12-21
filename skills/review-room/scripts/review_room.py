@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # path, so name it here: it is this skill's own code, not a file from the current folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
+import spec_issue  # noqa: E402
 import tickets  # noqa: E402
 import workflow  # noqa: E402
 
@@ -72,6 +73,7 @@ PERMISSIONS = {
     "set_workflow": ({"claude"}, "Only Claude sets the workflow step, its checklist, and the command to type."),
     "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step, or stops waiting for it."),
     "link_tickets": ({"claude"}, "Only Claude links the spec issue whose tickets the Workflow tab lists."),
+    "finish": ({"claude"}, "Only Claude finishes a review, when the leader asks. It writes the spec issue."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -80,6 +82,7 @@ ROUND_WRITES = {"comment", "reply", "pick", "vote", "done"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
+    "finished": (set(), "The review is finished, and its result is a spec issue. You can still read the page."),
 }
 COMMENT_STATES = ("open", "closed")
 LEFT_OUT_STATES = ("open", "added", "dismissed")   # a left-out point is undecided, in the final input, or not
@@ -311,7 +314,9 @@ def may(person, action, round_):
 
 
 def write_state(round_):
-    """open, closed or submitted: the state that decides who writes in the round."""
+    """open, closed, submitted or finished: the state that decides who writes in the round."""
+    if round_.get("finished"):
+        return "finished"
     return "submitted" if round_.get("submitted") else round_.get("comments", "open")
 
 
@@ -515,6 +520,26 @@ def workflow_of(state):
     return state.setdefault("workflow", workflow.start())
 
 
+def finished_view(state):
+    """The end of the review as every reader sees it: the spec issue that holds its result, or None."""
+    finished = state.get("finished")
+    return finished and {**finished, "url": tickets.issue_url(finished["repo"], finished["spec"])}
+
+
+def finished_problem(state):
+    """Why the review takes no new round or submit, or None. A 409 problem."""
+    finished = finished_view(state)
+    if finished:
+        return f"The review is finished. Its result is the spec issue {finished['url']}."
+    return None
+
+
+def workflow_page(state):
+    """The workflow bar and the Workflow tab: the step, the tickets, and the end of the review."""
+    return {**workflow.view(workflow_of(state)), "tickets": tickets.view(state.get("tickets")),
+            "finished": finished_view(state)}
+
+
 def track_tickets(review, wake):
     """The ticket tracker: read the spec issue's tickets with gh on a timer, off the request path.
 
@@ -664,6 +689,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "me": {"name": person["name"], "role": person["role"]},
                                               "done": is_done(person, latest),
                                               "by": link_id(person),
+                                              "finished": bool(state.get("finished")),
                                               "can": sorted(a for a in PERMISSIONS if may(person, a, latest))}),
                              "application/json")
         if url.path == "/api/events":
@@ -716,9 +742,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/workflow":
             with LOCK:
                 state = load(self.review)
-            return self.send(200, json.dumps({**workflow.view(workflow_of(state)),
-                                              "tickets": tickets.view(state.get("tickets"))}),
-                             "application/json")
+            return self.send(200, json.dumps(workflow_page(state)), "application/json")
         if url.path == "/api/tickets":
             with LOCK:
                 state = load(self.review)
@@ -757,6 +781,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, problem)
             with LOCK:
                 state = load(self.review)
+                problem = finished_problem(state)
+                if problem:
+                    return self.send(409, problem)
                 number = len(state["rounds"]) + 1
                 state["rounds"].append({"number": number, "blocks": blocks, "changes": changes})
                 save(self.review, state)
@@ -794,6 +821,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.step_ready(person, payload)
         if url.path == "/api/tickets":
             return self.link_tickets(person, payload)
+        if url.path == "/api/finish":
+            return self.finish_review(person, payload)
         if url.path == "/api/workflow/stop":
             return self.stop_waiting(person, payload)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
@@ -821,6 +850,9 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             if not state["rounds"]:
                 return self.send(409, "There is no round to submit yet.")
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
             latest = latest_round(state)
             if number != latest["number"]:
                 return self.send(409, f"Claude published round {latest['number']} after round {number}. "
@@ -982,6 +1014,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wake_tracker.set()
         return self.send(200, json.dumps(shown), "application/json")
 
+    def finish_review(self, person, payload):
+        """Claude ends the review after it wrote the spec issue: the review keeps the issue, takes no new
+        writes, and the workflow bar shows the command for the tickets. The page reads it all; gh does not run here."""
+        if not self.allowed(person, "finish"):
+            return None
+        problem = tickets.link_problem(payload)
+        if not problem and not workflow.one_line(payload.get("title")):
+            problem = f"\"title\" must be the one-line title of the spec issue, at most {workflow.MAX_LINE} characters."
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            if not state["rounds"]:
+                return self.send(409, "There is no round yet. Publish the document before you finish the review.")
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, f"The review is already finished. Its result is the spec issue "
+                                      f"{finished_view(state)['url']}.")
+            state["finished"] = {"repo": payload["repo"], "spec": payload["spec"],
+                                 "title": payload["title"].strip(), "at": now()}
+            latest_round(state)["finished"] = True
+            workflow.finish(workflow_of(state), payload["spec"])
+            save(self.review, state)
+            shown = workflow_page(state)
+        return self.send(200, json.dumps(shown), "application/json")
+
     def apply_proposal(self, person, message_id):
         """The leader applies a change that Claude proposed: the latest round shows the new text, marked
         "updated". It stays the same round; answers and decisions change only in a round."""
@@ -1111,6 +1169,9 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             if not state["rounds"]:
                 return self.send(409, "There is no round yet.")
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
             latest = latest_round(state)
             if number != latest["number"]:
                 return self.send(409, f"Claude published round {latest['number']} after round {number}. "
@@ -1418,6 +1479,32 @@ def cmd_tickets(args):
     call(args.review, "claude", "/api/tickets")
 
 
+def cmd_finish(args):
+    """End the review: write the spec issue with gh, record it on the page, and link its tickets.
+
+    The checks run before gh, so a refused finish never leaves an issue behind on GitHub.
+    """
+    with open(args.body_file, encoding="utf-8") as f:
+        body = f.read()
+    problem = spec_issue.problem(args.repo, args.title, body)
+    if problem:
+        sys.exit(problem)
+    finished = json.loads(request(args.review, "claude", "/api/workflow"))["finished"]
+    if finished:
+        sys.exit(f"This review is already finished. Its result is the spec issue {finished['url']}.")
+    page = json.loads(request(args.review, "claude", "/api/state"))
+    if not page["round"]:
+        sys.exit("There is no round yet. Publish the document before you finish the review.")
+    title = args.title.strip()
+    number, why = spec_issue.create(args.repo, title,
+                                    spec_issue.with_page_link(body, page["topic"], server_url(args.review) + "/"))
+    if why:
+        sys.exit(why)
+    request(args.review, "claude", "/api/finish", {"repo": args.repo, "spec": number, "title": title})
+    request(args.review, "claude", "/api/tickets", {"repo": args.repo, "spec": number})
+    call(args.review, "claude", "/api/workflow")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -1536,6 +1623,13 @@ def main(argv=None):
     p.add_argument("--repo", help="the GitHub repository of the spec issue, as owner/name")
     p.add_argument("--spec", type=int, help="the number of the spec issue, for example 9")
     p.set_defaults(func=cmd_tickets)
+    p = sub.add_parser("finish", help="end the review: write the spec issue with gh, and show the next step "
+                                      "on the page (Claude's command; only when the leader asks)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--repo", required=True, help="the GitHub repository for the spec issue, as owner/name")
+    p.add_argument("--title", required=True, help="the title of the spec issue")
+    p.add_argument("--body-file", required=True, help="Markdown file: the spec, in the /to-spec layout")
+    p.set_defaults(func=cmd_finish)
     p = sub.add_parser("wait", help="wait for the leader's next submit, chat message or \"Prepare the next "
                                     "step\" and print it (Claude's command)")
     p.add_argument("--review", required=True)

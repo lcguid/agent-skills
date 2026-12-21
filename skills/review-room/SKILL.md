@@ -1,6 +1,6 @@
 ---
 name: review-room
-description: Use when a grilling, PRD or design-review session would be easier to follow on a web page than in the terminal, or when the user asks to review Claude's work in a browser — publish a living document as a review page, round by round, that the leader reads and comments on.
+description: Use when a grilling, PRD or design-review session starts (offer a review page, and ask before you open one), or when the user asks to review Claude's work in a browser — publish a living document as a review page, round by round, that the leader and invited people comment on; at the end, write the spec issue, ADRs and glossary terms.
 ---
 
 # Review Room
@@ -9,11 +9,11 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. A workflow bar at the top of every page shows the current step of the mattpocock-skills flow (Grill & PRD → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. A workflow bar at the top of every page shows the current step of the mattpocock-skills flow (Grill & PRD → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
 
 ## When to Use
 
-- A grilling, PRD or design-review session starts, and a page would help the user follow it. **Ask first:** "Do you want to follow this on a review page?" Open one only on "yes".
+- A grilling, PRD or design-review session starts, for example the user types `/grill-with-docs`, asks for a PRD, or asks you to review a design. **Ask first:** "Do you want to follow this on a review page?" Open one only on "yes". On "no", go on in the terminal and do not ask again in this session.
 - The user asks to see or review Claude's work in a browser.
 
 ## When NOT to Use
@@ -32,6 +32,8 @@ done
 ```
 
 ### 1. Start a review
+
+Start one only after the user said "yes" to a review page (see When to Use). Grill as usual with `mattpocock-skills:grilling`; the page shows the questions and the living document instead of the terminal.
 
 ```bash
 python3 "$RR" new --topic "CSV export" --project "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
@@ -365,6 +367,8 @@ The workflow bar shows where the work is in the mattpocock-skills flow. The step
 
 These commands are user-only. **Never run them yourself.** The page shows each one with a Copy button, and the leader types it. The page never runs a command either.
 
+On a review page, the step Spec issue does not need `/to-spec`: when the leader finishes the review, you write the spec issue yourself (step 14), and the page then shows `/to-tickets <spec issue>`. So, when you prepare Spec issue, do not say it is ready with `/to-spec`; ask the leader whether to finish the review.
+
 A new review starts at `grill`. Set the current step, and the checklist of what the next step needs, with a file:
 
 ```json
@@ -412,3 +416,26 @@ python3 "$RR" tickets --review "$REVIEW" --repo lcguid/agent-skills --spec 42
 - If a read fails (for example, `gh` is not signed in), the page keeps the last list, says when it was updated, and shows the error. Fix the cause; the next read clears the error.
 - Without `--repo` and `--spec`, the command prints the tickets as JSON. Link a new spec issue the same way; its list starts empty.
 - `gh` must be installed and signed in on the leader's machine. Find the repository with `gh repo view --json nameWithOwner -q .nameWithOwner`.
+
+### 14. Finish the review
+
+Finish only when the leader asks, for example "finish the review" in the terminal or in the chat. When "Prepare the next step" asks for Spec issue, make the document complete, then ask the leader in the chat: "Shall I finish the review and write the spec issue?" Finish only on "yes". The finish writes to GitHub and ends the review: after it, nobody comments, votes, picks or submits, and you cannot publish a new round. So first check that the document is complete: each question card has an answer, and each decision is written into the document. If not, tell the leader what is open and stop.
+
+1. **Write the ADRs and the glossary terms** in the project, with `mattpocock-skills:domain-modeling`. Write an ADR (`docs/adr/NNNN-slug.md`) only for a decision that is hard to undo, surprising without context, and the result of a real trade-off; name the options that were rejected, and why. Add each term that the review settled to `GLOSSARY.md`, for example **Export** or **Report owner**. Do not commit them; they go into a PR like any other change.
+2. **Write the spec** as a Markdown file in the `/to-spec` layout: Problem Statement, Solution, User Stories, Implementation Decisions, Testing Decisions, Out of Scope, Further Notes. Take it from the latest round of the living document. Name the ADRs and the glossary terms you wrote under Further Notes.
+3. **Create the spec issue and finish the review:**
+
+   ```bash
+   python3 "$RR" finish --review "$REVIEW" --repo "$(gh repo view --json nameWithOwner -q .nameWithOwner)" \
+     --title "CSV export" --body-file spec.md
+   ```
+
+   - The command adds one line at the end of the body that links the review page, without any secret link. Then it runs `gh issue create`, records the issue on the page, and links it to the Workflow tab, so the tab lists its tickets.
+   - It checks before it calls GitHub: a review without a round, a review that is already finished, a bad repository, a title that is not one line, or an empty body creates no issue.
+   - It prints the workflow as JSON. `finished` holds the `repo`, the `spec` number, the `title` and the `url` of the issue.
+   - If `gh` fails, the command says why and finishes nothing. If `gh` timed out, look on GitHub before you try again, so you do not make the issue twice.
+4. **Tell the leader** the link of the spec issue, the ADRs and the glossary terms you wrote, and the next command: `/to-tickets <spec issue>`. Every page shows "This review is finished", with the link of the issue, and the leader's page shows the command with Copy.
+
+## Credits
+
+Some ideas of this skill come from [jasonku09/grill-with-ui](https://github.com/jasonku09/grill-with-ui) (MIT licence): question cards with options, importance levels, ratings of each option, and resuming a review where it stopped. This skill reuses the ideas, not the code.

@@ -132,6 +132,7 @@ p.entry{color:var(--muted)}
 .checklist li.done{color:var(--muted)}
 .checklist li.todo{border-left-color:var(--accent)}
 .working{font-weight:600;color:var(--accent)}
+.finished{font-weight:600;margin:8px 0}
 .working::before{content:"";display:inline-block;width:10px;height:10px;margin-right:8px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.working::before{animation:none}}

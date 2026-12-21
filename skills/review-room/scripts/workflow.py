@@ -16,7 +16,8 @@ STEPS = tuple(Step(*step) for step in (
      "Claude asks questions until the design is clear. The review page shows the living document, "
      "a PRD that grows each round."),
     ("spec", "Spec issue", "/to-spec",
-     "Claude writes the finished document as one spec issue on GitHub, in the same session."),
+     "Claude writes the finished document as one spec issue on GitHub, in the same session. "
+     "On a review page, Claude does this when the leader finishes the review."),
     ("tickets", "Tickets", "/to-tickets <spec issue>",
      "Claude splits the spec into small tickets. Each ticket works end to end."),
     ("build", "Build", "/work-on <ticket>",
@@ -99,6 +100,13 @@ def view(workflow):
             "step": step, "name": name(step), "next": following, "next_name": following and name(following),
             "checklist": workflow["checklist"], "preparing": workflow["preparing"], "ready": workflow["ready"],
             "drawing": drawing, "legend": LEGEND}
+
+
+def finish(flow, spec):
+    """The review is finished, and its spec issue exists: the next step is the tickets of that issue."""
+    flow.update(step="spec", checklist=[], preparing=False,
+                ready={"step": "tickets", "command": f"/to-tickets {spec}",
+                       "note": f"The review is finished. Its result is spec issue #{spec}."})
 
 
 def last_step_problem(flow):
