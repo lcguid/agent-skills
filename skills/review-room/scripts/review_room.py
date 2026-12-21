@@ -245,6 +245,11 @@ def may(person, action):
     return person["role"] in PERMISSIONS[action][0]
 
 
+def link_id(person):
+    """Which link wrote something: the invite id, or "leader" or "claude". Two links can share a name."""
+    return person.get("id", person["role"])
+
+
 def invited_people(state):
     return [p for p in state["people"] if p["role"] == "invited"]
 
@@ -494,7 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, f"The quote is not text of block {block['id']!r}.")
             comments = state.setdefault("comments", [])
             comment = {"id": f"c{len(comments) + 1}", "block": block["id"],
-                       "quote": words(selection) if selection else None, "author": person["name"],
+                       "quote": words(selection) if selection else None,
+                       "author": person["name"], "by": link_id(person),
                        "role": person["role"], "round": latest["number"],
                        "text": payload["text"].strip(), "replies": []}
             comments.append(comment)
@@ -513,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
             comment = next((c for c in state.get("comments", []) if c["id"] == comment_id), None)
             if comment is None:
                 return self.send(404, f"There is no comment {comment_id!r}.")
-            reply = {"author": person["name"], "role": person["role"],
+            reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
                      "round": latest_round(state)["number"],
                      "text": payload["text"].strip()}
             comment["replies"].append(reply)

@@ -76,7 +76,7 @@ python3 "$RR" revoke --review "$REVIEW" --id i1
 ```
 
 - A revoked link can do nothing: the page and every request answer "This link is not valid."
-- The person's comments stay on the page under their name.
+- The person's comments stay on the page under their name. Each comment keeps the `by` id of its link, so the comments of an old and a new link with the same name stay apart.
 - To let the same person in again, invite the name again. They get a new link; the old link stays revoked.
 
 ### 4. Publish a round
@@ -144,7 +144,7 @@ The leader and the invited people write comments on the page. Read them all:
 python3 "$RR" comments --review "$REVIEW"
 ```
 
-It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), the `round`, the `text`, and its `replies`.
+It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`.
 
 Reply to one comment. The reply shows under the comment on the page, with the name Claude, without a reload:
 

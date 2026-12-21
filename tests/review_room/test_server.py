@@ -637,6 +637,19 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.get(f"/?t={old}")[0], 403)
         self.assertEqual(self.state(new)["me"]["name"], "Ana")
 
+    def test_comments_from_an_old_and_a_new_link_with_the_same_name_stay_apart(self):
+        self.publish_stories()
+        old = self.invite("Ana")
+        _, body = self.post(f"/api/comments?t={old}", {"block": "us-1", "text": "From the old link."})
+        self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        new = self.invite("Ana")
+        self.post(f"/api/comments?t={new}", {"block": "us-1", "text": "From the new link."})
+        self.post(f"/api/comments/{json.loads(body)['id']}/replies?t={new}", {"text": "A reply."})
+        first, second = self.comments(self.leader)
+        self.assertEqual((first["by"], second["by"], first["replies"][0]["by"]), ("i1", "i2", "i2"))
+        self.post(f"/api/comments/{first['id']}/replies?t={self.leader}", {"text": "Seen."})
+        self.assertEqual(self.comments(self.leader)[0]["replies"][1]["by"], "leader")
+
     def test_an_invited_person_comments_and_replies_under_their_own_name(self):
         self.publish_stories()
         ana = self.invite("Ana")
