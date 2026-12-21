@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Votes, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. The final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -61,7 +61,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, and reply to any comment. They cannot pick an option, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -149,15 +149,16 @@ python3 "$RR" round --review "$REVIEW" --blind off
 
 It prints the state of the round, for example `{"round": 2, "comments": "closed", "blind": true, "submitted": false}`. Every page shows this state in its sticky bar.
 
-One rule decides who can write comments, replies and picks in the latest round. The server enforces it, and refuses every other request:
+One rule decides who can write comments, replies, picks, votes and done marks in the latest round. The server enforces it, and refuses every other request:
 
 | Round state | Who writes |
 |---|---|
 | Open (the start of every round) | Everyone that the role allows: the leader, invited people, and Claude for replies |
-| Closed | The leader only. Invited people and Claude can still read. |
+| Closed | The leader only. Invited people and Claude can still read. Invited people cannot vote or mark done. |
 | Submitted | Nobody, until you publish the next round |
 
 - In a blind round, an invited person does not receive what other people wrote in that round: comments, or replies from other invited people. They still receive their own comments, the replies of the leader and Claude to them, and everything written in rounds that were not blind. The leader and you receive every comment.
+- Votes follow the same blind rule. In a blind round, an invited person sees only their own vote and the votes from rounds that were not blind. The leader and you see every vote.
 - A blind round stays blind for its comments after it ends. For example, Ana never receives Ben's comments from blind round 2, also in round 3. Only the leader can end blind during the round ("End blind" on the page, or `--blind off`); then everyone receives that round's comments.
 - Each new round starts open and not blind. If the leader wants it closed or blind again, use the command again.
 - A submitted round cannot change its state.
@@ -191,6 +192,26 @@ python3 "$RR" answers --review "$REVIEW"
 
 It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
+Invited people vote for one option on each question card. A vote is advice: the leader's pick decides. Each person has one vote per card; a new vote replaces the old one. Read the votes:
+
+```bash
+python3 "$RR" votes --review "$REVIEW"
+```
+
+It prints `{"votes": [...]}`. Each vote has the `question` id, the `option` id, the `author`, `by` (the invite id, for example `i2`), the `round` and the time `at`. Only votes for options of the latest round are in the list.
+
+Read what happened on the page, and who is done:
+
+```bash
+python3 "$RR" activity --review "$REVIEW"
+```
+
+It prints `{"round": 2, "activity": [...], "people": [...]}`.
+
+- `activity` lists each comment, reply and vote, newest first. Each line has the `type` (`comment`, `reply` or `vote`), the `author`, the `block` it is about, the `round`, the time `at`, and the `text` (comments and replies) or the `option` (votes).
+- `people` lists the leader and each invited person whose link works. `done` is true when the person marked "I'm done reviewing" for the latest round. `present` is true when their page is open now (it told the server so in the last 10 seconds).
+- When the leader asks "Is everybody done?", read `people` and name the people who are not done yet.
+
 ### 7. Wait for the leader's submit
 
 The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
@@ -210,7 +231,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 
 When the wait command prints a line with `"type": "submit"`:
 
-1. Read all comments with the `comments` command, and the picks with the `answers` command. The comments of the submitted round and the picks are the input. Give the leader's comments and picks the most weight: the leader decides, and the other people advise.
+1. Read all comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. The comments of the submitted round, the picks and the votes are the input. Give the leader's comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.
