@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections. Comments, questions, invitations, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs and list items. The leader comments on any one of them, or on a quoted part of one, and Claude replies in place. Questions, invitations, the final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -37,7 +37,7 @@ done
 python3 "$RR" new --topic "CSV export" --project "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
 ```
 
-It prints `{"review": "<folder>", "leader_token": "<token>"}`. Keep the folder as `REVIEW`. The review data lives there, under `~/.review-room/`, outside the repository.
+It prints `{"review": "<folder>", "leader_token": "<token>", "claude_token": "<token>"}`. Keep the folder as `REVIEW`. The commands below find the tokens themselves; never give the Claude token to anyone. The review data lives there, under `~/.review-room/`, outside the repository.
 
 ### 2. Serve the page
 
@@ -56,7 +56,12 @@ Write the round as a JSON file of blocks, then publish it:
 ```json
 {"blocks": [
   {"id": "problem", "type": "section", "title": "Problem statement",
-   "text": "Plain-English text. A blank line starts a new paragraph."}
+   "text": "Plain-English text. A blank line starts a new paragraph."},
+  {"id": "stories", "type": "section", "title": "User stories", "blocks": [
+    {"id": "stories-intro", "type": "paragraph", "text": "One paragraph that people can comment on alone."},
+    {"id": "us-1", "type": "item", "text": "As the leader, I want a page, so that I read in a browser."},
+    {"id": "us-2", "type": "item", "text": "As the leader, I want to invite people, so that they comment."}
+  ]}
 ]}
 ```
 
@@ -64,6 +69,28 @@ Write the round as a JSON file of blocks, then publish it:
 python3 "$RR" publish --review "$REVIEW" --file round.json
 ```
 
-- Give every block a stable `id`. Keep the same `id` for the same block in later rounds.
+- A section holds a `title`, an optional `text`, and optional `blocks`: `paragraph` and `item` blocks. Items that follow each other show as one list. People comment on a section, a paragraph or an item.
+- Give every block a stable `id`, unique in the round. Keep the same `id` for the same block in later rounds: comments stay on the block with that `id`. For example, user story 3 is `us-3` in every round.
+- Make each user story, decision or paragraph that people may discuss its own block. Text in a section's `text` can only get comments on the whole section.
 - Write the text in plain English, in the spirit of ASD-STE100: short sentences, active voice, a concrete example for each abstract point.
 - The page shows the latest round. Tell the user to reload it after you publish.
+
+### 4. Read the comments and reply
+
+The leader writes comments on the page. Read them all:
+
+```bash
+python3 "$RR" comments --review "$REVIEW"
+```
+
+It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the leader selected), the `author`, the `round`, the `text`, and its `replies`.
+
+Reply to one comment. The reply shows under the comment on the page, with the name Claude, without a reload:
+
+```bash
+python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keeps the column order."
+```
+
+- Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
+- Claude replies to comments but does not start them.
+- Comments stay on their block in later rounds. Each one shows the round it was written in.
