@@ -741,11 +741,11 @@ class ReviewServer(unittest.TestCase):
             self.assertFalse({"comment", "reply", "pick"} & set(self.state(token)["can"]))
 
     def test_the_next_round_opens_comments_again_and_is_not_blind(self):
-        cid = self.publish_round_with_a_comment()
+        self.publish_round_with_a_comment()
         ana = self.invite("Ana")
         self.set_round(self.leader, comments="closed", blind=True)
         self.post(f"/api/submit?t={self.leader}", {"round": 1})
-        self.publish_round_with_a_comment()
+        cid = self.publish_round_with_a_comment()
         self.assertEqual((self.state(ana)["comments"], self.state(ana)["blind"]), ("open", False))
         self.assertEqual(self.try_to_write(ana, cid)[:2], (201, 201))
         self.assertEqual(self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})[0], 201)
@@ -807,6 +807,23 @@ class ReviewServer(unittest.TestCase):
         self.set_round(self.leader, blind=False)   # the leader can lift it
         self.assertEqual(len(self.comments(ben)), 1)
         self.assertEqual(len(self.comments(ana)[0]["replies"]), 1)
+
+    def test_a_blind_round_keeps_its_comments_hidden_and_an_earlier_open_round_stays_visible(self):
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        _, body = self.post(f"/api/comments?t={ben}", {"block": "us-1", "text": "Ben in the open round 1."})
+        cid = json.loads(body)["id"]
+        self.publish_stories()
+        self.set_round(self.leader, blind=True)
+        self.post(f"/api/comments?t={ben}", {"block": "us-1", "text": "Ben in the blind round 2."})
+        self.post(f"/api/comments/{cid}/replies?t={ben}", {"text": "Ben adds in the blind round 2."})
+        self.assertEqual([(c["text"], len(c["replies"])) for c in self.comments(ana)],
+                         [("Ben in the open round 1.", 0)])
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+        self.publish_stories()   # round 3 is open, and round 2 stays blind
+        self.assertEqual([(c["text"], len(c["replies"])) for c in self.comments(ana)],
+                         [("Ben in the open round 1.", 0)])
+        self.assertEqual(len(self.comments(self.leader)), 2)
 
     def test_claudes_round_command_closes_reopens_and_blinds_the_latest_round(self):
         self.publish_stories()

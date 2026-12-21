@@ -282,14 +282,19 @@ def round_state(round_):
 
 
 def visible_comments(state, person):
-    """The comments this person receives. In a blind round, a role outside SEES_BLIND_ROUNDS receives
-    only the conversations it started, without the replies of other invited people."""
+    """The comments this person receives. What someone else wrote in a blind round stays hidden from a
+    role outside SEES_BLIND_ROUNDS, also in later rounds; a reply from the leader or Claude does not."""
     comments = state.get("comments", [])
-    if person["role"] in SEES_BLIND_ROUNDS or not latest_round(state).get("blind"):
+    if person["role"] in SEES_BLIND_ROUNDS:
         return comments
+    blind = {r["number"] for r in state["rounds"] if r.get("blind")}
     me = link_id(person)
-    return [dict(c, replies=[r for r in c["replies"] if r["role"] in SEES_BLIND_ROUNDS or r["by"] == me])
-            for c in comments if c["by"] == me]
+
+    def shown(said):
+        return said["by"] == me or said["round"] not in blind or said["role"] in SEES_BLIND_ROUNDS
+
+    return [dict(c, replies=[r for r in c["replies"] if shown(r)])
+            for c in comments if c["by"] == me or c["round"] not in blind]
 
 
 def link_id(person):

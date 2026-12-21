@@ -157,7 +157,8 @@ One rule decides who can write comments, replies and picks in the latest round. 
 | Closed | The leader only. Invited people and Claude can still read. |
 | Submitted | Nobody, until you publish the next round |
 
-- In a blind round, an invited person receives only the comments they started. They do not receive the replies of other invited people. The leader and you receive every comment.
+- In a blind round, an invited person does not receive what other people wrote in that round: comments, or replies from other invited people. They still receive their own comments, the replies of the leader and Claude to them, and everything written in rounds that were not blind. The leader and you receive every comment.
+- A blind round stays blind for its comments after it ends. For example, Ana never receives Ben's comments from blind round 2, also in round 3. Only the leader can end blind during the round ("End blind" on the page, or `--blind off`); then everyone receives that round's comments.
 - Each new round starts open and not blind. If the leader wants it closed or blind again, use the command again.
 - A submitted round cannot change its state.
 
