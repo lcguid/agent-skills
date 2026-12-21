@@ -30,6 +30,9 @@
   var picks = {};          // question id -> the option id the leader picked
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
+  // The names of the text fields of a block, as a question card and a proposed change show them.
+  var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
+                      why: 'Why it matters' };
   var RATINGS = [['user_experience', 'User experience'], ['correctness', 'Correctness'],
                  ['risk', 'Risk'], ['cost', 'Cost']];
 
@@ -249,11 +252,10 @@
     markNew(node, card);
     node.appendChild(el('p', 'badge importance', card.importance));
     node.appendChild(el('h3', 'say', card.title));
-    [['The problem', card.problem], ['What you decide', card.decide], ['Why it matters', card.why]]
-      .forEach(function (f) {
-        node.appendChild(el('p', 'label', f[0]));
-        node.appendChild(el('p', 'say', f[1]));
-      });
+    ['problem', 'decide', 'why'].forEach(function (field) {
+      node.appendChild(el('p', 'label', FIELD_NAMES[field]));
+      node.appendChild(el('p', 'say', card[field]));
+    });
     var options = el('fieldset', 'options');
     options.appendChild(el('legend', null, 'Options'));
     options.appendChild(el('p', 'hint', 'Ratings go from 1 to 5, and 5 is best. For risk, 5 is the least risk.'));
@@ -606,10 +608,12 @@
     bar.appendChild(error);
   }
 
-  // The reload bar: what changed, and a Reload button. It keeps the first notice it shows.
-  function offerReload(said) {
+  // The reload bar: what changed, and a Reload button. A new round replaces a notice about an Apply.
+  function offerReload(said, newRound) {
     var notice = document.getElementById('reload');
-    if (notice.textContent) return;
+    if (notice.dataset.said === said || (notice.textContent && !newRound)) return;
+    notice.textContent = '';
+    notice.dataset.said = said;
     notice.appendChild(el('span', null, said));
     var reload = el('button', 'primary', 'Reload');
     reload.type = 'button';
@@ -637,7 +641,7 @@
         renderDone(state);
         return renderRoundState(state);
       }
-      if (state.round > shownRound) offerReload('Claude published round ' + state.round + '. ');
+      if (state.round > shownRound) offerReload('Claude published round ' + state.round + '. ', true);
     });
   }
 
@@ -746,8 +750,6 @@
 
   // The leader's chat with Claude. Claude answers here, and may propose a change to the wording of
   // the page; it changes the page only when the leader clicks Apply. Answers and decisions change in a round.
-  var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
-                      why: 'Why it matters' };
 
   function buildChat() {
     var panel = document.getElementById('chat');

@@ -71,6 +71,9 @@ COMMENT_STATES = ("open", "closed")
 LEFT_OUT_STATES = ("open", "added", "dismissed")   # a left-out point is undecided, in the final input, or not
 # The roles that read every comment of a blind round. Every other role reads only what it wrote there.
 SEES_BLIND_ROUNDS = {"leader", "claude"}
+# The roles whose chat message adds a line to the event log, so it wakes the Claude session.
+# Claude's own answer wakes nobody.
+CHAT_WAKES = {"leader"}
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -693,7 +696,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_chat(person, payload)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
         if match:
-            return self.apply(person, unquote(match.group(1)))
+            return self.apply_proposal(person, unquote(match.group(1)))
         match = re.fullmatch(r"/api/final/left-out/([^/]+)", url.path)
         if match:
             return self.decide_left_out(person, unquote(match.group(1)), payload)
@@ -764,16 +767,17 @@ class Handler(BaseHTTPRequestHandler):
                 problem = proposal_problem(payload["proposal"], latest)
                 if problem:
                     return self.send(400, problem)
-                message["proposal"] = {"round": latest["number"], "blocks": payload["proposal"]["blocks"],
-                                       "applied": False}
+                blocks = [{key: value.strip() if key != "id" else value for key, value in change.items()}
+                          for change in payload["proposal"]["blocks"]]
+                message["proposal"] = {"round": latest["number"], "blocks": blocks, "applied": False}
             chat.append(message)
             save(self.review, state)
-            if person["role"] == "leader":   # Claude's own answer wakes nobody
+            if person["role"] in CHAT_WAKES:
                 append_event(self.review, {"type": "chat", "round": message["round"], "message": message["id"],
                                            "text": message["text"]})
         return self.send(201, json.dumps(message), "application/json")
 
-    def apply(self, person, message_id):
+    def apply_proposal(self, person, message_id):
         """The leader applies a change that Claude proposed: the latest round shows the new text, marked
         "updated". It stays the same round; answers and decisions change only in a round."""
         if not self.allowed(person, "apply"):
@@ -799,7 +803,8 @@ class Handler(BaseHTTPRequestHandler):
                 published.setdefault(block["id"], own_content(block))
                 block.update({key: value for key, value in change.items() if key != "id"})
             changed = [change["id"] for change in proposal["blocks"]]
-            latest["updated"] = latest.get("updated", []) + [i for i in changed if i not in latest.get("updated", [])]
+            updated = latest.setdefault("updated", [])
+            updated += [i for i in changed if i not in updated]
             proposal["applied"] = True
             save(self.review, state)
             append_event(self.review, {"type": "apply", "round": latest["number"], "message": message_id,

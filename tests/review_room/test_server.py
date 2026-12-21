@@ -1419,6 +1419,11 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.state(self.leader)["updated"], [])
         self.assertEqual(self.apply(message)[0], 200)
 
+    def test_applied_text_has_no_white_space_at_its_ends(self):
+        self.publish_stories()
+        self.apply(self.propose({"id": "us-1", "text": "  Clearer.\n"}))
+        self.assertEqual(self.block("us-1")["text"], "Clearer.")
+
     def test_a_proposal_is_applied_once(self):
         self.publish_stories()
         message = self.propose({"id": "us-1", "text": "Clearer."})
