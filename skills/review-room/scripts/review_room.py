@@ -271,17 +271,21 @@ def token_of(review, role):
     return person["token"]
 
 
-def call(review, role, path, payload=None):
-    """One request to the review server as the leader or as Claude; print the answer."""
+def request(review, role, path, payload=None, query=""):
+    """One request to the review server as the leader or as Claude; return the answer text."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"{server_url(review)}{path}?t={token_of(review, role)}", data=data,
+    req = urllib.request.Request(f"{server_url(review)}{path}?t={token_of(review, role)}{query}", data=data,
                                  headers={"Content-Type": "application/json"},
                                  method="GET" if data is None else "POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            print(r.read().decode("utf-8"))
+            return r.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         sys.exit(f"The review server refused the request ({e.code}): {e.read().decode('utf-8')}")
+
+
+def call(review, role, path, payload=None):
+    print(request(review, role, path, payload))
 
 
 def cmd_publish(args):
