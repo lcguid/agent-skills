@@ -395,4 +395,6 @@ When the leader clicks "Prepare the next step", the page shows "Claude is prepar
 
 4. Start the wait command again, with `--after` set to the `n` of the line you handled.
 
+The page shows the working state until you say the step is ready, or set a new step. A question in the chat does not end it. If no answer comes, the leader clicks "Stop waiting" and can ask again; you then get a new `prepare` line.
+
 When the leader starts the next step, set the new step with the `workflow --file` command.

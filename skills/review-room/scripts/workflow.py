@@ -5,10 +5,13 @@ Python 3, standard library only. Claude's commands set the current step and the 
 step; the leader asks Claude to prepare the next step; Claude says which command the leader types. The
 page never runs a command: the commands of the flow are user-only, so the page shows them with Copy.
 """
+import collections
+
 import diagrams
 
 # The flow, in order: id, name, the command the leader types to start the step, and what the step does.
-STEPS = (
+Step = collections.namedtuple("Step", "id name command does")
+STEPS = tuple(Step(*step) for step in (
     ("grill", "Grill & PRD", "/grill-with-docs",
      "Claude asks questions until the design is clear. The review page shows the living document, "
      "a PRD that grows each round."),
@@ -20,8 +23,8 @@ STEPS = (
      "Claude claims one ticket, makes its branch and worktree, and builds it test-first."),
     ("review", "Review & merge", "/push",
      "Claude opens the pull request. A person approves it, and then it is merged."),
-)
-STEP_IDS = tuple(step[0] for step in STEPS)
+))
+STEP_IDS = tuple(step.id for step in STEPS)
 MAX_CHECKLIST = 20      # lines in the checklist for the next step
 MAX_LINE = 300          # characters in one checklist line, a note, or a command
 
@@ -38,7 +41,7 @@ def next_step(step):
 
 
 def name(step):
-    return next(s[1] for s in STEPS if s[0] == step)
+    return next(s.name for s in STEPS if s.id == step)
 
 
 def one_line(value, limit=MAX_LINE):
@@ -69,11 +72,21 @@ def ready_problem(payload):
     return None
 
 
+# The diagram roles (see diagrams.ROLES) that show where a step is, and the legend that names them. The page's
+# styles give each role its colour, so the legend and the colours change together, here and in page.css.
+DONE, CURRENT, LATER = "service", "accent", "box"
+LEGEND = "Green: done. Red: the current step. Grey: still to come."
+
+
 def flow_source(step):
-    """The flow as a Mermaid flowchart: the steps before the current one are done, the current one is marked."""
+    """The flow as a Mermaid flowchart, which the diagrams module draws as SVG like any diagram on the page.
+
+    The flow is a fixed chain of five boxes that the server writes, not a drawing from a round, so it uses
+    the Mermaid layout and needs no hand-drawn SVG. The steps before the current one are done.
+    """
     here = STEP_IDS.index(step)
-    roles = ["service" if i < here else "accent" if i == here else "box" for i in range(len(STEPS))]
-    boxes = [f"{s[0]}[{s[1]}]:::{role}" for s, role in zip(STEPS, roles)]
+    roles = [DONE if i < here else CURRENT if i == here else LATER for i in range(len(STEPS))]
+    boxes = [f"{s.id}[{s.name}]:::{role}" for s, role in zip(STEPS, roles)]
     return "flowchart LR\n  " + " --> ".join(boxes)
 
 
@@ -82,7 +95,21 @@ def view(workflow):
     step = workflow["step"]
     drawing, _ = diagrams.drawing({"mermaid": flow_source(step)}, "wf-")
     following = next_step(step)
-    return {"steps": [{"id": s[0], "name": s[1], "command": s[2], "does": s[3]} for s in STEPS],
+    return {"steps": [s._asdict() for s in STEPS],
             "step": step, "name": name(step), "next": following, "next_name": following and name(following),
             "checklist": workflow["checklist"], "preparing": workflow["preparing"], "ready": workflow["ready"],
-            "drawing": drawing}
+            "drawing": drawing, "legend": LEGEND}
+
+
+def last_step_problem(flow):
+    """Why the current step has no next step to prepare or make ready, or None."""
+    if next_step(flow["step"]) is None:
+        return f"{name(flow['step'])} is the last step. There is no next step."
+    return None
+
+
+def stale_problem(flow, step):
+    """Why the step that the leader read is not the current step, or None. A 409 problem."""
+    if step != flow["step"]:
+        return f"The work is now at the step {name(flow['step'])}. Reload the page and read it first."
+    return None

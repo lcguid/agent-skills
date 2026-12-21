@@ -1791,6 +1791,7 @@ class ReviewServer(unittest.TestCase):
                 marked[words] = group["children"][0]["attrs"]["class"]
         self.assertEqual(marked, {"Grill & PRD": "service", "Spec issue": "service", "Tickets": "accent",
                                   "Build": "box", "Review & merge": "box"})
+        self.assertIn("current step", self.workflow()["legend"])
         self.assertEqual(sum(t["tag"] == "line" for t in tags), 4)
 
     def test_only_claude_sets_the_step_and_only_the_leader_asks_to_prepare(self):
@@ -1805,6 +1806,22 @@ class ReviewServer(unittest.TestCase):
             self.assertEqual(status, 403)
             self.assertIn("Only the leader", body)
         self.assertEqual((self.workflow()["step"], self.workflow()["preparing"]), ("grill", False))
+
+    def test_the_leader_stops_waiting_when_claude_does_not_answer_and_can_prepare_again(self):
+        self.prepare("grill")
+        status, body = self.post(f"/api/workflow/stop?t={self.leader}", {"step": "grill"})
+        self.assertEqual(status, 200, body)
+        self.assertFalse(json.loads(body)["preparing"])
+        self.assertEqual(self.prepare("grill")[0], 201)
+        [_, event] = self.events(self.claude)
+        self.assertEqual(event["type"], "prepare")
+
+    def test_stop_waiting_needs_a_working_state_and_the_step_the_leader_read(self):
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {"step": "grill"})[0], 409)
+        self.prepare("grill")
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {"step": "spec"})[0], 409)
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {})[0], 400)
+        self.assertTrue(self.workflow()["preparing"])
 
     def test_the_page_data_says_who_may_prepare_the_next_step(self):
         self.assertIn("prepare_step", self.state(self.leader)["can"])
@@ -1851,6 +1868,7 @@ class ReviewServer(unittest.TestCase):
         "set the workflow step": {"claude"},
         "mark the next step ready": {"claude"},
         "prepare the next step": {"leader"},
+        "stop waiting for the next step": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
@@ -1919,6 +1937,7 @@ class ReviewServer(unittest.TestCase):
                 "set the workflow step": lambda: self.set_workflow("spec", token=token),
                 "mark the next step ready": lambda: self.ready("/to-tickets 9", token=token),
                 "prepare the next step": lambda: self.prepare("spec", token=token),
+                "stop waiting for the next step": lambda: self.post(f"/api/workflow/stop?t={token}", {"step": "spec"}),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()

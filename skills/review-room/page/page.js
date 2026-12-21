@@ -960,6 +960,23 @@
   }
 
   // What the next step needs, and the next-step button, the working state, or the command to type.
+  // A button in the workflow bar that sends one change of the workflow for the step the reader sees,
+  // then draws the bar again.
+  function workflowButton(panel, label, path, step, cls) {
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    var button = el('button', cls || null, label);
+    button.type = 'button';
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      api(path, { step: step })
+        .then(function () { return refreshWorkflow(); })
+        .catch(function (err) { error.textContent = err.message; button.disabled = false; });
+    });
+    panel.appendChild(button);
+    panel.appendChild(error);
+  }
+
   function renderNextStep(panel, wf) {
     panel.appendChild(el('h3', null, 'What the next step, ' + wf.next_name + ', needs'));
     var list = el('ul', 'checklist');
@@ -973,6 +990,10 @@
       working.setAttribute('role', 'status');
       working.setAttribute('aria-busy', 'true');
       panel.appendChild(working);
+      if (can.prepare_step) {
+        panel.appendChild(el('p', 'hint', 'No answer from Claude? Stop waiting, then ask again.'));
+        workflowButton(panel, 'Stop waiting', '/api/workflow/stop', wf.step);
+      }
       return;
     }
     if (wf.ready && can.prepare_step) {
@@ -985,19 +1006,7 @@
       panel.appendChild(el('p', null, wf.next_name + ' is ready. The leader starts it.'));
       return;
     }
-    if (!can.prepare_step) return;
-    var error = el('p', 'error');
-    error.setAttribute('role', 'alert');
-    var prepare = el('button', 'primary', 'Prepare the next step: ' + wf.next_name);
-    prepare.type = 'button';
-    prepare.addEventListener('click', function () {
-      prepare.disabled = true;
-      api('/api/workflow/prepare', { step: wf.step })
-        .then(function () { return refreshWorkflow(); })
-        .catch(function (err) { error.textContent = err.message; prepare.disabled = false; });
-    });
-    panel.appendChild(prepare);
-    panel.appendChild(error);
+    if (can.prepare_step) workflowButton(panel, 'Prepare the next step: ' + wf.next_name, '/api/workflow/prepare', wf.step, 'primary');
   }
 
   // The workflow bar at the top of every page: the current step, and what the next step needs.
@@ -1027,7 +1036,7 @@
       'You start each step: type its command in your Claude Code session. This page never runs a command. ' +
       'Click "Prepare the next step", and Claude makes ready what the next step needs.'));
     panel.appendChild(drawingOf({ title: 'The workflow. The current step is ' + wf.name + '.', drawing: wf.drawing }));
-    panel.appendChild(el('p', 'hint', 'Green: done. Red: the current step. Grey: still to come.'));
+    panel.appendChild(el('p', 'hint', wf.legend));
     var list = el('ol', 'flow-steps');
     wf.steps.forEach(function (s) {
       var item = el('li', s.id === wf.step ? 'current' : null);

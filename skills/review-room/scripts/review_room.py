@@ -67,7 +67,7 @@ PERMISSIONS = {
     "apply": ({"leader"}, "Only the leader applies a change that Claude proposes."),
     "improve_diagram": ({"leader"}, "Only the leader asks Claude to improve a diagram."),
     "set_workflow": ({"claude"}, "Only Claude sets the workflow step, its checklist, and the command to type."),
-    "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step."),
+    "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step, or stops waiting for it."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -506,6 +506,11 @@ def improve_problem(round_, diagram_id):
     return None
 
 
+def workflow_of(state):
+    """The workflow of the review, kept in the state; a review that has none starts at the first step."""
+    return state.setdefault("workflow", workflow.start())
+
+
 def empty_final():
     """A final input with no text and no points: what a round has before Claude drafts or the leader writes."""
     return {"summary": "", "text": "", "covers": [], "left_out": []}
@@ -682,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/workflow":
             with LOCK:
                 state = load(self.review)
-            return self.send(200, json.dumps(workflow.view(state.get("workflow") or workflow.start())),
+            return self.send(200, json.dumps(workflow.view(workflow_of(state))),
                              "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
@@ -753,6 +758,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.prepare_step(person, payload)
         if url.path == "/api/workflow/ready":
             return self.step_ready(person, payload)
+        if url.path == "/api/workflow/stop":
+            return self.stop_waiting(person, payload)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
         if match:
             return self.apply_proposal(person, unquote(match.group(1)))
@@ -855,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            flow = state.setdefault("workflow", workflow.start())
+            flow = workflow_of(state)
             if payload["step"] != flow["step"]:
                 flow.update(preparing=False, ready=None)
             flow.update(step=payload["step"],
@@ -873,13 +880,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, "\"Prepare the next step\" needs the \"step\" that the leader read.")
         with LOCK:
             state = load(self.review)
-            flow = state.setdefault("workflow", workflow.start())
-            if payload["step"] != flow["step"]:
-                return self.send(409, f"The work is now at the step {workflow.name(flow['step'])}. "
-                                      "Reload the page and read it first.")
+            flow = workflow_of(state)
+            problem = workflow.stale_problem(flow, payload["step"]) or workflow.last_step_problem(flow)
+            if problem:
+                return self.send(409, problem)
             following = workflow.next_step(flow["step"])
-            if following is None:
-                return self.send(409, f"{workflow.name(flow['step'])} is the last step. There is no next step.")
             if flow["preparing"]:
                 return self.send(409, f"Claude is already preparing {workflow.name(following)}.")
             flow.update(preparing=True, ready=None)
@@ -896,14 +901,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            flow = state.setdefault("workflow", workflow.start())
-            following = workflow.next_step(flow["step"])
-            if following is None:
-                return self.send(409, f"{workflow.name(flow['step'])} is the last step. There is no next step.")
-            ready = {"step": following, "command": payload["command"].strip()}
+            flow = workflow_of(state)
+            problem = workflow.last_step_problem(flow)
+            if problem:
+                return self.send(409, problem)
+            ready = {"step": workflow.next_step(flow["step"]), "command": payload["command"].strip()}
             if "note" in payload:
                 ready["note"] = payload["note"].strip()
             flow.update(preparing=False, ready=ready)
+            save(self.review, state)
+        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+
+    def stop_waiting(self, person, payload):
+        """The leader stops waiting for Claude to prepare the next step, for example when the Claude session
+        ended. The working state ends, and the leader can ask again."""
+        if not self.allowed(person, "prepare_step"):
+            return None
+        if payload.get("step") not in workflow.STEP_IDS:
+            return self.send(400, "\"Stop waiting\" needs the \"step\" that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            flow = workflow_of(state)
+            problem = workflow.stale_problem(flow, payload["step"])
+            if problem:
+                return self.send(409, problem)
+            if not flow["preparing"]:
+                return self.send(409, "Claude is not preparing the next step now.")
+            flow["preparing"] = False
             save(self.review, state)
         return self.send(200, json.dumps(workflow.view(flow)), "application/json")
 

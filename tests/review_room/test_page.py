@@ -742,6 +742,15 @@ class ReviewPage(unittest.TestCase):
         self.press_in("workflow", "Copy")
         self.wait("document.querySelector('#workflow .command .copied').textContent !== ''")
 
+    def test_the_leader_stops_waiting_and_the_next_step_button_comes_back(self):
+        self.wait("!!document.querySelector('#workflow button')")
+        self.press_in("workflow", "Prepare the next step: Spec issue")
+        self.wait("!!document.querySelector('#workflow .working')")
+        self.press_in("workflow", "Stop waiting")
+        self.wait("!document.querySelector('#workflow .working') && "
+                  f"{self.workflow_text()}.indexOf('Prepare the next step: Spec issue') >= 0")
+        self.assertFalse(self.workflow()["preparing"])
+
     def test_an_invited_person_sees_the_step_but_cannot_prepare_or_copy_the_next_command(self):
         self.browser.open(self.invite_link("Ana"))
         self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5') >= 0")
