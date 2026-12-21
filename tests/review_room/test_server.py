@@ -665,8 +665,8 @@ class ReviewServer(unittest.TestCase):
 
     def test_the_page_data_says_what_the_reader_may_do(self):
         ana = self.invite("Ana")
-        self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "read", "reply"])
-        self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_events", "reply"])
+        self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "read", "reply", "vote"])
+        self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_activity", "read_events", "reply"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -1066,13 +1066,22 @@ class ReviewServer(unittest.TestCase):
         "lift blind": {"leader"},
         "close comments": {"leader"},
         "reopen comments": {"leader"},
+        "say the page is open": {"leader", "claude", "invited"},
+        "read votes": {"leader", "claude", "invited"},
+        "vote": {"invited"},
+        "mark done": {"invited"},
+        "read the activity": {"leader", "claude"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
     def what_the_leader_sees(self):
-        return [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
+        seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
-            ("/api/invites", "")]]
+            ("/api/invites", ""), ("/api/votes", "")]]
+        activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
+        for person in activity["people"]:   # presence follows the clock, not the request under test
+            del person["present"]
+        return seen + [activity]
 
     def test_the_permission_matrix_allows_and_refuses_each_role_for_each_action(self):
         self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
@@ -1105,6 +1114,11 @@ class ReviewServer(unittest.TestCase):
                 "lift blind": lambda: self.set_round(token, blind=False),
                 "close comments": lambda: self.set_round(token, comments="closed"),
                 "reopen comments": lambda: self.set_round(token, comments="open"),
+                "say the page is open": lambda: self.post(f"/api/presence?t={token}", {}),
+                "read votes": lambda: self.get(f"/api/votes?t={token}"),
+                "vote": lambda: self.vote(token, "xlsx"),
+                "mark done": lambda: self.mark_done(token),
+                "read the activity": lambda: self.get(f"/api/activity?t={token}"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
