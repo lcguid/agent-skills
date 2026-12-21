@@ -44,11 +44,17 @@ PERMISSIONS = {
     "close_comments": ({"leader"}, "Only the leader can close or reopen comments."),
     "blind": ({"leader"}, "Only the leader can make a round blind."),
 }
-# The writes that the state of the latest round limits, on top of the table above. One rule for all:
-# an open round takes them from every role the table allows; a closed round takes them from the
-# leader only; a submitted round takes them from nobody, until Claude publishes the next round.
+# The writes that the state of the latest round limits, on top of the table above. One rule for all
+# of them: an open round takes them from every role the table allows; in the states below, only from
+# the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
 ROUND_WRITES = {"comment", "reply", "pick"}
+WRITERS_WHILE = {
+    "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
+    "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
+}
 COMMENT_STATES = ("open", "closed")
+# The roles that read every comment of a blind round. Every other role reads only what it wrote there.
+SEES_BLIND_ROUNDS = {"leader", "claude"}
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -253,16 +259,20 @@ def refusal(person, action, round_):
     if person["role"] not in roles:
         return message
     if action in ROUND_WRITES:
-        if round_.get("submitted"):
-            return (f"Round {round_['number']} is submitted. "
-                    "You can write again when Claude publishes the next round.")
-        if round_.get("comments") == "closed" and person["role"] != "leader":
-            return f"The leader closed comments for round {round_['number']}. You can still read the page."
+        writers, message = WRITERS_WHILE.get(write_state(round_), (roles, None))
+        if person["role"] not in writers:
+            return message.format(n=round_["number"])
     return None
 
 
 def may(person, action, round_):
+    """True when the permission rules let this person do the action in this round."""
     return refusal(person, action, round_) is None
+
+
+def write_state(round_):
+    """open, closed or submitted: the state that decides who writes in the round."""
+    return "submitted" if round_.get("submitted") else round_.get("comments", "open")
 
 
 def round_state(round_):
@@ -272,13 +282,13 @@ def round_state(round_):
 
 
 def visible_comments(state, person):
-    """The comments this person receives. In a blind round, an invited person receives only the
-    conversations they started, without the replies of other invited people."""
+    """The comments this person receives. In a blind round, a role outside SEES_BLIND_ROUNDS receives
+    only the conversations it started, without the replies of other invited people."""
     comments = state.get("comments", [])
-    if person["role"] != "invited" or not latest_round(state).get("blind"):
+    if person["role"] in SEES_BLIND_ROUNDS or not latest_round(state).get("blind"):
         return comments
     me = link_id(person)
-    return [dict(c, replies=[r for r in c["replies"] if r["role"] != "invited" or r["by"] == me])
+    return [dict(c, replies=[r for r in c["replies"] if r["role"] in SEES_BLIND_ROUNDS or r["by"] == me])
             for c in comments if c["by"] == me]
 
 
