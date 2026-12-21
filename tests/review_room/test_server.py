@@ -668,7 +668,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["chat", "draft_final", "propose", "read", "read_activity", "read_events", "read_final",
-                          "reply"])
+                          "reply", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
