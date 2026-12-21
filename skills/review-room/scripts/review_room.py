@@ -213,6 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                                               "me": {"name": person["name"], "role": person["role"]}}),
                              "application/json")
         if url.path == "/api/events":
+            if person["role"] not in ("leader", "claude"):   # the event log is for the leader and Claude only
+                return self.send(403, "Only the leader and Claude can read the event log.")
             try:
                 after = int((query.get("after") or ["0"])[0])
             except ValueError:
@@ -264,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                 save(self.review, state)
             return self.send(201, json.dumps({"round": number}), "application/json")
         if url.path == "/api/submit":
-            return self.submit(person)
+            return self.submit(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
@@ -272,15 +274,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_reply(person, unquote(match.group(1)), payload)
         return self.send(404, "Not found.")
 
-    def submit(self, person):
-        """The leader sends the latest round to Claude: record it and wake Claude through the event log."""
+    def submit(self, person, payload):
+        """The leader sends the round they read to Claude: record it and wake Claude through the event log."""
         if person["role"] != "leader":
             return self.send(403, "Only the leader can submit a round to Claude.")
+        number = payload.get("round")
+        if not isinstance(number, int) or isinstance(number, bool):
+            return self.send(400, "A submit needs the \"round\" number that the leader read.")
         with LOCK:
             state = load(self.review)
             if not state["rounds"]:
                 return self.send(409, "There is no round to submit yet.")
-            latest = state["rounds"][-1]
+            latest = latest_round(state)
+            if number != latest["number"]:
+                return self.send(409, f"Claude published round {latest['number']} after round {number}. "
+                                      "Reload the page and read it before you submit.")
             if latest.get("submitted"):
                 return self.send(409, f"Round {latest['number']} is already submitted. "
                                       "Claude answers it in the next round.")
@@ -387,7 +395,9 @@ def cmd_wait(args):
     Without --after it waits only for lines written after it starts. Run it in
     the background: when it exits, the Claude session wakes and reads its output.
     """
-    events = lambda after: json.loads(request(args.review, "claude", "/api/events", query=f"&after={after}"))["events"]
+    def events(after):
+        return json.loads(request(args.review, "claude", "/api/events", query=f"&after={after}"))["events"]
+
     after = args.after
     if after is None:
         seen = events(0)

@@ -310,7 +310,7 @@ class ReviewServer(unittest.TestCase):
     def test_the_leader_submits_a_round_and_it_is_recorded_for_that_round(self):
         self.publish_stories()
         self.assertFalse(self.state(self.leader)["submitted"])
-        status, body = self.post(f"/api/submit?t={self.leader}", {})
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(status, 201)
         self.assertEqual(json.loads(body)["round"], 1)
         self.assertTrue(self.state(self.leader)["submitted"])
@@ -319,37 +319,48 @@ class ReviewServer(unittest.TestCase):
     def test_a_submit_appends_one_line_to_the_event_log(self):
         self.publish_stories()
         self.assertEqual(self.events(self.claude), [])
-        self.post(f"/api/submit?t={self.leader}", {})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
         [event] = self.events(self.claude)
         self.assertEqual((event["n"], event["type"], event["round"]), (1, "submit", 1))
         self.assertEqual(self.events(self.claude, after=1), [])
 
     def test_a_round_is_submitted_once_and_the_next_round_can_be_submitted_again(self):
         self.publish_stories()
-        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {})[0], 201)
-        status, body = self.post(f"/api/submit?t={self.leader}", {})
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(status, 409)
         self.assertIn("already", body)
         self.publish_stories()
         self.assertFalse(self.state(self.leader)["submitted"])
-        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {})[0], 201)
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 2})[0], 201)
         self.assertEqual([(e["n"], e["round"]) for e in self.events(self.leader)], [(1, 1), (2, 2)])
 
+    def test_a_submit_names_the_round_the_leader_read_and_a_newer_round_refuses_it(self):
+        self.publish_stories()
+        self.publish_stories()
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        for payload in [{}, {"round": "2"}]:
+            self.assertEqual(self.post(f"/api/submit?t={self.leader}", payload)[0], 400)
+        self.assertFalse(self.state(self.leader)["submitted"])
+        self.assertEqual(self.events(self.leader), [])
+
     def test_nothing_can_be_submitted_before_the_first_round(self):
-        status, _ = self.post(f"/api/submit?t={self.leader}", {})
+        status, _ = self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(status, 409)
         self.assertEqual(self.events(self.leader), [])
 
     def test_only_the_leader_submits(self):
         self.publish_stories()
         for token in [self.claude, "not-a-token", ""]:
-            self.assertEqual(self.post(f"/api/submit?t={token}", {})[0], 403)
+            self.assertEqual(self.post(f"/api/submit?t={token}", {"round": 1})[0], 403)
         self.assertFalse(self.state(self.leader)["submitted"])
         self.assertEqual(self.events(self.leader), [])
 
     def test_the_leader_and_claude_read_the_event_log_and_a_wrong_or_missing_link_does_not(self):
         self.publish_stories()
-        self.post(f"/api/submit?t={self.leader}", {})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(len(self.events(self.leader)), 1)
         self.assertEqual(len(self.events(self.claude)), 1)
         for token in ["not-a-token", ""]:
@@ -364,7 +375,7 @@ class ReviewServer(unittest.TestCase):
                                    env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(waiting.kill)
         self.assertIsNone(waiting.poll())   # nothing to wake it yet
-        self.post(f"/api/submit?t={self.leader}", {})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
         out, _ = waiting.communicate(timeout=15)
         self.assertEqual(waiting.returncode, 0)
         [line] = out.splitlines()
@@ -372,12 +383,12 @@ class ReviewServer(unittest.TestCase):
 
     def test_the_wait_command_returns_at_once_for_a_submit_it_has_not_seen(self):
         self.publish_stories()
-        self.post(f"/api/submit?t={self.leader}", {})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(json.loads(self.wait("--after", "0").stdout)["n"], 1)
 
     def test_the_wait_command_without_after_waits_for_a_new_line_only(self):
         self.publish_stories()
-        self.post(f"/api/submit?t={self.leader}", {})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
         quiet = self.wait(timeout="1")
         self.assertEqual(quiet.returncode, 2)
         self.assertEqual(quiet.stdout, "")

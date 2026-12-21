@@ -214,7 +214,7 @@
     submit.addEventListener('click', function () {
       submit.disabled = true;
       error.textContent = '';
-      api('/api/submit', {})
+      api('/api/submit', { round: state.round })
         .then(function () { submit.remove(); submitted(); })
         .catch(function (err) { error.textContent = err.message; submit.disabled = false; });
     });
