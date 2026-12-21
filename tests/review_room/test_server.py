@@ -835,7 +835,217 @@ class ReviewServer(unittest.TestCase):
         run("round", "--review", self.review, "--blind", "off", env=self.env)
         self.assertFalse(self.state(self.leader)["blind"])
 
-    # The permission matrix: every role and every action that exists, allow and deny.
+    # Votes from invited people, "I'm done reviewing", and the activity panel.
+
+    def votes(self, token):
+        status, body = self.get(f"/api/votes?t={token}")
+        self.assertEqual(status, 200)
+        return json.loads(body)["votes"]
+
+    def vote(self, token, option, question="q-format"):
+        return self.post(f"/api/votes?t={token}", {"question": question, "option": option})
+
+    def mark_done(self, token, done=True, round_=None):
+        return self.post(f"/api/done?t={token}", {"round": round_ or self.state(self.leader)["round"], "done": done})
+
+    def activity(self, token=None):
+        status, body = self.get(f"/api/activity?t={token or self.leader}")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def test_an_invited_person_votes_and_the_vote_is_stored_with_name_and_round(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        status, body = self.vote(ana, "xlsx")
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body)["option"], "xlsx")
+        [vote] = self.votes(self.leader)
+        self.assertEqual((vote["question"], vote["option"], vote["author"], vote["by"], vote["round"]),
+                         ("q-format", "xlsx", "Ana", "i1", 1))
+        self.assertIn("at", vote)
+
+    def test_a_vote_is_one_per_person_and_question_and_a_new_vote_replaces_it(self):
+        self.publish_questions(self.question(), self.question("q-name"))
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.vote(ana, "xlsx")
+        self.vote(ben, "csv")
+        self.vote(ana, "csv", question="q-name")
+        self.vote(ana, "csv")
+        self.assertEqual(sorted((v["author"], v["question"], v["option"]) for v in self.votes(self.leader)),
+                         [("Ana", "q-format", "csv"), ("Ana", "q-name", "csv"), ("Ben", "q-format", "csv")])
+
+    def test_votes_are_advice_and_the_leaders_pick_still_decides(self):
+        self.publish_questions()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.vote(ana, "xlsx")
+        self.vote(ben, "xlsx")
+        self.assertEqual(self.answers(self.leader), [])   # votes do not answer a question
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
+        self.assertEqual([a["option"] for a in self.answers(self.leader)], ["csv"])
+
+    def test_a_vote_must_name_a_question_of_the_round_and_one_of_its_options(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        ana = self.invite("Ana")
+        for payload in [{"question": "q-none", "option": "csv"}, {"question": "us-1", "option": "csv"},
+                        {"question": "q-format", "option": "json"}, {"question": "q-format"}, {}]:
+            self.assertEqual(self.post(f"/api/votes?t={ana}", payload)[0], 400, payload)
+        self.assertEqual(self.votes(self.leader), [])
+
+    def test_only_invited_people_vote(self):
+        self.publish_questions()
+        for token in [self.leader, self.claude, "not-a-token", ""]:
+            self.assertEqual(self.vote(token, "csv")[0], 403)
+        self.assertEqual(self.votes(self.leader), [])
+
+    def test_votes_follow_the_round_state_like_comments(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        self.set_round(self.leader, comments="closed")
+        status, body = self.vote(ana, "csv")
+        self.assertEqual(status, 403)
+        self.assertIn("closed", body)
+        self.set_round(self.leader, comments="open")
+        self.assertEqual(self.vote(ana, "csv")[0], 201)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        status, body = self.vote(ana, "xlsx")
+        self.assertEqual(status, 403)
+        self.assertIn("submitted", body)
+        self.assertEqual([v["option"] for v in self.votes(self.leader)], ["csv"])
+
+    def test_in_a_blind_round_an_invited_person_sees_only_their_own_votes(self):
+        self.publish_questions()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.set_round(self.leader, blind=True)
+        self.vote(ana, "csv")
+        self.vote(ben, "xlsx")
+        self.assertEqual([v["author"] for v in self.votes(ana)], ["Ana"])
+        self.assertEqual([v["author"] for v in self.votes(ben)], ["Ben"])
+        for token in [self.leader, self.claude]:
+            self.assertEqual(len(self.votes(token)), 2)
+        self.set_round(self.leader, blind=False)
+        self.assertEqual(len(self.votes(ana)), 2)
+
+    def test_a_vote_from_an_earlier_open_round_stays_visible_in_a_blind_round(self):
+        self.publish_questions()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.vote(ben, "xlsx")
+        self.publish_questions()
+        self.set_round(self.leader, blind=True)
+        self.assertEqual([(v["author"], v["round"]) for v in self.votes(ana)], [("Ben", 1)])
+        self.vote(ben, "csv")   # Ben changes his vote in the blind round
+        self.assertEqual(self.votes(ana), [])
+
+    def test_the_votes_hold_only_options_of_the_latest_round(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        self.vote(ana, "xlsx")
+        self.publish_questions(self.question(options=[self.option("csv", "CSV"), self.option("json", "JSON")]))
+        self.assertEqual(self.votes(self.leader), [])
+
+    def test_claude_reads_the_votes_with_its_command(self):
+        self.publish_questions()
+        self.vote(self.invite("Ana"), "xlsx")
+        [vote] = json.loads(run("votes", "--review", self.review, env=self.env))["votes"]
+        self.assertEqual((vote["author"], vote["option"]), ("Ana", "xlsx"))
+
+    def test_an_invited_person_marks_done_for_the_round_and_can_undo_it(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.assertFalse(self.state(ana)["done"])
+        status, body = self.mark_done(ana)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"round": 1, "done": True})
+        self.assertTrue(self.state(ana)["done"])
+        self.assertEqual(self.mark_done(ana)[0], 200)   # twice changes nothing
+        self.assertEqual(self.mark_done(ana, done=False)[0], 200)
+        self.assertFalse(self.state(ana)["done"])
+
+    def test_done_is_per_round_and_the_next_round_starts_not_done(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.mark_done(ana)
+        self.publish_stories()
+        self.assertFalse(self.state(ana)["done"])
+        [ana_row] = [p for p in self.activity()["people"] if p["name"] == "Ana"]
+        self.assertFalse(ana_row["done"])
+
+    def test_the_leader_sees_who_is_done_reviewing(self):
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.mark_done(ana)
+        people = {p["name"]: p for p in self.activity()["people"]}
+        self.assertTrue(people["Ana"]["done"])
+        self.assertFalse(people["Ben"]["done"])
+        self.assertEqual(people["Leader"]["role"], "leader")
+        self.assertNotIn("Claude", people)
+
+    def test_a_done_mark_names_the_round_the_person_read(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.publish_stories()
+        status, body = self.mark_done(ana, round_=1)
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        for payload in [{"done": True}, {"round": "2", "done": True}, {"round": 2}, {"round": 2, "done": "yes"}]:
+            self.assertEqual(self.post(f"/api/done?t={ana}", payload)[0], 400, payload)
+        self.assertFalse(self.state(ana)["done"])
+
+    def test_only_invited_people_mark_done_and_only_while_the_round_is_open(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, "not-a-token", ""]:
+            self.assertEqual(self.mark_done(token)[0], 403)
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.mark_done(ana)[0], 403)
+        self.set_round(self.leader, comments="open")
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.mark_done(ana)[0], 403)
+        self.assertFalse(self.state(ana)["done"])
+
+    def test_the_activity_lists_comments_replies_and_votes_newest_first_with_name_and_time(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        ana = self.invite("Ana")
+        _, body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.post(f"/api/comments/{json.loads(body)['id']}/replies?t={self.claude}", {"text": "Yes."})
+        self.vote(ana, "xlsx")
+        self.vote(ana, "csv")
+        entries = self.activity()["activity"]
+        self.assertEqual([(e["type"], e["author"], e["block"]) for e in entries],
+                         [("vote", "Ana", "q-format"), ("vote", "Ana", "q-format"),
+                          ("reply", "Claude", "us-1"), ("comment", "Ana", "us-1")])
+        self.assertEqual([e.get("option") for e in entries[:2]], ["csv", "xlsx"])
+        self.assertEqual(entries[3]["text"], "Phones too?")
+        for entry in entries:
+            self.assertEqual(entry["round"], 1)
+            self.assertRegex(entry["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_presence_shows_who_has_the_page_open_now(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.invite("Ben")
+        self.assertEqual(self.post(f"/api/presence?t={ana}", {})[0], 200)   # Ana's page is open; Ben's is not
+        run("round", "--review", self.review, "--blind", "off", env=self.env)   # a command is not a page
+        people = {p["name"]: p for p in self.activity()["people"]}
+        self.assertEqual((people["Ana"]["present"], people["Ben"]["present"]), (True, False))
+        self.assertFalse(people["Leader"]["present"])
+
+    def test_a_revoked_person_leaves_the_list_of_people(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.post(f"/api/presence?t={ana}", {})
+        self.post(f"/api/invites/i1/revoke?t={self.leader}", {})
+        self.assertNotIn("Ana", [p["name"] for p in self.activity()["people"]])
+
+    def test_claude_reads_the_activity_with_its_command(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.mark_done(ana)
+        shown = json.loads(run("activity", "--review", self.review, env=self.env))
+        self.assertEqual([e["text"] for e in shown["activity"]], ["Phones too?"])
+        self.assertEqual([p["name"] for p in shown["people"] if p["done"]], ["Ana"])
+
+        # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
     ROLES = ["leader", "claude", "invited", "revoked", "wrong link", "no link"]

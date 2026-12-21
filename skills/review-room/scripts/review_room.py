@@ -23,6 +23,7 @@ LOCK = threading.Lock()
 WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 MAX_NAME = 60                 # characters in an invited person's name
+PRESENT_S = 10                # a page that said "I am open" this recently counts as open now (it says so every 3 s)
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
@@ -43,11 +44,14 @@ PERMISSIONS = {
     "invite": ({"leader"}, "Only the leader can make, list or revoke invite links."),
     "close_comments": ({"leader"}, "Only the leader can close or reopen comments."),
     "blind": ({"leader"}, "Only the leader can make a round blind."),
+    "vote": ({"invited"}, "Only invited people vote. The leader picks an option, and the pick decides."),
+    "done": ({"invited"}, "Only invited people mark that they are done reviewing."),
+    "read_activity": ({"leader", "claude"}, "Only the leader and Claude can read the activity and who is done."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
-ROUND_WRITES = {"comment", "reply", "pick"}
+ROUND_WRITES = {"comment", "reply", "pick", "vote", "done"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
@@ -297,6 +301,20 @@ def visible_comments(state, person):
             for c in comments if c["by"] == me or c["round"] not in blind]
 
 
+def visible_votes(state, person):
+    """The votes on the cards of the latest round that this person receives. A vote cast in a blind
+    round stays hidden from a role outside SEES_BLIND_ROUNDS, unless it is their own, as comments do."""
+    votes = on_current_cards(state, state.get("votes", []))
+    if person["role"] in SEES_BLIND_ROUNDS:
+        return votes
+    blind = {r["number"] for r in state["rounds"] if r.get("blind")}
+    return [v for v in votes if v["by"] == link_id(person) or v["round"] not in blind]
+
+
+def is_done(person, round_):
+    return round_["number"] in person.get("done", [])
+
+
 def link_id(person):
     """Which link wrote something: the invite id, or "leader" or "claude". Two links can share a name."""
     return person.get("id", person["role"])
@@ -333,8 +351,15 @@ def chosen_option(round_, payload):
     return card, None
 
 
+def log_activity(state, kind, record, **fields):
+    """Add one line to the activity panel's list: who did what, on which block, in which round, and when."""
+    state.setdefault("activity", []).append({"type": kind, "author": record["author"], "by": record["by"],
+                                             "round": record["round"], **fields, "at": record["at"]})
+
+
 class Handler(BaseHTTPRequestHandler):
     review = None
+    seen = {}   # link id -> time.monotonic() of the last "the page is open" from that link; kept in memory only
 
     def log_message(self, fmt, *args):
         pass
@@ -394,6 +419,7 @@ class Handler(BaseHTTPRequestHandler):
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
                                               "me": {"name": person["name"], "role": person["role"]},
+                                              "done": is_done(person, latest),
                                               "can": sorted(a for a in PERMISSIONS if may(person, a, latest))}),
                              "application/json")
         if url.path == "/api/events":
@@ -415,6 +441,16 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps({"answers": current_answers(state)}), "application/json")
+        if url.path == "/api/votes":
+            with LOCK:
+                votes = visible_votes(load(self.review), person)
+            return self.send(200, json.dumps({"votes": votes}), "application/json")
+        if url.path == "/api/activity":
+            if not self.allowed(person, "read_activity"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(self.activity(state)), "application/json")
         if url.path == "/api/invites":
             if not self.allowed(person, "invite"):
                 return None
@@ -467,6 +503,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_comment(person, payload)
         if url.path == "/api/answers":
             return self.pick(person, payload)
+        if url.path == "/api/votes":
+            return self.vote(person, payload)
+        if url.path == "/api/done":
+            return self.mark_done(person, payload)
+        if url.path == "/api/presence":
+            Handler.seen[link_id(person)] = time.monotonic()
+            return self.send(200, json.dumps({"present": True}), "application/json")
         if url.path == "/api/invites":
             return self.add_invite(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
@@ -583,6 +626,56 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
         return self.send(201, json.dumps(answer), "application/json")
 
+    def activity(self, state):
+        """The activity panel: each comment, reply and vote, newest first, and the people with a link,
+        with who is done reviewing the latest round and who has the page open now."""
+        latest = latest_round(state)
+        now_, seen = time.monotonic(), dict(Handler.seen)
+        people = [{"name": p["name"], "role": p["role"], "by": link_id(p),
+                   "done": p["role"] == "invited" and is_done(p, latest),
+                   "present": link_id(p) in seen and now_ - seen[link_id(p)] <= PRESENT_S}
+                  for p in state["people"] if p["role"] in ("leader", "invited") and not p.get("revoked")]
+        return {"round": latest["number"], "activity": state.get("activity", [])[::-1], "people": people}
+
+    def vote(self, person, payload):
+        """An invited person votes for one option of a question card; a new vote replaces their old one."""
+        with LOCK:
+            state = load(self.review)
+            if not self.allowed(person, "vote", state):
+                return None
+            latest = latest_round(state)
+            card, problem = chosen_option(latest, payload)
+            if problem:
+                return self.send(400, problem)
+            vote = {"question": card["id"], "option": payload["option"], "author": person["name"],
+                    "by": link_id(person), "round": latest["number"], "at": now()}
+            votes = [v for v in state.get("votes", []) if (v["question"], v["by"]) != (card["id"], vote["by"])]
+            state["votes"] = votes + [vote]
+            log_activity(state, "vote", vote, block=card["id"], option=vote["option"])
+            save(self.review, state)
+        return self.send(201, json.dumps(vote), "application/json")
+
+    def mark_done(self, person, payload):
+        """An invited person says "I'm done reviewing" the round they read, or takes it back."""
+        number, done = payload.get("round"), payload.get("done")
+        if not isinstance(number, int) or isinstance(number, bool):
+            return self.send(400, "A done mark needs the \"round\" number that the person read.")
+        if not isinstance(done, bool):
+            return self.send(400, "\"done\" must be true or false.")
+        with LOCK:
+            state = load(self.review)
+            if not self.allowed(person, "done", state):
+                return None
+            latest = latest_round(state)
+            if number != latest["number"]:
+                return self.send(409, f"Claude published round {latest['number']} after round {number}. "
+                                      "Reload the page and read it first.")
+            me = next(p for p in state["people"] if link_id(p) == link_id(person))
+            rounds = [n for n in me.get("done", []) if n != number]
+            me["done"] = rounds + [number] if done else rounds
+            save(self.review, state)
+        return self.send(200, json.dumps({"round": number, "done": done}), "application/json")
+
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
         problem = text_problem(payload.get("text"))
@@ -605,8 +698,9 @@ class Handler(BaseHTTPRequestHandler):
                        "quote": words(selection) if selection else None,
                        "author": person["name"], "by": link_id(person),
                        "role": person["role"], "round": latest["number"],
-                       "text": payload["text"].strip(), "replies": []}
+                       "text": payload["text"].strip(), "replies": [], "at": now()}
             comments.append(comment)
+            log_activity(state, "comment", comment, block=block["id"], comment=comment["id"], text=comment["text"])
             save(self.review, state)
         return self.send(201, json.dumps(comment), "application/json")
 
@@ -625,8 +719,9 @@ class Handler(BaseHTTPRequestHandler):
             comment = next(c for c in state["comments"] if c["id"] == comment_id)
             reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
                      "round": latest_round(state)["number"],
-                     "text": payload["text"].strip()}
+                     "text": payload["text"].strip(), "at": now()}
             comment["replies"].append(reply)
+            log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
             save(self.review, state)
         return self.send(201, json.dumps(reply), "application/json")
 
@@ -709,6 +804,14 @@ def cmd_answers(args):
     call(args.review, "claude", "/api/answers")
 
 
+def cmd_votes(args):
+    call(args.review, "claude", "/api/votes")
+
+
+def cmd_activity(args):
+    call(args.review, "claude", "/api/activity")
+
+
 def cmd_reply(args):
     call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
 
@@ -784,6 +887,13 @@ def main(argv=None):
     p = sub.add_parser("answers", help="print the leader's pick for each question card as JSON (Claude's command)")
     p.add_argument("--review", required=True)
     p.set_defaults(func=cmd_answers)
+    p = sub.add_parser("votes", help="print the invited people's votes on the question cards as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_votes)
+    p = sub.add_parser("activity", help="print the activity, who is done reviewing and who is here as JSON "
+                                        "(Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_activity)
     p = sub.add_parser("reply", help="reply to a comment as Claude (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--comment", required=True, help="the comment id, for example c3")
