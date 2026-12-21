@@ -133,6 +133,51 @@ class ReviewPage(unittest.TestCase):
                           " return n && n.textContent.indexOf('Is this story still needed?') >= 0 && n.textContent; })()")
         self.assertIn("us-2", shown)
 
+    def publish(self, round_, name="next.json"):
+        round_file = os.path.join(self.home, name)
+        with open(round_file, "w") as f:
+            json.dump(round_, f)
+        run("publish", "--review", self.review, "--file", round_file, env=self.env)
+
+    def wait_command(self, *args):
+        return subprocess.run([sys.executable, "-I", CLI, "wait", "--review", self.review, "--timeout", "5", *args],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+
+    def submit_button(self):
+        return ("Array.from(document.querySelectorAll('button')).find(function (b) {"
+                " return b.textContent.trim() === 'Submit round to Claude'; })")
+
+    def test_the_sticky_submit_button_records_a_submit_that_wakes_claude(self):
+        self.assertEqual(self.page(f"getComputedStyle({self.submit_button()}.parentElement).position"), "sticky")
+        self.page(f"{self.submit_button()}.click(); true")
+        shown = self.wait("document.body.textContent.indexOf('Submitted. Claude is working on the next round.') >= 0"
+                          " && document.body.textContent")
+        self.assertNotIn("Submit round to Claude", shown)
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["round"]), ("submit", 1))
+
+    def test_a_page_opened_before_a_republish_shows_a_reload_bar(self):
+        self.assertFalse(self.page("document.body.textContent.indexOf('Reload') >= 0"))
+        self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
+            {"id": "stories", "type": "section", "title": "User stories", "blocks": [
+                {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."}]}]})
+        bar = self.wait("(function () { var b = Array.from(document.querySelectorAll('[role=status]')).find("
+                        "function (n) { return n.textContent.indexOf('round 2') >= 0; }); return b && b.textContent; })()")
+        self.assertIn("Reload", bar)
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)   # the old round stays until a reload
+
+    def test_after_a_reload_the_next_round_shows_what_changed_and_marks_new_items(self):
+        self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
+            {"id": "stories", "type": "section", "title": "User stories", "text": "What the leader needs.", "blocks": [
+                {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."},
+                {"id": "us-2", "type": "item", "text": "As the leader, I want to invite people."}]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("document.body.textContent.indexOf('Story 1 now names the phone.') >= 0")
+        self.assertIn("What changed", self.page("document.body.textContent"))
+        self.assertTrue(self.page("block('us-1').classList.contains('new') && ownText('us-1').indexOf('New') >= 0"))
+        self.assertFalse(self.page("block('us-2').classList.contains('new')"))
+        self.assertFalse(self.page("block('stories').classList.contains('new')"))
+
 
 if __name__ == "__main__":
     unittest.main()

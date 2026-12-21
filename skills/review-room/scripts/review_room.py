@@ -12,6 +12,7 @@ import re
 import secrets
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
 LOCK = threading.Lock()
+WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item"}   # the blocks a section holds; each is commentable
@@ -56,11 +58,54 @@ def latest_round(state):
     return state["rounds"][-1] if state["rounds"] else {"number": 0, "blocks": []}
 
 
+def events_path(review):
+    return os.path.join(review, "events.log")
+
+
+def read_events(review):
+    """Every line of the event log, oldest first. Each line is one JSON object."""
+    try:
+        with open(events_path(review), encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def append_event(review, event):
+    """Add one line to the event log, which the Claude session watches. Call it under LOCK."""
+    event = {"n": len(read_events(review)) + 1, **event,
+             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    fd = os.open(events_path(review), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(event, ensure_ascii=False) + "\n")
+    return event
+
+
+def own_content(block):
+    """What a reader sees of the block itself, without the blocks it holds."""
+    return {key: value for key, value in block.items() if key != "blocks"}
+
+
+def new_blocks(state):
+    """The ids of the blocks that are new or changed since the round before the latest one."""
+    if len(state["rounds"]) < 2:
+        return []
+    before = {b["id"]: own_content(b) for b in walk(state["rounds"][-2]["blocks"])}
+    return [b["id"] for b in walk(state["rounds"][-1]["blocks"]) if before.get(b["id"]) != own_content(b)]
+
+
 def walk(blocks):
     """Every block of a round, sections first and then the items they hold."""
     for block in blocks:
         yield block
         yield from block.get("blocks") or []
+
+
+def changes_problem(changes):
+    """Why a round's "what changed" list is not usable, or None."""
+    if not isinstance(changes, list) or not all(isinstance(c, str) and c.strip() for c in changes):
+        return "\"changes\" must be a list of non-empty texts, one for each change."
+    return None
 
 
 def round_problem(blocks):
@@ -162,7 +207,21 @@ class Handler(BaseHTTPRequestHandler):
             latest = latest_round(state)
             return self.send(200, json.dumps({"topic": state["topic"], "round": latest["number"],
                                               "blocks": latest["blocks"],
+                                              "changes": latest.get("changes", []),
+                                              "new": new_blocks(state),
+                                              "submitted": bool(latest.get("submitted")),
                                               "me": {"name": person["name"], "role": person["role"]}}),
+                             "application/json")
+        if url.path == "/api/events":
+            if person["role"] not in ("leader", "claude"):   # the event log is for the leader and Claude only
+                return self.send(403, "Only the leader and Claude can read the event log.")
+            try:
+                after = int((query.get("after") or ["0"])[0])
+            except ValueError:
+                return self.send(400, "\"after\" must be a whole number: the last event number you have seen.")
+            with LOCK:
+                events = read_events(self.review)
+            return self.send(200, json.dumps({"events": [e for e in events if e["n"] > after]}),
                              "application/json")
         if url.path == "/api/comments":
             with LOCK:
@@ -196,21 +255,47 @@ class Handler(BaseHTTPRequestHandler):
             if person["role"] != "leader":
                 return self.send(403, "Only the leader can publish a round.")
             blocks = payload.get("blocks")
-            problem = round_problem(blocks)
+            changes = payload.get("changes", [])
+            problem = round_problem(blocks) or changes_problem(changes)
             if problem:
                 return self.send(400, problem)
             with LOCK:
                 state = load(self.review)
                 number = len(state["rounds"]) + 1
-                state["rounds"].append({"number": number, "blocks": blocks})
+                state["rounds"].append({"number": number, "blocks": blocks, "changes": changes})
                 save(self.review, state)
             return self.send(201, json.dumps({"round": number}), "application/json")
+        if url.path == "/api/submit":
+            return self.submit(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
         return self.send(404, "Not found.")
+
+    def submit(self, person, payload):
+        """The leader sends the round they read to Claude: record it and wake Claude through the event log."""
+        if person["role"] != "leader":
+            return self.send(403, "Only the leader can submit a round to Claude.")
+        number = payload.get("round")
+        if not isinstance(number, int) or isinstance(number, bool):
+            return self.send(400, "A submit needs the \"round\" number that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            if not state["rounds"]:
+                return self.send(409, "There is no round to submit yet.")
+            latest = latest_round(state)
+            if number != latest["number"]:
+                return self.send(409, f"Claude published round {latest['number']} after round {number}. "
+                                      "Reload the page and read it before you submit.")
+            if latest.get("submitted"):
+                return self.send(409, f"Round {latest['number']} is already submitted. "
+                                      "Claude answers it in the next round.")
+            latest["submitted"] = True
+            save(self.review, state)
+            event = append_event(self.review, {"type": "submit", "round": latest["number"]})
+        return self.send(201, json.dumps(event), "application/json")
 
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
@@ -271,17 +356,23 @@ def token_of(review, role):
     return person["token"]
 
 
-def call(review, role, path, payload=None):
-    """One request to the review server as the leader or as Claude; print the answer."""
+def request(review, role, path, payload=None, query=""):
+    """One request to the review server as the leader or as Claude; return the answer text."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(f"{server_url(review)}{path}?t={token_of(review, role)}", data=data,
+    req = urllib.request.Request(f"{server_url(review)}{path}?t={token_of(review, role)}{query}", data=data,
                                  headers={"Content-Type": "application/json"},
                                  method="GET" if data is None else "POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            print(r.read().decode("utf-8"))
+            return r.read().decode("utf-8")
     except urllib.error.HTTPError as e:
         sys.exit(f"The review server refused the request ({e.code}): {e.read().decode('utf-8')}")
+    except urllib.error.URLError as e:
+        sys.exit(f"The review server does not answer ({e.reason}). Start it with: review_room.py serve")
+
+
+def call(review, role, path, payload=None):
+    print(request(review, role, path, payload))
 
 
 def cmd_publish(args):
@@ -296,6 +387,32 @@ def cmd_comments(args):
 
 def cmd_reply(args):
     call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
+
+
+def cmd_wait(args):
+    """Block until the event log has a line after --after, print each new line, and exit.
+
+    Without --after it waits only for lines written after it starts. Run it in
+    the background: when it exits, the Claude session wakes and reads its output.
+    """
+    def events(after):
+        return json.loads(request(args.review, "claude", "/api/events", query=f"&after={after}"))["events"]
+
+    after = args.after
+    if after is None:
+        seen = events(0)
+        after = seen[-1]["n"] if seen else 0
+    end = None if args.timeout is None else time.monotonic() + args.timeout
+    while True:
+        new = events(after)
+        if new:
+            for event in new:
+                print(json.dumps(event, ensure_ascii=False))
+            return 0
+        if end is not None and time.monotonic() >= end:
+            print(f"No new event after event {after} in {args.timeout:g} seconds.", file=sys.stderr)
+            return 2
+        time.sleep(WAIT_POLL_S)
 
 
 def cmd_serve(args):
@@ -329,12 +446,17 @@ def main(argv=None):
     p.add_argument("--comment", required=True, help="the comment id, for example c3")
     p.add_argument("--text", required=True)
     p.set_defaults(func=cmd_reply)
+    p = sub.add_parser("wait", help="wait for the leader's next submit and print it (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
+    p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")
+    p.set_defaults(func=cmd_wait)
     p = sub.add_parser("serve", help="serve the review page")
     p.add_argument("--review", required=True)
     p.add_argument("--port", type=int, default=8790)
     p.set_defaults(func=cmd_serve)
     args = parser.parse_args(argv)
-    args.func(args)
+    return args.func(args)
 
 
 if __name__ == "__main__":

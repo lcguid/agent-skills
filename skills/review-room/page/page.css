@@ -28,4 +28,13 @@ button.link,.comment-button{border:0;background:none;color:var(--accent);padding
 .form .actions{display:flex;gap:8px;margin-top:6px}
 .hint{font-size:13px;color:var(--muted);margin:0 0 6px}
 .error{color:#b3261e;margin:6px 0 0}
+.new{border-left:3px solid var(--accent);padding-left:12px}
+.block.new{padding-left:20px}
+.badge{display:inline-block;margin:0 0 4px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--accent);color:var(--surface)}
+.changes h2{font-size:18px}
+.bar{position:sticky;bottom:0;max-width:860px;margin:0 auto;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:12px max(16px,env(safe-area-inset-left,0px));background:var(--bg);border-top:1px solid var(--line)}
+.bar:empty,.notice:empty{display:none}
+.bar p{margin:0}
+.notice{display:flex;align-items:center;gap:8px}
+.done{color:var(--muted)}
 @media (prefers-color-scheme:dark){.error{color:#f2b8b5}}

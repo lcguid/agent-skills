@@ -7,6 +7,8 @@
   var POLL_MS = 3000;
   var me = { name: '', role: '' };
   var lastComments = '';
+  var shownRound = 0;
+  var newBlocks = {};
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -93,10 +95,18 @@
     where.appendChild(el('div', 'compose'));
   }
 
+  // A block that is new or changed since the round before gets a "New" mark.
+  function markNew(node, block) {
+    if (!newBlocks[block.id]) return;
+    node.classList.add('new');
+    node.appendChild(el('p', 'badge', 'New'));
+  }
+
   function renderItem(block) {
     var node = el(block.type === 'item' ? 'li' : 'div', 'item ' + block.type);
     node.id = 'b-' + block.id;
     node.dataset.block = block.id;
+    markNew(node, block);
     node.appendChild(el('p', 'say', block.text || ''));
     addConversation(node, node, 'Comment');
     return node;
@@ -106,6 +116,7 @@
     var s = el('section', 'block');
     s.id = 'b-' + block.id;
     s.dataset.block = block.id;
+    markNew(s, block);
     s.appendChild(el('h2', 'say', block.title || ''));
     String(block.text || '').split(/\n\s*\n/).forEach(function (para) {
       if (para.trim()) s.appendChild(el('p', 'say', para.trim()));
@@ -180,23 +191,84 @@
     });
   }
 
+  // The sticky bar: "Submit round to Claude" for the leader, and the reload notice.
+  function renderBar(state) {
+    var bar = document.getElementById('bar');
+    bar.textContent = '';
+    var notice = el('div', 'notice');
+    notice.id = 'reload';
+    notice.setAttribute('role', 'status');
+    bar.appendChild(notice);
+    if (me.role !== 'leader' || !state.round) return;
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    function submitted() {
+      bar.insertBefore(el('p', 'done', 'Submitted. Claude is working on the next round.'), error);
+    }
+    if (state.submitted) {
+      bar.appendChild(error);
+      return submitted();
+    }
+    var submit = el('button', 'primary', 'Submit round to Claude');
+    submit.type = 'button';
+    submit.addEventListener('click', function () {
+      submit.disabled = true;
+      error.textContent = '';
+      api('/api/submit', { round: state.round })
+        .then(function () { submit.remove(); submitted(); })
+        .catch(function (err) { error.textContent = err.message; submit.disabled = false; });
+    });
+    bar.appendChild(submit);
+    bar.appendChild(error);
+  }
+
+  // A page opened before Claude published a new round says so, and offers a reload.
+  function checkRound() {
+    return api('/api/state').then(function (state) {
+      var notice = document.getElementById('reload');
+      if (state.round <= shownRound || notice.textContent) return;
+      notice.appendChild(el('span', null, 'Claude published round ' + state.round + '. '));
+      var reload = el('button', 'primary', 'Reload');
+      reload.type = 'button';
+      reload.addEventListener('click', function () { location.reload(); });
+      notice.appendChild(reload);
+    });
+  }
+
+  function renderChanges(state) {
+    var box = el('section', 'block changes');
+    box.appendChild(el('h2', null, 'What changed in round ' + state.round));
+    var list = el('ul', 'items');
+    state.changes.forEach(function (c) { list.appendChild(el('li', null, c)); });
+    box.appendChild(list);
+    return box;
+  }
+
   function render(state) {
     me = state.me;
+    shownRound = state.round;
+    newBlocks = {};
+    state['new'].forEach(function (id) { newBlocks[id] = true; });
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
     document.getElementById('meta').textContent = state.round ? 'Round ' + state.round : 'Nothing published yet';
     var doc = document.getElementById('doc');
     doc.textContent = '';
+    if (state.changes.length) doc.appendChild(renderChanges(state));
     state.blocks.forEach(function (b) { if (b.type === 'section') doc.appendChild(renderSection(b)); });
     var earlier = el('section', 'block earlier');
     earlier.id = 'earlier';
     earlier.hidden = true;
     doc.appendChild(earlier);
+    renderBar(state);
   }
 
   api('/api/state')
     .then(render)
     .then(refreshComments)
-    .then(function () { setInterval(function () { refreshComments().catch(function () {}); }, POLL_MS); })
+    .then(function () { setInterval(function () {
+      refreshComments().catch(function () {});
+      checkRound().catch(function () {});
+    }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();

@@ -289,6 +289,142 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual([(c["block"], c["round"], c["text"]) for c in self.comments(self.leader)],
                          [("us-1", 1, "Round one"), ("us-1", 2, "Round two")])
 
+    # Submit, the event log, and the next round on the same link.
+
+    def state(self, token):
+        status, body = self.get(f"/api/state?t={token}")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def events(self, token, after=0):
+        status, body = self.get(f"/api/events?t={token}&after={after}")
+        self.assertEqual(status, 200)
+        return json.loads(body)["events"]
+
+    def wait(self, *args, timeout="5"):
+        """Claude's wait command; it returns when the event log has a new line."""
+        return subprocess.run([sys.executable, "-I", CLI, "wait", "--review", self.review,
+                               "--timeout", timeout, *args],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_the_leader_submits_a_round_and_it_is_recorded_for_that_round(self):
+        self.publish_stories()
+        self.assertFalse(self.state(self.leader)["submitted"])
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 201)
+        self.assertEqual(json.loads(body)["round"], 1)
+        self.assertTrue(self.state(self.leader)["submitted"])
+        self.assertTrue(self.state(self.claude)["submitted"])
+
+    def test_a_submit_appends_one_line_to_the_event_log(self):
+        self.publish_stories()
+        self.assertEqual(self.events(self.claude), [])
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        [event] = self.events(self.claude)
+        self.assertEqual((event["n"], event["type"], event["round"]), (1, "submit", 1))
+        self.assertEqual(self.events(self.claude, after=1), [])
+
+    def test_a_round_is_submitted_once_and_the_next_round_can_be_submitted_again(self):
+        self.publish_stories()
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("already", body)
+        self.publish_stories()
+        self.assertFalse(self.state(self.leader)["submitted"])
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 2})[0], 201)
+        self.assertEqual([(e["n"], e["round"]) for e in self.events(self.leader)], [(1, 1), (2, 2)])
+
+    def test_a_submit_names_the_round_the_leader_read_and_a_newer_round_refuses_it(self):
+        self.publish_stories()
+        self.publish_stories()
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        for payload in [{}, {"round": "2"}]:
+            self.assertEqual(self.post(f"/api/submit?t={self.leader}", payload)[0], 400)
+        self.assertFalse(self.state(self.leader)["submitted"])
+        self.assertEqual(self.events(self.leader), [])
+
+    def test_nothing_can_be_submitted_before_the_first_round(self):
+        status, _ = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.events(self.leader), [])
+
+    def test_only_the_leader_submits(self):
+        self.publish_stories()
+        for token in [self.claude, "not-a-token", ""]:
+            self.assertEqual(self.post(f"/api/submit?t={token}", {"round": 1})[0], 403)
+        self.assertFalse(self.state(self.leader)["submitted"])
+        self.assertEqual(self.events(self.leader), [])
+
+    def test_the_leader_and_claude_read_the_event_log_and_a_wrong_or_missing_link_does_not(self):
+        self.publish_stories()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(len(self.events(self.leader)), 1)
+        self.assertEqual(len(self.events(self.claude)), 1)
+        for token in ["not-a-token", ""]:
+            self.assertEqual(self.get(f"/api/events?t={token}&after=0")[0], 403)
+
+    def test_a_bad_after_value_gets_a_clear_error(self):
+        self.assertEqual(self.get(f"/api/events?t={self.claude}&after=soon")[0], 400)
+
+    def test_claudes_wait_command_returns_the_submit_that_wakes_it(self):
+        self.publish_stories()
+        waiting = subprocess.Popen([sys.executable, "-I", CLI, "wait", "--review", self.review, "--after", "0"],
+                                   env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(waiting.kill)
+        self.assertIsNone(waiting.poll())   # nothing to wake it yet
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        out, _ = waiting.communicate(timeout=15)
+        self.assertEqual(waiting.returncode, 0)
+        [line] = out.splitlines()
+        self.assertEqual((json.loads(line)["type"], json.loads(line)["round"]), ("submit", 1))
+
+    def test_the_wait_command_returns_at_once_for_a_submit_it_has_not_seen(self):
+        self.publish_stories()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(json.loads(self.wait("--after", "0").stdout)["n"], 1)
+
+    def test_the_wait_command_without_after_waits_for_a_new_line_only(self):
+        self.publish_stories()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        quiet = self.wait(timeout="1")
+        self.assertEqual(quiet.returncode, 2)
+        self.assertEqual(quiet.stdout, "")
+        self.assertIn("No new event", quiet.stderr)
+
+    def test_a_republished_round_keeps_the_same_link_and_marks_changed_blocks_new(self):
+        self.publish_stories()
+        self.assertEqual(self.state(self.leader)["new"], [])   # the first round has nothing to compare with
+        changed = {"changes": ["Story 1 now names the phone.", "Story 2 is new."],
+                   "blocks": [{"id": "stories", "type": "section", "title": "User stories", "blocks": [
+                       {"id": "stories-intro", "type": "paragraph", "text": "Each story is one item."},
+                       {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."},
+                       {"id": "us-2", "type": "item", "text": "As the leader, I want to invite people."}]}]}
+        self.assertEqual(self.post(f"/api/rounds?t={self.leader}", changed)[0], 201)
+        state = self.state(self.leader)   # the same leader link reads the new round
+        self.assertEqual(state["round"], 2)
+        self.assertEqual(sorted(state["new"]), ["us-1", "us-2"])
+        self.assertEqual(state["changes"], ["Story 1 now names the phone.", "Story 2 is new."])
+
+    def test_a_changed_section_title_marks_only_the_section_new(self):
+        self.publish_stories()
+        renamed = json.loads(json.dumps(self.STORIES))
+        renamed["blocks"][0]["title"] = "Stories"
+        self.post(f"/api/rounds?t={self.leader}", renamed)
+        self.assertEqual(self.state(self.leader)["new"], ["stories"])
+
+    def test_a_round_without_changes_has_an_empty_what_changed_list(self):
+        self.publish_stories()
+        self.assertEqual(self.state(self.leader)["changes"], [])
+
+    def test_a_what_changed_list_that_is_not_plain_text_is_rejected(self):
+        for changes in ["one string", [""], [7], {"a": 1}]:
+            status, body = self.post(f"/api/rounds?t={self.leader}", dict(self.STORIES, changes=changes))
+            self.assertEqual(status, 400)
+            self.assertIn("changes", body)
+
 
 if __name__ == "__main__":
     unittest.main()
