@@ -43,6 +43,7 @@ class ReviewServer(unittest.TestCase):
         started = json.loads(run("new", "--topic", "CSV export", "--project", "demo", env=self.env))
         self.review = started["review"]
         self.leader = started["leader_token"]
+        self.claude = started["claude_token"]
         self.server = subprocess.Popen(
             [sys.executable, "-I", CLI, "serve", "--review", self.review, "--port", "0"],
             env=self.env, stdout=subprocess.PIPE, bufsize=0)
@@ -141,6 +142,139 @@ class ReviewServer(unittest.TestCase):
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)
+
+    def test_every_item_of_a_round_keeps_its_own_id(self):
+        round_ = {"blocks": [{"id": "stories", "type": "section", "title": "User stories", "blocks": [
+            {"id": "stories-intro", "type": "paragraph", "text": "Each story is one item."},
+            {"id": "us-1", "type": "item", "text": "As the leader, I want a page."}]}]}
+        self.assertEqual(self.post(f"/api/rounds?t={self.leader}", round_)[0], 201)
+        section = json.loads(self.get(f"/api/state?t={self.leader}")[1])["blocks"][0]
+        self.assertEqual([b["id"] for b in section["blocks"]], ["stories-intro", "us-1"])
+
+    def test_a_round_with_two_items_of_the_same_id_is_rejected(self):
+        status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+            {"id": "stories", "type": "section", "title": "S", "blocks": [
+                {"id": "us-1", "type": "item", "text": "a"}, {"id": "us-1", "type": "item", "text": "b"}]}]})
+        self.assertEqual(status, 400)
+        self.assertIn("us-1", body)
+
+    def test_an_item_of_an_unknown_type_inside_a_section_is_rejected(self):
+        status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+            {"id": "s", "type": "section", "title": "S", "blocks": [{"id": "x", "type": "itme", "text": "a"}]}]})
+        self.assertEqual(status, 400)
+        self.assertIn("itme", body)
+
+    # Comments in place. Roles today: the leader, Claude, and a wrong or missing link.
+
+    STORIES = {"blocks": [{"id": "stories", "type": "section", "title": "User stories", "blocks": [
+        {"id": "stories-intro", "type": "paragraph", "text": "Each story is one item."},
+        {"id": "us-1", "type": "item", "text": "As the leader, I want a page, so that I read in a browser."}]}]}
+
+    def publish_stories(self):
+        self.assertEqual(self.post(f"/api/rounds?t={self.leader}", self.STORIES)[0], 201)
+
+    def comments(self, token):
+        status, body = self.get(f"/api/comments?t={token}")
+        self.assertEqual(status, 200)
+        return json.loads(body)["comments"]
+
+    def test_the_leader_comments_on_one_list_item_and_it_is_kept_with_name_and_round(self):
+        self.publish_stories()
+        status, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.assertEqual(status, 201)
+        [comment] = self.comments(self.leader)
+        self.assertEqual(comment["id"], json.loads(body)["id"])
+        self.assertEqual((comment["block"], comment["author"], comment["round"], comment["text"]),
+                         ("us-1", "Leader", 1, "Which browser?"))
+        self.assertEqual(comment["replies"], [])
+
+    def test_the_page_data_says_who_is_reading(self):
+        me = lambda token: json.loads(self.get(f"/api/state?t={token}")[1])["me"]
+        self.assertEqual(me(self.leader), {"name": "Leader", "role": "leader"})
+        self.assertEqual(me(self.claude), {"name": "Claude", "role": "claude"})
+
+    def test_the_leader_comments_on_a_whole_section(self):
+        self.publish_stories()
+        self.assertEqual(self.post(f"/api/comments?t={self.leader}", {"block": "stories", "text": "Good."})[0], 201)
+        self.assertEqual(self.comments(self.leader)[0]["block"], "stories")
+
+    def test_a_comment_can_quote_a_selection_of_its_item(self):
+        self.publish_stories()
+        status, _ = self.post(f"/api/comments?t={self.leader}",
+                              {"block": "us-1", "quote": "read in a browser", "text": "Also on a phone?"})
+        self.assertEqual(status, 201)
+        self.assertEqual(self.comments(self.leader)[0]["quote"], "read in a browser")
+
+    def test_a_quote_that_is_not_in_the_item_is_rejected(self):
+        self.publish_stories()
+        status, body = self.post(f"/api/comments?t={self.leader}",
+                                 {"block": "us-1", "quote": "not in the story", "text": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("quote", body)
+
+    def test_a_comment_on_an_item_that_is_not_in_the_round_is_rejected(self):
+        self.publish_stories()
+        status, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-99", "text": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("us-99", body)
+
+    def test_an_empty_comment_is_rejected(self):
+        self.publish_stories()
+        for text in ["", "   ", None, 7]:
+            self.assertEqual(self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": text})[0], 400)
+
+    def test_a_wrong_or_missing_link_cannot_read_or_write_comments(self):
+        self.publish_stories()
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Kept"})
+        cid = self.comments(self.leader)[0]["id"]
+        for token in ["not-a-token", ""]:
+            self.assertEqual(self.get(f"/api/comments?t={token}")[0], 403)
+            self.assertEqual(self.post(f"/api/comments?t={token}", {"block": "us-1", "text": "x"})[0], 403)
+            self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={token}", {"text": "x"})[0], 403)
+        self.assertEqual(len(self.comments(self.leader)), 1)
+        self.assertEqual(self.comments(self.leader)[0]["replies"], [])
+
+    def test_claude_reads_the_comments_and_replies_with_its_commands(self):
+        self.publish_stories()
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        [comment] = json.loads(run("comments", "--review", self.review, env=self.env))["comments"]
+        self.assertEqual(comment["text"], "Which browser?")
+        run("reply", "--review", self.review, "--comment", comment["id"], "--text", "Any current browser.",
+            env=self.env)
+        [reply] = self.comments(self.leader)[0]["replies"]
+        self.assertEqual((reply["author"], reply["round"], reply["text"]), ("Claude", 1, "Any current browser."))
+
+    def test_the_leader_replies_in_the_same_conversation(self):
+        self.publish_stories()
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        cid = json.loads(body)["id"]
+        self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Any current browser."})
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.leader}", {"text": "Good."})[0], 201)
+        self.assertEqual([r["author"] for r in self.comments(self.leader)[0]["replies"]], ["Claude", "Leader"])
+
+    def test_claude_replies_but_does_not_start_comments_or_publish(self):
+        self.publish_stories()
+        self.assertEqual(self.post(f"/api/comments?t={self.claude}", {"block": "us-1", "text": "x"})[0], 403)
+        self.assertEqual(self.post(f"/api/rounds?t={self.claude}", self.STORIES)[0], 403)
+        self.assertEqual(self.comments(self.claude), [])
+
+    def test_a_reply_to_an_unknown_comment_is_not_found(self):
+        self.publish_stories()
+        self.assertEqual(self.post(f"/api/comments/c999/replies?t={self.claude}", {"text": "x"})[0], 404)
+
+    def test_an_empty_reply_is_rejected(self):
+        self.publish_stories()
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        cid = json.loads(body)["id"]
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": " "})[0], 400)
+
+    def test_comments_stay_with_their_item_and_their_round_in_the_next_round(self):
+        self.publish_stories()
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Round one"})
+        self.publish_stories()
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Round two"})
+        self.assertEqual([(c["block"], c["round"], c["text"]) for c in self.comments(self.leader)],
+                         [("us-1", 1, "Round one"), ("us-1", 2, "Round two")])
 
 
 if __name__ == "__main__":
