@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Votes, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Votes, the final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -61,7 +61,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, and reply to any comment. They cannot pick an option, submit the round, publish, read the event log, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, and reply to any comment. They cannot pick an option, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -136,7 +136,32 @@ Put each open question in the section it affects, as a `question` block. Every f
 - `importance` is one of `Skim`, `Check`, `Decide carefully` or `Your call`. Use `Decide carefully` for a decision that is hard to undo.
 - Keep the same question `id` in later rounds while the question is open. The leader's pick stays with that `id`.
 
-### 5. Read the comments and the answers, and reply
+### 5. Close comments, or make a round blind
+
+The leader does this with the buttons in the page's sticky bar. When the leader asks you in the terminal, use the `round` command. It changes the latest round:
+
+```bash
+python3 "$RR" round --review "$REVIEW" --comments closed   # only the leader writes now
+python3 "$RR" round --review "$REVIEW" --comments open     # everyone writes again
+python3 "$RR" round --review "$REVIEW" --blind on          # independent opinions
+python3 "$RR" round --review "$REVIEW" --blind off
+```
+
+It prints the state of the round, for example `{"round": 2, "comments": "closed", "blind": true, "submitted": false}`. Every page shows this state in its sticky bar.
+
+One rule decides who can write comments, replies and picks in the latest round. The server enforces it, and refuses every other request:
+
+| Round state | Who writes |
+|---|---|
+| Open (the start of every round) | Everyone that the role allows: the leader, invited people, and Claude for replies |
+| Closed | The leader only. Invited people and Claude can still read. |
+| Submitted | Nobody, until you publish the next round |
+
+- In a blind round, an invited person receives only the comments they started. They do not receive the replies of other invited people. The leader and you receive every comment.
+- Each new round starts open and not blind. If the leader wants it closed or blind again, use the command again.
+- A submitted round cannot change its state.
+
+### 6. Read the comments and the answers, and reply
 
 The leader and the invited people write comments on the page. Read them all:
 
@@ -153,6 +178,7 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 ```
 
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
+- You cannot reply while comments are closed or after the leader submits. Answer those points in the next round.
 - Claude replies to comments but does not start them.
 - Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the page.
 
@@ -164,7 +190,7 @@ python3 "$RR" answers --review "$REVIEW"
 
 It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
-### 6. Wait for the leader's submit
+### 7. Wait for the leader's submit
 
 The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
 
@@ -179,7 +205,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each round you publish. Each round can be submitted once.
 
-### 7. Answer a submit with the next round
+### 8. Answer a submit with the next round
 
 When the wait command prints a line with `"type": "submit"`:
 
