@@ -63,7 +63,6 @@ See "What Belongs in This Repo" in README.md.
 - **commit-history-rewrite** — Rewrite messy commit history to conform to conventional commits
 - **ship-it** — The GitHub ticket lifecycle: claim, worktree, PR, approval, merge, cleanup
 - **review-room** — Review Claude's work on a local web page, round by round, and finish with a spec issue
-- **review-room** — Publish Claude's work as a review page in the browser, round by round (spec #9)
 
 ## Conventions
 
