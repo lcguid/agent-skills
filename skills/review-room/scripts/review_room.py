@@ -291,14 +291,17 @@ def visible_comments(state, person):
     comments = state.get("comments", [])
     if person["role"] in SEES_BLIND_ROUNDS:
         return comments
+    shown = blind_filter(state, person)
+    return [dict(c, replies=[r for r in c["replies"] if shown(r) or r["role"] in SEES_BLIND_ROUNDS])
+            for c in comments if shown(c)]
+
+
+def blind_filter(state, person):
+    """For a role outside SEES_BLIND_ROUNDS: a test that is true for a record (comment, reply or vote)
+    this person receives. They receive what they wrote, and what anyone wrote in a round that is not blind."""
     blind = {r["number"] for r in state["rounds"] if r.get("blind")}
     me = link_id(person)
-
-    def shown(said):
-        return said["by"] == me or said["round"] not in blind or said["role"] in SEES_BLIND_ROUNDS
-
-    return [dict(c, replies=[r for r in c["replies"] if shown(r)])
-            for c in comments if c["by"] == me or c["round"] not in blind]
+    return lambda record: record["by"] == me or record["round"] not in blind
 
 
 def visible_votes(state, person):
@@ -307,8 +310,7 @@ def visible_votes(state, person):
     votes = on_current_cards(state, state.get("votes", []))
     if person["role"] in SEES_BLIND_ROUNDS:
         return votes
-    blind = {r["number"] for r in state["rounds"] if r.get("blind")}
-    return [v for v in votes if v["by"] == link_id(person) or v["round"] not in blind]
+    return [v for v in votes if blind_filter(state, person)(v)]
 
 
 def is_done(person, round_):
@@ -325,7 +327,7 @@ def invited_people(state):
 
 
 def on_current_cards(state, records):
-    """The records (picks) that name an option of a question card in the latest round.
+    """The records (the leader's picks, or votes) that name an option of a question card in the latest round.
 
     A record is kept when a card leaves the round, and it counts again if the card
     comes back; a record of an option that the card no longer has does not count.
@@ -341,7 +343,7 @@ def current_answers(state):
 
 
 def chosen_option(round_, payload):
-    """The question card and option that a pick names in this round, or (None, why it is not usable)."""
+    """The question card and option that a pick or a vote names in this round, or (None, why it is not usable)."""
     card = next((b for b in walk(round_["blocks"])
                  if b["id"] == payload.get("question") and b["type"] == "question"), None)
     if card is None:
