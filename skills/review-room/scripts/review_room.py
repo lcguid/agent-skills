@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # path, so name it here: it is this skill's own code, not a file from the current folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
+import workflow  # noqa: E402
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
 LOCK = threading.Lock()
@@ -65,6 +66,8 @@ PERMISSIONS = {
     "propose": ({"claude"}, "Only Claude proposes a change to the page. The leader applies it."),
     "apply": ({"leader"}, "Only the leader applies a change that Claude proposes."),
     "improve_diagram": ({"leader"}, "Only the leader asks Claude to improve a diagram."),
+    "set_workflow": ({"claude"}, "Only Claude sets the workflow step, its checklist, and the command to type."),
+    "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step, or stops waiting for it."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -503,6 +506,11 @@ def improve_problem(round_, diagram_id):
     return None
 
 
+def workflow_of(state):
+    """The workflow of the review, kept in the state; a review that has none starts at the first step."""
+    return state.setdefault("workflow", workflow.start())
+
+
 def empty_final():
     """A final input with no text and no points: what a round has before Claude drafts or the leader writes."""
     return {"summary": "", "text": "", "covers": [], "left_out": []}
@@ -676,6 +684,11 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps({"messages": chat_view(state.get("chat", []))}), "application/json")
+        if url.path == "/api/workflow":
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(workflow.view(workflow_of(state))),
+                             "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -739,6 +752,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.edit_final(person, payload)
         if url.path == "/api/chat":
             return self.add_chat(person, payload)
+        if url.path == "/api/workflow":
+            return self.set_workflow(person, payload)
+        if url.path == "/api/workflow/prepare":
+            return self.prepare_step(person, payload)
+        if url.path == "/api/workflow/ready":
+            return self.step_ready(person, payload)
+        if url.path == "/api/workflow/stop":
+            return self.stop_waiting(person, payload)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
         if match:
             return self.apply_proposal(person, unquote(match.group(1)))
@@ -830,6 +851,85 @@ class Handler(BaseHTTPRequestHandler):
                     event["improve"] = message["improve"]
                 append_event(self.review, event)
         return self.send(201, json.dumps(message), "application/json")
+
+    def set_workflow(self, person, payload):
+        """Claude sets the current step of the flow and the checklist for the next step. A new step ends
+        the working state and drops the command of the step before; the same step keeps them."""
+        if not self.allowed(person, "set_workflow"):
+            return None
+        problem = workflow.set_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            flow = workflow_of(state)
+            if payload["step"] != flow["step"]:
+                flow.update(preparing=False, ready=None)
+            flow.update(step=payload["step"],
+                        checklist=[{"text": line["text"].strip(), "done": line["done"]}
+                                   for line in payload.get("checklist", [])])
+            save(self.review, state)
+        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+
+    def prepare_step(self, person, payload):
+        """The leader asks Claude to prepare the next step: a line in the event log wakes Claude, and the
+        page shows that Claude is working until Claude says the step is ready."""
+        if not self.allowed(person, "prepare_step"):
+            return None
+        if payload.get("step") not in workflow.STEP_IDS:
+            return self.send(400, "\"Prepare the next step\" needs the \"step\" that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            flow = workflow_of(state)
+            problem = workflow.stale_problem(flow, payload["step"]) or workflow.last_step_problem(flow)
+            if problem:
+                return self.send(409, problem)
+            following = workflow.next_step(flow["step"])
+            if flow["preparing"]:
+                return self.send(409, f"Claude is already preparing {workflow.name(following)}.")
+            flow.update(preparing=True, ready=None)
+            save(self.review, state)
+            event = append_event(self.review, {"type": "prepare", "step": flow["step"], "next": following})
+        return self.send(201, json.dumps(event), "application/json")
+
+    def step_ready(self, person, payload):
+        """Claude says that the next step is ready, with the exact command the leader types to start it."""
+        if not self.allowed(person, "set_workflow"):
+            return None
+        problem = workflow.ready_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            flow = workflow_of(state)
+            problem = workflow.last_step_problem(flow)
+            if problem:
+                return self.send(409, problem)
+            ready = {"step": workflow.next_step(flow["step"]), "command": payload["command"].strip()}
+            if "note" in payload:
+                ready["note"] = payload["note"].strip()
+            flow.update(preparing=False, ready=ready)
+            save(self.review, state)
+        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+
+    def stop_waiting(self, person, payload):
+        """The leader stops waiting for Claude to prepare the next step, for example when the Claude session
+        ended. The working state ends, and the leader can ask again."""
+        if not self.allowed(person, "prepare_step"):
+            return None
+        if payload.get("step") not in workflow.STEP_IDS:
+            return self.send(400, "\"Stop waiting\" needs the \"step\" that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            flow = workflow_of(state)
+            problem = workflow.stale_problem(flow, payload["step"])
+            if problem:
+                return self.send(409, problem)
+            if not flow["preparing"]:
+                return self.send(409, "Claude is not preparing the next step now.")
+            flow["preparing"] = False
+            save(self.review, state)
+        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
 
     def apply_proposal(self, person, message_id):
         """The leader applies a change that Claude proposed: the latest round shows the new text, marked
@@ -1242,6 +1342,22 @@ def cmd_say(args):
     call(args.review, "claude", "/api/chat", payload)
 
 
+def cmd_workflow(args):
+    """Set the step and its checklist from a file, or say the next step is ready; then print the workflow."""
+    if args.file:
+        with open(args.file, encoding="utf-8") as f:
+            payload = json.load(f)
+        if not isinstance(payload, dict):
+            sys.exit("The workflow file must hold one JSON object: {\"step\": ..., \"checklist\": [...]}.")
+        request(args.review, "claude", "/api/workflow", payload)
+    if args.ready:
+        payload = {"command": args.ready}
+        if args.note:
+            payload["note"] = args.note
+        request(args.review, "claude", "/api/workflow/ready", payload)
+    call(args.review, "claude", "/api/workflow")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -1345,8 +1461,16 @@ def main(argv=None):
     p.add_argument("--propose", help="JSON file: {\"blocks\": [{\"id\": ..., \"text\": ...}]}, a change to the "
                                      "presentation that the leader applies with Apply")
     p.set_defaults(func=cmd_say)
-    p = sub.add_parser("wait", help="wait for the leader's next submit or chat message and print it "
-                                    "(Claude's command)")
+    p = sub.add_parser("workflow", help="set the workflow step and its checklist, or say the next step is "
+                                        "ready; print the workflow as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--file", help="JSON file: {\"step\": \"spec\", \"checklist\": [{\"text\": ..., \"done\": false}]}")
+    p.add_argument("--ready", metavar="COMMAND", help="the next step is ready: the exact command the leader types, "
+                                                      "for example \"/to-spec\"")
+    p.add_argument("--note", help="with --ready: one line that says what you prepared")
+    p.set_defaults(func=cmd_workflow)
+    p = sub.add_parser("wait", help="wait for the leader's next submit, chat message or \"Prepare the next "
+                                    "step\" and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")

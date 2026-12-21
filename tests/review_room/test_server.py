@@ -668,7 +668,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["chat", "draft_final", "propose", "read", "read_activity", "read_events", "read_final",
-                          "reply"])
+                          "reply", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -1663,6 +1663,172 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.say(self.claude, "New words.", {"blocks": [{"id": "d-flow", "title": "Submit",
                                                                           "caption": "One line."}]})[0], 201)
 
+    # The workflow: the step of the mattpocock-skills flow, its checklist, and "Prepare the next step".
+
+    def workflow(self, token=None):
+        status, body = self.get(f"/api/workflow?t={self.leader if token is None else token}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def set_workflow(self, step, checklist=(), token=None):
+        return self.post(f"/api/workflow?t={self.claude if token is None else token}", {"step": step, "checklist": list(checklist)})
+
+    def prepare(self, step=None, token=None):
+        return self.post(f"/api/workflow/prepare?t={self.leader if token is None else token}",
+                         {"step": step or self.workflow()["step"]})
+
+    def ready(self, command="/to-spec", token=None, **fields):
+        return self.post(f"/api/workflow/ready?t={self.claude if token is None else token}", {"command": command, **fields})
+
+    def workflow_command(self, *args):
+        return json.loads(run("workflow", "--review", self.review, *args, env=self.env))
+
+    def test_a_new_review_starts_at_the_first_step_of_the_flow_with_nothing_prepared(self):
+        flow = self.workflow()
+        self.assertEqual([s["id"] for s in flow["steps"]], ["grill", "spec", "tickets", "build", "review"])
+        self.assertEqual([s["name"] for s in flow["steps"]],
+                         ["Grill & PRD", "Spec issue", "Tickets", "Build", "Review & merge"])
+        self.assertEqual((flow["step"], flow["next"], flow["checklist"], flow["preparing"], flow["ready"]),
+                         ("grill", "spec", [], False, None))
+
+    def test_each_step_shows_the_user_only_command_that_starts_it(self):
+        commands = {s["id"]: s["command"] for s in self.workflow()["steps"]}
+        self.assertEqual(commands["grill"], "/grill-with-docs")
+        self.assertEqual(commands["spec"], "/to-spec")
+        self.assertTrue(commands["tickets"].startswith("/to-tickets"))
+        self.assertTrue(all(c.startswith("/") for c in commands.values()))
+        self.assertTrue(all(s["does"] for s in self.workflow()["steps"]))
+
+    def test_claudes_workflow_command_sets_the_step_and_the_checklist_and_every_reader_sees_them(self):
+        file = os.path.join(self.home, "workflow.json")
+        checklist = [{"text": "Every question has an answer.", "done": True},
+                     {"text": "The document names each decision.", "done": False}]
+        with open(file, "w") as f:
+            json.dump({"step": "spec", "checklist": checklist}, f)
+        shown = self.workflow_command("--file", file)
+        self.assertEqual((shown["step"], shown["next"], shown["checklist"]), ("spec", "tickets", checklist))
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, ana]:
+            self.assertEqual((self.workflow(token)["step"], self.workflow(token)["checklist"]), ("spec", checklist))
+        self.assertEqual(self.workflow_command()["step"], "spec")   # without options it prints the workflow
+
+    def test_a_bad_step_or_checklist_is_refused_and_changes_nothing(self):
+        for payload in [{"step": "deploy"}, {"step": None}, {"step": "spec", "checklist": "x"},
+                        {"step": "spec", "checklist": [{"text": "", "done": False}]},
+                        {"step": "spec", "checklist": [{"text": "Two\nlines", "done": False}]},
+                        {"step": "spec", "checklist": [{"text": "Ok", "done": "yes"}]},
+                        {"step": "spec", "checklist": [{"text": "x", "done": False}] * 21}]:
+            with self.subTest(payload):
+                status, body = self.post(f"/api/workflow?t={self.claude}", payload)
+                self.assertEqual(status, 400, body)
+        status, body = self.set_workflow("deploy")
+        self.assertIn("grill, spec, tickets, build, review", body)
+        self.assertEqual(self.workflow()["step"], "grill")
+
+    def test_prepare_the_next_step_wakes_claude_and_shows_that_claude_is_working(self):
+        status, body = self.prepare("grill")
+        self.assertEqual(status, 201, body)
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["step"], event["next"]), ("prepare", "grill", "spec"))
+        self.assertTrue(self.workflow()["preparing"])
+        woke = self.wait("--after", "0")
+        self.assertEqual(json.loads(woke.stdout)["type"], "prepare")
+
+    def test_claude_says_the_next_step_is_ready_with_the_command_and_the_working_state_ends(self):
+        self.prepare()
+        shown = self.workflow_command("--ready", "/to-spec", "--note", "Every decision is in the document.")
+        self.assertFalse(shown["preparing"])
+        self.assertEqual(shown["ready"], {"step": "spec", "command": "/to-spec",
+                                          "note": "Every decision is in the document."})
+        self.assertEqual(self.workflow(self.invite("Ana"))["ready"]["command"], "/to-spec")
+
+    def test_the_ready_command_is_one_line_that_the_leader_types(self):
+        for command in ["", "to-spec", "/to-spec\nrm -rf x", None, "/" + "x" * 400]:
+            with self.subTest(command):
+                self.assertEqual(self.ready(command)[0], 400)
+        self.assertEqual(self.ready("/to-spec", note="Two\nlines")[0], 400)
+        self.assertEqual(self.ready("  /to-tickets 9  ")[0], 200)
+        self.assertEqual(self.workflow()["ready"]["command"], "/to-tickets 9")
+
+    def test_prepare_names_the_step_the_leader_read_and_runs_once_at_a_time(self):
+        self.set_workflow("spec")
+        status, body = self.prepare("grill")
+        self.assertEqual(status, 409)
+        self.assertIn("Spec issue", body)
+        self.assertEqual(self.prepare("spec")[0], 201)
+        status, body = self.prepare("spec")
+        self.assertEqual(status, 409)
+        self.assertIn("already preparing", body)
+        self.assertEqual(len(self.events(self.claude)), 1)
+        self.assertEqual(self.post(f"/api/workflow/prepare?t={self.leader}", {})[0], 400)
+
+    def test_the_last_step_has_no_next_step_to_prepare(self):
+        self.set_workflow("review")
+        flow = self.workflow()
+        self.assertIsNone(flow["next"])
+        self.assertEqual(self.prepare("review")[0], 409)
+        self.assertEqual(self.ready("/push")[0], 409)
+        self.assertEqual(self.events(self.claude), [])
+
+    def test_a_new_step_ends_the_working_state_and_drops_the_ready_command(self):
+        self.prepare()
+        self.ready("/to-spec")
+        self.set_workflow("spec", [{"text": "The spec issue exists.", "done": True}])
+        flow = self.workflow()
+        self.assertEqual((flow["step"], flow["preparing"], flow["ready"]), ("spec", False, None))
+        self.prepare("spec")
+        self.set_workflow("spec", [{"text": "The spec issue exists.", "done": False}])   # same step: still working
+        self.assertTrue(self.workflow()["preparing"])
+
+    def test_the_flow_diagram_marks_the_current_step_and_the_steps_before_it_as_done(self):
+        self.set_workflow("tickets")
+        tags, _ = self.flat(self.workflow()["drawing"])
+        marked = {}
+        for group in tags:
+            if group["tag"] == "g" and group["children"] and not isinstance(group["children"][0], str) \
+                    and group["children"][0]["tag"] == "rect":
+                words = "".join(c for t in group["children"][1:] for c in t["children"])
+                marked[words] = group["children"][0]["attrs"]["class"]
+        self.assertEqual(marked, {"Grill & PRD": "service", "Spec issue": "service", "Tickets": "accent",
+                                  "Build": "box", "Review & merge": "box"})
+        self.assertIn("current step", self.workflow()["legend"])
+        self.assertEqual(sum(t["tag"] == "line" for t in tags), 4)
+
+    def test_only_claude_sets_the_step_and_only_the_leader_asks_to_prepare(self):
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.set_workflow("spec", token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+            self.assertEqual(self.ready(token=token)[0], 403)
+        for token in [self.claude, ana]:
+            status, body = self.prepare("grill", token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only the leader", body)
+        self.assertEqual((self.workflow()["step"], self.workflow()["preparing"]), ("grill", False))
+
+    def test_the_leader_stops_waiting_when_claude_does_not_answer_and_can_prepare_again(self):
+        self.prepare("grill")
+        status, body = self.post(f"/api/workflow/stop?t={self.leader}", {"step": "grill"})
+        self.assertEqual(status, 200, body)
+        self.assertFalse(json.loads(body)["preparing"])
+        self.assertEqual(self.prepare("grill")[0], 201)
+        [_, event] = self.events(self.claude)
+        self.assertEqual(event["type"], "prepare")
+
+    def test_stop_waiting_needs_a_working_state_and_the_step_the_leader_read(self):
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {"step": "grill"})[0], 409)
+        self.prepare("grill")
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {"step": "spec"})[0], 409)
+        self.assertEqual(self.post(f"/api/workflow/stop?t={self.leader}", {})[0], 400)
+        self.assertTrue(self.workflow()["preparing"])
+
+    def test_the_page_data_says_who_may_prepare_the_next_step(self):
+        self.assertIn("prepare_step", self.state(self.leader)["can"])
+        self.assertNotIn("set_workflow", self.state(self.leader)["can"])
+        self.assertIn("set_workflow", self.state(self.claude)["can"])
+        self.assertNotIn("prepare_step", self.state(self.invite("Ana"))["can"])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -1698,13 +1864,19 @@ class ReviewServer(unittest.TestCase):
         "propose a change": {"claude"},
         "apply a change": {"leader"},
         "ask Claude to improve a diagram": {"leader"},
+        "read the workflow": {"leader", "claude", "invited"},
+        "set the workflow step": {"claude"},
+        "mark the next step ready": {"claude"},
+        "prepare the next step": {"leader"},
+        "stop waiting for the next step": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
-            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", "")]]
+            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
+            ("/api/workflow", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -1761,6 +1933,11 @@ class ReviewServer(unittest.TestCase):
                 "propose a change": lambda: self.say(token, "A change.", {"blocks": [{"id": "us-1", "text": "New."}]}),
                 "apply a change": lambda: self.apply(proposal, token),
                 "ask Claude to improve a diagram": lambda: self.improve(token, "d-big"),
+                "read the workflow": lambda: self.get(f"/api/workflow?t={token}"),
+                "set the workflow step": lambda: self.set_workflow("spec", token=token),
+                "mark the next step ready": lambda: self.ready("/to-tickets 9", token=token),
+                "prepare the next step": lambda: self.prepare("spec", token=token),
+                "stop waiting for the next step": lambda: self.post(f"/api/workflow/stop?t={token}", {"step": "spec"}),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
