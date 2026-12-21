@@ -6,9 +6,15 @@
   var token = new URLSearchParams(location.search).get('t') || '';
   var POLL_MS = 3000;
   var me = { name: '', role: '' };
+  var myLink = '';         // the id of this reader's link, as in the "by" of what they wrote
   var can = {};            // the actions the server allows this reader, for example can.comment
   var lastComments = '';
   var lastAnswers = '';
+  var lastVotes = '';
+  var lastActivity = '';
+  var shownDone = '';          // what the done mark in the bar shows now, so a poll redraws it only on a change
+  var votes = [];              // the votes this reader receives, for the cards of the round
+  var blocksById = {};         // every block of the round, by id, for the activity panel
   var lastCan = '';
   var shownRoundState = '';   // what the round-state line shows now, so a poll redraws it only on a change
   var shownRound = 0;
@@ -135,6 +141,7 @@
 
   function renderOption(card, option, error) {
     var box = el('div', 'option' + (option.id === card.recommended ? ' recommended' : ''));
+    box.dataset.option = option.id;
     var head = el('label', 'option-head');
     if (can.pick) {
       var radio = el('input');
@@ -171,7 +178,52 @@
       ratings.appendChild(el('li', null, r[1] + ': ' + option.ratings[r[0]] + ' of 5'));
     });
     box.appendChild(ratings);
+    var tally = el('div', 'votes');
+    tally.setAttribute('role', 'status');
+    box.appendChild(tally);
     return box;
+  }
+
+  // The votes on one option: the count with the names, and for an invited person a button to vote.
+  function showVotes(card, option, error) {
+    var tally = document.querySelector('#b-' + CSS.escape(card.id) + ' .option[data-option="' + CSS.escape(option.id) + '"] .votes');
+    if (!tally) return;
+    tally.textContent = '';
+    var cast = votes.filter(function (v) { return v.question === card.id && v.option === option.id; });
+    var names = cast.map(function (v) { return v.author; });
+    tally.appendChild(el('span', null, !names.length ? 'No votes yet.'
+      : names.length + (names.length === 1 ? ' vote: ' : ' votes: ') + names.join(', ')));
+    var mine = cast.some(function (v) { return v.by === myLink; });
+    if (mine) tally.appendChild(el('span', 'badge', 'Your vote'));
+    if (!can.vote || mine) return;
+    var button = el('button', 'vote', 'Vote for this option');
+    button.type = 'button';
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      error.textContent = '';
+      api('/api/votes', { question: card.id, option: option.id })
+        .then(function () { lastVotes = ''; return refreshVotes(); })
+        .catch(function (err) { error.textContent = err.message; button.disabled = false; });
+    });
+    tally.appendChild(button);
+  }
+
+  function showAllVotes() {
+    questions.forEach(function (card) {
+      var error = document.querySelector('#b-' + CSS.escape(card.id) + ' .options > .error');
+      card.options.forEach(function (o) { showVotes(card, o, error); });
+    });
+  }
+
+  // The votes of invited people. Every open page follows a new vote without a reload.
+  function refreshVotes() {
+    return api('/api/votes').then(function (data) {
+      var text = JSON.stringify(data.votes);
+      if (text === lastVotes) return;
+      lastVotes = text;
+      votes = data.votes;
+      showAllVotes();
+    });
   }
 
   // A question card: the problem, what the leader decides, why it matters, and the options.
@@ -191,6 +243,7 @@
     var options = el('fieldset', 'options');
     options.appendChild(el('legend', null, 'Options'));
     options.appendChild(el('p', 'hint', 'Ratings go from 1 to 5, and 5 is best. For risk, 5 is the least risk.'));
+    options.appendChild(el('p', 'hint', 'Invited people vote. Votes are advice. The leader\'s pick decides.'));
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
     card.options.forEach(function (o) { options.appendChild(renderOption(card, o, error)); });
@@ -358,6 +411,37 @@
     slot.appendChild(error);
   }
 
+  // "I'm done reviewing" for an invited person, and the mark that says they are done.
+  function renderDone(state) {
+    var slot = document.getElementById('done-mark');
+    if (!slot || !state.round) return;
+    var key = [state.done, !!can.done].join();
+    if (key === shownDone) return;
+    shownDone = key;
+    slot.textContent = '';
+    if (!state.done && !can.done) return;
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    function mark(done, label) {
+      var b = el('button', done ? 'primary' : null, label);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        api('/api/done', { round: state.round, done: done })
+          .then(function (now) { state.done = now.done; renderDone(state); })
+          .catch(function (err) { error.textContent = err.message; b.disabled = false; });
+      });
+      slot.appendChild(b);
+    }
+    if (state.done) {
+      slot.appendChild(el('p', 'done', 'You are done reviewing round ' + state.round + '.'));
+      if (can.done) mark(false, 'Undo');
+    } else {
+      mark(true, 'I\'m done reviewing');
+    }
+    slot.appendChild(error);
+  }
+
   // The sticky bar: the round state, "Submit round to Claude" for the leader, and the reload notice.
   function renderBar(state) {
     var bar = document.getElementById('bar');
@@ -375,6 +459,12 @@
     roundState.setAttribute('role', 'status');
     bar.appendChild(roundState);
     renderRoundState(state);
+    var doneMark = el('div', 'notice');
+    doneMark.id = 'done-mark';
+    doneMark.setAttribute('role', 'status');
+    bar.appendChild(doneMark);
+    shownDone = '';
+    renderDone(state);
     if (!can.submit || !state.round) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
@@ -409,6 +499,7 @@
           lastComments = '';
           return refreshComments();
         }
+        renderDone(state);
         return renderRoundState(state);
       }
       var notice = document.getElementById('reload');
@@ -449,8 +540,84 @@
     });
   }
 
+  // What an activity line says about a block: a question's title, or the first words of the block.
+  function blockName(id) {
+    var b = blocksById[id];
+    if (!b) return 'item ' + id + ' (no longer in the document)';
+    var words = String(b.title || b.text || id);
+    return words.length > 60 ? words.slice(0, 57) + '…' : words;
+  }
+
+  function optionLabel(questionId, optionId) {
+    var card = blocksById[questionId];
+    var option = card && (card.options || []).filter(function (o) { return o.id === optionId; })[0];
+    return option ? option.label : optionId;
+  }
+
+  function clock(at) {
+    var d = new Date(at);
+    return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  // Go to the item that an activity line is about, and move the focus there.
+  function jumpTo(id) {
+    var node = document.getElementById('b-' + id);
+    if (!node) return;
+    if (node.tabIndex < 0 && !node.hasAttribute('tabindex')) node.tabIndex = -1;
+    node.scrollIntoView({ block: 'center' });
+    node.focus({ preventScroll: true });
+  }
+
+  function activityLine(e) {
+    var said = e.type === 'vote' ? ' voted for ' + optionLabel(e.block, e.option) + ' on '
+      : e.type === 'reply' ? ' replied on ' : ' commented on ';
+    var line = e.author + said + blockName(e.block);
+    var when = clock(e.at) + (e.round !== shownRound ? ' · round ' + e.round : '');
+    var entry = el(blocksById[e.block] ? 'button' : 'p', 'entry');
+    if (entry.tagName === 'BUTTON') {
+      entry.type = 'button';
+      entry.addEventListener('click', function () { jumpTo(e.block); });
+    }
+    entry.appendChild(el('span', 'said', line));
+    entry.appendChild(el('span', 'when', when));
+    if (e.text) entry.appendChild(el('span', 'text', e.text));
+    return entry;
+  }
+
+  function personLine(p) {
+    var parts = [p.present ? 'on the page now' : 'not on the page'];
+    if (p.role === 'invited') parts.push(p.done ? 'done reviewing' : 'still reviewing');
+    var row = el('li', 'person' + (p.present ? ' present' : ''));
+    row.appendChild(el('span', 'name', p.name + (p.role === 'leader' ? ' (leader)' : '')));
+    row.appendChild(el('span', 'state', ' · ' + parts.join(' · ')));
+    return row;
+  }
+
+  // The leader's activity panel: who is here, who is done, and each comment and vote, newest first.
+  function refreshActivity() {
+    var panel = document.getElementById('activity');
+    if (!can.read_activity) { panel.hidden = true; return Promise.resolve(); }
+    return api('/api/activity').then(function (data) {
+      var text = JSON.stringify(data);
+      if (text === lastActivity) return;
+      lastActivity = text;
+      panel.hidden = false;
+      panel.textContent = '';
+      panel.appendChild(el('h2', null, 'People'));
+      var people = el('ul', 'people');
+      data.people.forEach(function (p) { people.appendChild(personLine(p)); });
+      panel.appendChild(people);
+      panel.appendChild(el('h2', null, 'Activity'));
+      if (!data.activity.length) panel.appendChild(el('p', 'hint', 'No comments or votes yet.'));
+      var list = el('div', 'entries');
+      data.activity.forEach(function (e) { list.appendChild(activityLine(e)); });
+      panel.appendChild(list);
+    });
+  }
+
   function render(state) {
     me = state.me;
+    myLink = state.by;
     lastCan = state.can.join();
     can = {};
     state.can.forEach(function (action) { can[action] = true; });
@@ -458,6 +625,11 @@
     newBlocks = {};
     questions = [];
     state['new'].forEach(function (id) { newBlocks[id] = true; });
+    blocksById = {};
+    (function index(blocks) {
+      blocks.forEach(function (b) { blocksById[b.id] = b; index(b.blocks || []); });
+    })(state.blocks);
+    lastActivity = '';
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
     document.getElementById('meta').textContent =
@@ -471,16 +643,28 @@
     earlier.hidden = true;
     doc.appendChild(earlier);
     renderBar(state);
+    showAllVotes();
+  }
+
+  // Tell the server that this page is open, for the leader's list of who is here now.
+  function sayOpen() {
+    return api('/api/presence', {});
   }
 
   api('/api/state')
     .then(render)
+    .then(function () { sayOpen().catch(function () {}); })
     .then(refreshAnswers)
+    .then(refreshVotes)
     .then(refreshComments)
+    .then(refreshActivity)
     .then(function () { setInterval(function () {
+      sayOpen().catch(function () {});
       refreshComments().catch(function () {});
       refreshAnswers().catch(function () {});
+      refreshVotes().catch(function () {});
       checkRound().catch(function () {});
+      refreshActivity().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();
