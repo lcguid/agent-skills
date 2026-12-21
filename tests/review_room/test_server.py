@@ -666,7 +666,8 @@ class ReviewServer(unittest.TestCase):
     def test_the_page_data_says_what_the_reader_may_do(self):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
-        self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_activity", "read_events", "reply"])
+        self.assertEqual(sorted(self.state(self.claude)["can"]),
+                         ["draft_final", "read", "read_activity", "read_events", "read_final", "reply"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -1046,6 +1047,234 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual([e["text"] for e in shown["activity"]], ["Phones too?"])
         self.assertEqual([p["name"] for p in shown["people"] if p["done"]], ["Ana"])
 
+    # The final input: Claude drafts a summary and a left-out list, the leader edits it, decides each
+    # left-out point, reads the preview, and submits; then every comment shows its status.
+
+    def final(self, token=None):
+        status, body = self.get(f"/api/final?t={token or self.leader}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def draft(self, summary="Ana asks for phones.", covers=(), left_out=(), token=None, round_=None):
+        return self.post(f"/api/final/draft?t={self.claude if token is None else token}",
+                         {"round": round_ or self.state(self.leader)["round"], "summary": summary,
+                          "covers": covers if isinstance(covers, str) else list(covers),
+                          "left_out": list(left_out)})
+
+    def edit_final(self, text, token=None, round_=None):
+        return self.post(f"/api/final?t={self.leader if token is None else token}",
+                         {"round": round_ or self.state(self.leader)["round"], "text": text})
+
+    def decide(self, point, state, token=None, round_=None):
+        return self.post(f"/api/final/left-out/{point}?t={self.leader if token is None else token}",
+                         {"round": round_ or self.state(self.leader)["round"], "state": state})
+
+    def commented_round(self):
+        """Round 1 with a comment from Ana (c1) and one from Ben (c2)."""
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.post(f"/api/comments?t={ben}", {"block": "stories-intro", "text": "Keep the order of the columns."})
+        return ana, ben
+
+    def test_a_round_starts_without_a_final_input(self):
+        self.publish_stories()
+        final = self.final()
+        self.assertEqual((final["round"], final["started"], final["text"], final["left_out"], final["preview"]),
+                         (1, False, "", [], ""))
+
+    def test_claudes_draft_fills_the_leaders_box_with_the_summary_and_the_left_out_list(self):
+        self.commented_round()
+        status, _ = self.draft("Ana asks for phones.", covers=["c1"],
+                               left_out=[{"text": "Ben: keep the column order.", "comments": ["c2"]}])
+        self.assertEqual(status, 200)
+        final = self.final()
+        self.assertTrue(final["started"])
+        self.assertEqual((final["summary"], final["text"], final["covers"]),
+                         ("Ana asks for phones.", "Ana asks for phones.", ["c1"]))
+        self.assertEqual([(p["id"], p["text"], p["comments"], p["state"]) for p in final["left_out"]],
+                         [("l1", "Ben: keep the column order.", ["c2"], "open")])
+        self.assertEqual(self.final(self.claude), final)
+
+    def test_claudes_draft_command_reads_a_file_and_the_final_command_prints_the_final_input(self):
+        self.commented_round()
+        draft_file = os.path.join(self.home, "draft.json")
+        with open(draft_file, "w") as f:
+            json.dump({"summary": "Phones, and the column order.", "covers": ["c1", "c2"]}, f)
+        run("draft", "--review", self.review, "--file", draft_file, env=self.env)
+        shown = json.loads(run("final", "--review", self.review, env=self.env))
+        self.assertEqual((shown["text"], shown["left_out"]), ("Phones, and the column order.", []))
+
+    def test_the_left_out_check_at_draft_lists_each_comment_that_the_draft_does_not_cover(self):
+        self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"])
+        [point] = self.final()["left_out"]
+        self.assertEqual((point["comments"], point["state"], point["from"]), (["c2"], "open", "check"))
+        self.assertIn("Ben", point["text"])
+        self.assertIn("Keep the order of the columns.", point["text"])
+
+    def test_a_draft_with_a_bad_shape_or_an_unknown_comment_is_rejected_and_changes_nothing(self):
+        self.commented_round()
+        for summary, covers, left_out in [("", [], []), (7, [], []), ("S", ["c9"], []), ("S", "c1", []),
+                                          ("S", [], [{"text": ""}]), ("S", [], [{"text": "x", "comments": ["c9"]}]),
+                                          ("S", [], ["not a point"])]:
+            status, _ = self.draft(summary, covers, left_out)
+            self.assertEqual(status, 400, (summary, covers, left_out))
+        self.assertFalse(self.final()["started"])
+
+    def test_a_draft_covers_only_comments_of_the_round_it_drafts(self):
+        self.commented_round()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.publish_stories()
+        status, body = self.draft("Round two.", covers=["c1"])
+        self.assertEqual(status, 400)
+        self.assertIn("c1", body)
+
+    def test_only_the_leader_edits_the_final_input(self):
+        ana, _ = self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1", "c2"])
+        self.assertEqual(self.edit_final("Phones first. Then the column order.")[0], 200)
+        self.assertEqual(self.final()["text"], "Phones first. Then the column order.")
+        for token in [self.claude, ana, "not-a-token", ""]:
+            self.assertEqual(self.edit_final("Changed.", token=token)[0], 403)
+        self.assertEqual(self.final()["text"], "Phones first. Then the column order.")
+        self.assertEqual(self.final()["summary"], "Ana asks for phones.")   # the draft stays as Claude wrote it
+
+    def test_only_claude_drafts_and_only_the_leader_decides_a_left_out_point(self):
+        ana, _ = self.commented_round()
+        for token in [self.leader, ana, "not-a-token", ""]:
+            self.assertEqual(self.draft("Not Claude.", token=token)[0], 403)
+        self.draft("Ana asks for phones.", covers=["c1"])
+        for token in [self.claude, ana, "not-a-token", ""]:
+            self.assertEqual(self.decide("l1", "added", token=token)[0], 403)
+        self.assertEqual(self.final()["left_out"][0]["state"], "open")
+
+    def test_a_new_draft_does_not_erase_the_leaders_work_unless_it_says_replace(self):
+        self.commented_round()
+        self.draft("First draft.", covers=["c1", "c2"])
+        self.assertEqual(self.draft("Second draft.", covers=["c1", "c2"])[0], 200)   # nothing changed yet
+        self.edit_final("The leader's words.")
+        status, body = self.draft("Third draft.", covers=["c1", "c2"])
+        self.assertEqual(status, 409)
+        self.assertIn("replace", body)
+        self.assertEqual(self.final()["text"], "The leader's words.")
+        draft_file = os.path.join(self.home, "draft.json")
+        with open(draft_file, "w") as f:
+            json.dump({"summary": "Replaced.", "covers": ["c1", "c2"]}, f)
+        run("draft", "--review", self.review, "--file", draft_file, "--replace", env=self.env)
+        self.assertEqual(self.final()["text"], "Replaced.")
+
+    def test_the_leader_can_write_a_final_input_without_a_draft(self):
+        self.commented_round()
+        self.edit_final("My own words.")
+        final = self.final()
+        self.assertEqual((final["started"], final["summary"], final["text"]), (True, "", "My own words."))
+        self.assertEqual(self.edit_final(7)[0], 400)
+
+    def test_the_leader_adds_or_dismisses_each_left_out_point_and_can_undo_it(self):
+        self.commented_round()
+        self.draft("Nothing yet.", left_out=[{"text": "Phones.", "comments": ["c1"]},
+                                             {"text": "Column order.", "comments": ["c2"]}])
+        self.assertEqual(self.decide("l1", "added")[0], 200)
+        self.assertEqual(self.decide("l2", "dismissed")[0], 200)
+        self.assertEqual([p["state"] for p in self.final()["left_out"]], ["added", "dismissed"])
+        self.assertEqual(self.final()["open"], 0)
+        self.decide("l2", "open")
+        self.assertEqual(self.final()["open"], 1)
+        self.assertEqual(self.decide("l9", "added")[0], 404)
+        self.assertEqual(self.decide("l1", "maybe")[0], 400)
+
+    def test_the_preview_is_the_leaders_text_and_then_each_added_point(self):
+        self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"],
+                   left_out=[{"text": "Ben: keep the column order.", "comments": ["c2"]},
+                             {"text": "A point nobody needs.", "comments": []}])
+        self.edit_final("Phones first.")
+        self.decide("l1", "added")
+        self.decide("l2", "dismissed")
+        self.assertEqual(self.final()["preview"],
+                         "Phones first.\n\nPoints added from the left-out list:\n- Ben: keep the column order.")
+
+    def test_submit_is_refused_until_every_left_out_point_is_added_or_dismissed(self):
+        self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"])
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("left-out", body)
+        self.assertFalse(self.state(self.leader)["submitted"])
+        self.assertEqual(self.events(self.leader), [])
+        self.decide("l1", "dismissed")
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+
+    def test_the_left_out_check_runs_again_at_submit_for_comments_written_after_the_draft(self):
+        self.commented_round()
+        self.draft("Both points.", covers=["c1", "c2"])
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "And tablets?"})
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 409)
+        self.assertIn("1 new", body)
+        [point] = self.final()["left_out"]
+        self.assertEqual((point["comments"], point["state"]), (["c3"], "open"))
+        self.decide(point["id"], "added")
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+
+    def test_claude_receives_exactly_the_preview_in_the_submit_event_and_the_final_command(self):
+        self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"],
+                   left_out=[{"text": "Ben: keep the column order.", "comments": ["c2"]}])
+        self.decide("l1", "added")
+        preview = self.final()["preview"]
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        [event] = self.events(self.claude)
+        self.assertEqual(event["input"], preview)
+        shown = json.loads(run("final", "--review", self.review, env=self.env))
+        self.assertEqual((shown["submitted"], shown["preview"]), (True, preview))
+
+    def test_after_submit_every_comment_shows_whether_it_is_in_the_final_input_to_everyone(self):
+        ana, ben = self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"])
+        self.assertEqual({c.get("status") for c in self.comments(self.leader)}, {None})   # not before submit
+        self.decide("l1", "dismissed")
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        for token in [self.leader, self.claude, ana, ben]:
+            statuses = {c["id"]: c["status"] for c in self.comments(token)}
+            self.assertEqual(statuses, {"c1": "included", "c2": "not_included"}, token)
+
+    def test_an_added_left_out_point_puts_its_comments_in_the_final_input(self):
+        self.commented_round()
+        self.draft("Ana asks for phones.", covers=["c1"])
+        self.decide("l1", "added")
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual([c["status"] for c in self.comments(self.leader)], ["included", "included"])
+
+    def test_a_submit_without_a_final_input_sends_no_input_and_sets_no_status(self):
+        self.commented_round()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        [event] = self.events(self.claude)
+        self.assertNotIn("input", event)
+        self.assertEqual({c.get("status") for c in self.comments(self.leader)}, {None})
+
+    def test_the_final_input_cannot_change_after_submit_or_for_an_older_round(self):
+        self.commented_round()
+        self.draft("Both.", covers=["c1", "c2"])
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.edit_final("Late.")[0], 409)
+        self.assertEqual(self.draft("Late.")[0], 409)
+        self.assertEqual(self.decide("l1", "added")[0], 409)
+        self.publish_stories()
+        self.assertEqual(self.edit_final("Old.", round_=1)[0], 409)
+        self.assertEqual(self.draft("Old.", round_=1)[0], 409)
+        self.assertFalse(self.final()["started"])   # round 2 starts a new final input
+
+    def test_nothing_can_be_drafted_before_the_first_round(self):
+        self.assertEqual(self.draft("Too early.", round_=1)[0], 409)
+        self.assertEqual(self.edit_final("Too early.", round_=1)[0], 409)
+
+    def test_invited_people_and_wrong_links_cannot_read_the_final_input(self):
+        ana, _ = self.commented_round()
+        for token in [ana, "not-a-token", ""]:
+            self.assertEqual(self.get(f"/api/final?t={token}")[0], 403)
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -1072,13 +1301,17 @@ class ReviewServer(unittest.TestCase):
         "vote": {"invited"},
         "mark done": {"invited"},
         "read the activity": {"leader", "claude"},
+        "read the final input": {"leader", "claude"},
+        "draft the final input": {"claude"},
+        "edit the final input": {"leader"},
+        "decide a left-out point": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
-            ("/api/invites", ""), ("/api/votes", "")]]
+            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -1120,6 +1353,13 @@ class ReviewServer(unittest.TestCase):
                 "vote": lambda: self.vote(token, "xlsx"),
                 "mark done": lambda: self.mark_done(token),
                 "read the activity": lambda: self.get(f"/api/activity?t={token}"),
+                "read the final input": lambda: self.get(f"/api/final?t={token}"),
+                "draft the final input": lambda: self.draft(
+                    "A summary.", token=token, left_out=[{"text": "A point."}],
+                    covers=[c["id"] for c in self.comments(self.leader)
+                            if c["round"] == self.state(self.leader)["round"]]),
+                "edit the final input": lambda: self.edit_final("Edited.", token=token),
+                "decide a left-out point": lambda: self.decide("l1", "added", token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()

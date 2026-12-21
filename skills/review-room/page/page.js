@@ -19,6 +19,9 @@
   var shownRoundState = '';   // what the round-state line shows now, so a poll redraws it only on a change
   var shownRound = 0;
   var newBlocks = {};
+  var finalShown = '';     // the final input as the panel draws it now, so a poll redraws it only on a change
+  var finalSaved = '';     // the text the server holds; text in the box that differs from it is not saved yet
+  var finalParts = null;   // the parts of the leader's final-input panel, made once per page render
   var picks = {};          // question id -> the option id the leader picked
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
@@ -322,10 +325,13 @@
     return n;
   }
 
+  var STATUS = { included: 'In the final input', not_included: 'Not included' };
+
   function renderComment(c) {
     var card = el('article', 'comment');
     if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
     card.appendChild(renderMessage(c, 'message'));
+    if (STATUS[c.status]) card.appendChild(el('p', 'badge status ' + c.status, STATUS[c.status]));
     c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply')); });
     return card;
   }
@@ -411,6 +417,97 @@
     slot.appendChild(error);
   }
 
+  // The leader's final input: the text box that Claude's draft fills, the points the text left out,
+  // and a preview of exactly what Claude receives when the leader submits.
+  function buildFinal() {
+    var panel = document.getElementById('final');
+    panel.textContent = '';
+    var parts = { title: el('h2', null, 'Final input'), hint: el('p', 'hint'), box: el('textarea'),
+                  save: el('button', null, 'Save'), error: el('p', 'error'), points: el('ul', 'points'),
+                  preview: el('pre', 'preview'), empty: el('p', 'hint', 'Claude receives no text yet.') };
+    parts.box.rows = 8;
+    parts.box.setAttribute('aria-label', 'Your final input');
+    parts.save.type = 'button';
+    parts.save.addEventListener('click', function () {
+      parts.save.disabled = true;
+      parts.error.textContent = '';
+      saveFinal()
+        .catch(function (err) { parts.error.textContent = err.message; })
+        .then(function () { parts.save.disabled = false; });
+    });
+    parts.error.setAttribute('role', 'alert');
+    var row = el('div', 'actions');
+    row.appendChild(parts.save);
+    [parts.title, parts.hint, parts.box, row, parts.error, el('h3', null, 'Points your input left out'),
+     parts.points, el('h3', null, 'Preview: exactly what Claude receives'), parts.empty, parts.preview]
+      .forEach(function (n) { panel.appendChild(n); });
+    panel.hidden = false;
+    return parts;
+  }
+
+  function saveFinal() {
+    return api('/api/final', { round: shownRound, text: finalParts.box.value }).then(showFinal);
+  }
+
+  var POINT_STATE = { open: 'Open', added: 'Added to your input', dismissed: 'Dismissed' };
+
+  function leftOutPoint(point, submitted) {
+    var row = el('li', 'point ' + point.state);
+    row.appendChild(el('span', 'said', point.text));
+    var said = POINT_STATE[point.state];
+    if (point.from === 'check') said += ' · found by the left-out check';
+    row.appendChild(el('span', 'state', said));
+    if (submitted) return row;
+    function decide(label, state) {
+      var b = el('button', state === 'added' ? 'primary' : null, label);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        finalParts.error.textContent = '';
+        api('/api/final/left-out/' + encodeURIComponent(point.id), { round: shownRound, state: state })
+          .then(showFinal)
+          .catch(function (err) { finalParts.error.textContent = err.message; b.disabled = false; });
+      });
+      row.appendChild(b);
+    }
+    if (point.state === 'open') {
+      decide('Add to my input', 'added');
+      decide('Dismiss', 'dismissed');
+    } else {
+      decide('Undo', 'open');
+    }
+    return row;
+  }
+
+  function showFinal(final) {
+    if (!finalParts) finalParts = buildFinal();   // a render since the request started drops the old panel
+    var key = JSON.stringify(final);
+    if (key === finalShown) return;
+    finalShown = key;
+    var parts = finalParts;
+    parts.title.textContent = final.submitted ? 'Final input of round ' + final.round + ' (submitted)' : 'Final input';
+    parts.hint.textContent = final.submitted ? 'Claude received the preview below.'
+      : !final.started ? 'Close comments, then ask Claude in the terminal to draft the final input. ' +
+        'Claude writes a summary of all comments here. You can also write it yourself.'
+      : 'Edit the text. Then add or dismiss each point that your input left out.';
+    if (parts.box.value === finalSaved) parts.box.value = final.text;   // keep text that is not saved yet
+    finalSaved = final.text;
+    parts.box.readOnly = final.submitted;
+    parts.save.hidden = final.submitted;
+    parts.points.textContent = '';
+    if (!final.left_out.length) parts.points.appendChild(el('li', 'hint', 'No points left out.'));
+    final.left_out.forEach(function (p) { parts.points.appendChild(leftOutPoint(p, final.submitted)); });
+    parts.preview.textContent = final.preview;
+    parts.preview.hidden = !final.preview;
+    parts.empty.hidden = !!final.preview;
+  }
+
+  function refreshFinal() {
+    var panel = document.getElementById('final');
+    if (!can.read_final || !shownRound) { panel.hidden = true; return Promise.resolve(); }
+    return api('/api/final').then(showFinal);
+  }
+
   // "I'm done reviewing" for an invited person, and the mark that says they are done.
   function renderDone(state) {
     var slot = document.getElementById('done-mark');
@@ -480,9 +577,19 @@
     submit.addEventListener('click', function () {
       submit.disabled = true;
       error.textContent = '';
+      // Text in the final-input box that is not saved yet: save it and stop, so the leader reads the
+      // preview first. The preview always shows exactly what Claude receives.
+      if (finalParts && finalParts.box.value !== finalSaved) {
+        saveFinal()
+          .then(function () { error.textContent = 'Your text is saved. Read the preview, then submit again.'; })
+          .catch(function (err) { error.textContent = err.message; })
+          .then(function () { submit.disabled = false; });
+        return;
+      }
       api('/api/submit', { round: state.round })
         .then(function () { submit.remove(); submitted(); })
-        .catch(function (err) { error.textContent = err.message; submit.disabled = false; });
+        .catch(function (err) { error.textContent = err.message; submit.disabled = false; })
+        .then(function () { return refreshFinal(); });   // the left-out check may have found new points
     });
     bar.appendChild(submit);
     bar.appendChild(error);
@@ -630,6 +737,9 @@
       blocks.forEach(function (b) { blocksById[b.id] = b; index(b.blocks || []); });
     })(state.blocks);
     lastActivity = '';
+    finalShown = '';
+    finalSaved = '';
+    finalParts = null;
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
     document.getElementById('meta').textContent =
@@ -658,6 +768,7 @@
     .then(refreshVotes)
     .then(refreshComments)
     .then(refreshActivity)
+    .then(refreshFinal)
     .then(function () { setInterval(function () {
       sayOpen().catch(function () {});
       refreshComments().catch(function () {});
@@ -665,6 +776,7 @@
       refreshVotes().catch(function () {});
       checkRound().catch(function () {});
       refreshActivity().catch(function () {});
+      refreshFinal().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();

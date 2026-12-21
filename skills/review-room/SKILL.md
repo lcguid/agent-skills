@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. The final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The workflow bar comes in a later version of this skill.
 
 ## When to Use
 
@@ -61,7 +61,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, read the event log, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -171,7 +171,7 @@ The leader and the invited people write comments on the page. Read them all:
 python3 "$RR" comments --review "$REVIEW"
 ```
 
-It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`.
+It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`. After a submit with a final input, it also has a `status`: `included` or `not_included`.
 
 Reply to one comment. The reply shows under the comment on the page, with the name Claude, without a reload:
 
@@ -212,7 +212,41 @@ It prints `{"round": 2, "activity": [...], "people": [...]}`.
 - `people` lists the leader and each invited person whose link works. `done` is true when the person marked "I'm done reviewing" for the latest round. `present` is true when their page is open now (it told the server so in the last 10 seconds).
 - When the leader asks "Is everybody done?", read `people` and name the people who are not done yet.
 
-### 7. Wait for the leader's submit
+### 7. Draft the final input
+
+The final input is the one text that the leader sends to Claude with the submit. The leader usually closes comments first, then asks you to draft it. Read all comments with the `comments` command. Then write a draft file:
+
+```json
+{"summary": "Phones and tablets\n- Ana asks for phones (c1). Ben agrees (c4).\n\nColumns\n- Ben wants to keep the column order (c2).",
+ "covers": ["c1", "c2", "c4"],
+ "left_out": [{"text": "Ana: the file name should hold the date.", "comments": ["c3"]}]}
+```
+
+```bash
+python3 "$RR" draft --review "$REVIEW" --file draft.json
+```
+
+- `summary` is the start of the leader's text. Group the points by topic, and give the name of each person, so the leader does not retype the comments. Write it in plain English, in the spirit of ASD-STE100.
+- `covers` lists the ids of the comments that the summary includes.
+- `left_out` lists the useful points that the summary does not include, each with the ids of its `comments`. For example, a good idea that only one person wrote.
+- Name only comments of the latest round. The server refuses an unknown id.
+- The server runs the left-out check: each comment of the round that neither `covers` nor a left-out point names becomes a left-out point too, with `"from": "check"`.
+- Draft again only when the leader asks. A new draft replaces the one before. If the leader already edited the text or decided a point, the server refuses it; add `--replace` only when the leader wants their work replaced.
+- Only you draft, and only the leader edits the text or decides a point. Nobody changes the final input after the submit.
+
+Read the final input, as the leader sees it:
+
+```bash
+python3 "$RR" final --review "$REVIEW"
+```
+
+It prints `{"round": 2, "started": true, "summary": "...", "text": "...", "covers": [...], "left_out": [...], "open": 1, "preview": "...", "submitted": false}`. Each left-out point has an `id` (for example `l1`), its `text`, its `comments`, and its `state`: `open`, `added` or `dismissed`. `preview` is exactly the text you receive: the leader's text, then each added point under "Points added from the left-out list:".
+
+If the leader's box holds text that is not saved, the first click on "Submit round to Claude" saves it and shows it in the preview; the second click submits. The submit is refused while a left-out point is `open`. At the submit, the server runs the left-out check again: a comment written after the draft becomes a new open point, and the leader decides it before the submit goes through. After the submit, each comment of the round has a `status`: `included` (the summary covers it, or the leader added its point) or `not_included`.
+
+If the leader submits without a final input, nothing is checked, and the comments get no status.
+
+### 8. Wait for the leader's submit
 
 The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
 
@@ -222,16 +256,16 @@ Run the wait command in the background (in Claude Code, with `run_in_background`
 python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
-- It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "at": "2026-12-20T10:00:00Z"}`.
+- It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each round you publish. Each round can be submitted once.
 
-### 8. Answer a submit with the next round
+### 9. Answer a submit with the next round
 
 When the wait command prints a line with `"type": "submit"`:
 
-1. Read all comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. The comments of the submitted round, the picks and the votes are the input. Give the leader's comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
+1. Read the input. If the line has an `input`, that is the leader's final input: answer each of its points. Comments with `"status": "not_included"` are context only, because the leader chose to leave them out. If the line has no `input`, the comments of the submitted round are the input. In both cases, also read the comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. Give the leader's text, comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.

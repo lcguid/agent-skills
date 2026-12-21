@@ -448,5 +448,95 @@ class ReviewPage(unittest.TestCase):
         self.assertFalse(self.page("!!document.getElementById('activity') && !document.getElementById('activity').hidden"))
 
 
+    # The final input: the leader's box with Claude's draft, the left-out points, the preview, and the
+    # status of each comment after submit.
+
+    def final_text(self):
+        return "((document.getElementById('final') || {}).textContent || '')"
+
+    def draft(self, draft):
+        draft_file = os.path.join(self.home, "draft.json")
+        with open(draft_file, "w") as f:
+            json.dump(draft, f)
+        run("draft", "--review", self.review, "--file", draft_file, env=self.env)
+
+    def press_in_final(self, name, nth=0):
+        self.page("Array.from(document.querySelectorAll('#final button')).filter(function (b) {"
+                  f" return b.textContent.trim() === {json.dumps(name)}; }})[{nth}].click(); true")
+
+    def preview(self):
+        return "document.querySelector('#final .preview').textContent"
+
+    def comment_from(self, name, block_id, text):
+        token = self.invite_link(name).split("?t=")[1]
+        self.post(f"/api/comments?t={token}", {"block": block_id, "text": text})
+        return token
+
+    def test_claudes_draft_appears_in_the_leaders_box_and_the_preview_follows_each_decision(self):
+        self.comment_from("Ana", "us-1", "Phones too?")
+        self.comment_from("Ben", "us-2", "Keep the column order.")
+        self.wait(f"{self.final_text()}.indexOf('Final input') >= 0")
+        self.draft({"summary": "Ana asks for phones.", "covers": ["c1"],
+                    "left_out": [{"text": "Ben: keep the column order.", "comments": ["c2"]}]})
+        self.wait("document.querySelector('#final textarea').value === 'Ana asks for phones.'")   # no reload
+        self.assertIn("Ben: keep the column order.", self.page(self.final_text()))
+        self.assertEqual(self.page(self.preview()), "Ana asks for phones.")
+        self.press_in_final("Add to my input")
+        self.wait(f"{self.preview()}.indexOf('- Ben: keep the column order.') >= 0")
+        self.page("var box = document.querySelector('#final textarea'); box.value = 'Phones first.'; true")
+        self.press_in_final("Save")
+        shown = self.wait(f"{self.preview()}.indexOf('Phones first.') === 0 && {self.preview()}")
+        self.assertEqual(shown, "Phones first.\n\nPoints added from the left-out list:\n- Ben: keep the column order.")
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual(event["input"], shown)
+        # The submit changes what the leader may do, so the page draws itself again; the new box keeps the text.
+        self.page("document.querySelector('#final textarea').dataset.before = 'submit'; true")
+        box = self.wait("(function () { var b = document.querySelector('#final textarea');"
+                        " return b && !b.dataset.before && b.readOnly ? ['rebuilt', b.value] : false; })()")
+        self.assertEqual(box, ["rebuilt", "Phones first."])
+
+    def test_submit_with_an_open_left_out_point_is_refused_and_the_page_says_why(self):
+        self.comment_from("Ana", "us-1", "Phones too?")
+        self.draft({"summary": "Nothing yet."})
+        self.wait(f"{self.final_text()}.indexOf('Ana: Phones too?') >= 0")
+        self.page(f"{self.submit_button()}.click(); true")
+        shown = self.wait(f"{self.bar_text()}.indexOf('left-out point') >= 0 && {self.bar_text()}")
+        self.assertNotIn("Submitted.", shown)
+        self.press_in_final("Dismiss")
+        self.wait(f"{self.final_text()}.indexOf('Dismissed') >= 0")
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
+
+    def test_unsaved_text_is_saved_and_shown_in_the_preview_before_it_can_be_submitted(self):
+        self.draft({"summary": "Draft text."})
+        self.wait("document.querySelector('#final textarea').value === 'Draft text.'")
+        self.page("document.querySelector('#final textarea').value = 'My last words.'; true")
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.preview()} === 'My last words.' && {self.bar_text()}.indexOf('Read the preview') >= 0")
+        self.assertNotIn("Submitted.", self.page(self.bar_text()))
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
+        self.assertEqual(json.loads(self.wait_command("--after", "0").stdout)["input"], "My last words.")
+
+    def test_after_submit_an_invited_person_sees_whether_each_comment_is_in_the_final_input(self):
+        ana = self.comment_from("Ana", "us-1", "Phones too?")
+        self.post(f"/api/comments?t={ana}", {"block": "us-2", "text": "Not needed."})
+        self.draft({"summary": "Ana asks for phones.", "covers": ["c1"]})
+        self.post(f"/api/final/left-out/l1?t={self.leader}", {"round": 1, "state": "dismissed"})
+        self.browser.open(f"{self.base}/?t={ana}")
+        self.wait("ownText('us-1').indexOf('Phones too?') >= 0")
+        self.assertNotIn("In the final input", self.page("ownText('us-1')"))
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.wait("ownText('us-1').indexOf('In the final input') >= 0")   # no reload
+        self.wait("ownText('us-2').indexOf('Not included') >= 0")
+        self.assertIsNone(self.page("document.querySelector('#final textarea')"))
+
+    def test_an_invited_person_has_no_final_input_box(self):
+        self.draft({"summary": "Draft text."})
+        self.open_as_invited()
+        self.assertFalse(self.page("!!document.getElementById('final') && !document.getElementById('final').hidden"))
+
 if __name__ == "__main__":
     unittest.main()
