@@ -43,7 +43,7 @@ button.link,.comment-button{border:0;background:none;color:var(--accent);padding
 .question h3{margin:0 0 8px;font-size:18px}
 .question p.label{margin:8px 0 0;font-size:13px;font-weight:600;color:var(--muted)}
 .question .say{margin:0 0 4px;max-width:72ch}
-.importance{display:inline-block;margin:0 0 4px;padding:0 8px;border:1px solid var(--accent);border-radius:999px;font-size:12px;font-weight:600;color:var(--accent)}
+.badge.importance{background:none;border:1px solid var(--accent);color:var(--accent)}
 .options{border:0;margin:10px 0 0;padding:0}
 .options legend{font-weight:600;padding:0}
 .option{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:6px 0}

@@ -25,6 +25,7 @@ MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
+QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
@@ -152,7 +153,7 @@ def round_problem(blocks):
         return "A round needs a list of blocks."
     seen = set()
     for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get("id"), str) or not block["id"].strip():
+        if not isinstance(block, dict) or not filled(block.get("id")):
             return "Each block must be an object with a non-empty text \"id\"."
         if block.get("type") not in BLOCK_TYPES:
             return f"Unknown block type {block.get('type')!r}; known types: {', '.join(sorted(BLOCK_TYPES))}."
@@ -160,7 +161,7 @@ def round_problem(blocks):
         if not isinstance(items, list):
             return f"The \"blocks\" of {block['id']!r} must be a list."
         for item in items:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+            if not isinstance(item, dict) or not filled(item.get("id")):
                 return f"Each block inside {block['id']!r} must be an object with a non-empty text \"id\"."
             if item.get("type") not in ITEM_TYPES:
                 return (f"Unknown block type {item.get('type')!r} inside {block['id']!r}; "
@@ -205,7 +206,7 @@ def words(text):
 
 def plain_text(block):
     """The words of a block that a quote may select. A question card adds the text of its options."""
-    parts = [block.get(key) for key in ("title", "text", *QUESTION_TEXTS[1:])]
+    parts = [block.get(key) for key in QUOTABLE]
     for option in block.get("options") or []:
         parts += [option.get(key) for key in ("label", "example", "weakness")]
     return words(" ".join(str(part or "") for part in parts))

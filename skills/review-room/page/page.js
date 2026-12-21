@@ -177,7 +177,7 @@
     node.dataset.block = card.id;
     node.tabIndex = -1;   // "Next open question" moves the focus here
     markNew(node, card);
-    node.appendChild(el('p', 'importance', card.importance));
+    node.appendChild(el('p', 'badge importance', card.importance));
     node.appendChild(el('h3', 'say', card.title));
     [['The problem', card.problem], ['What you decide', card.decide], ['Why it matters', card.why]]
       .forEach(function (f) {
