@@ -546,6 +546,15 @@ class ReviewServer(unittest.TestCase):
                          201)
         self.assertEqual([(a["option"], a["round"]) for a in self.answers(self.leader)], [("csv", 2)])
 
+    def test_the_answers_hold_only_picks_for_cards_and_options_of_the_latest_round(self):
+        self.publish_questions(self.question(), self.question("q-name"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-name", "option": "xlsx"})
+        self.publish_questions(self.question(options=[self.option("csv", "CSV"), self.option("json", "JSON")]))
+        self.assertEqual(self.answers(self.leader), [])   # q-name left; q-format lost the picked option
+        self.publish_questions(self.question(), self.question("q-name"))
+        self.assertEqual([a["question"] for a in self.answers(self.claude)], ["q-format", "q-name"])
+
     def test_a_comment_can_quote_the_problem_of_a_question_card(self):
         self.publish_questions()
         status, _ = self.post(f"/api/comments?t={self.leader}",

@@ -132,7 +132,7 @@ The leader picks an option on each question card. A new pick replaces the old on
 python3 "$RR" answers --review "$REVIEW"
 ```
 
-It prints `{"answers": [...]}`. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round`. A question without an answer is still open.
+It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
 ### 5. Wait for the leader's submit
 

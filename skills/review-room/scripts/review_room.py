@@ -212,6 +212,17 @@ def plain_text(block):
     return words(" ".join(str(part or "") for part in parts))
 
 
+def current_answers(state):
+    """The leader's picks for the question cards of the latest round.
+
+    A pick is kept when a card leaves the round, and it counts again if the card
+    comes back; a pick of an option that the card no longer has does not count.
+    """
+    options = {b["id"]: {o["id"] for o in b["options"]}
+               for b in walk(latest_round(state)["blocks"]) if b["type"] == "question"}
+    return [a for a in state.get("answers", []) if a["option"] in options.get(a["question"], ())]
+
+
 class Handler(BaseHTTPRequestHandler):
     review = None
 
@@ -275,8 +286,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, json.dumps({"comments": comments}), "application/json")
         if url.path == "/api/answers":
             with LOCK:
-                answers = load(self.review).get("answers", [])
-            return self.send(200, json.dumps({"answers": answers}), "application/json")
+                state = load(self.review)
+            return self.send(200, json.dumps({"answers": current_answers(state)}), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
