@@ -67,4 +67,16 @@ button.link,.comment-button{border:0;background:none;color:var(--accent);padding
 p.entry{color:var(--muted)}
 .entry .when{color:var(--muted);font-size:13px}
 .entry .text{flex-basis:100%;white-space:pre-wrap;color:var(--muted)}
+.final{max-width:860px;box-sizing:border-box;margin:0 auto 16px}
+.final h3{font-size:16px;margin:14px 0 6px}
+.final textarea{box-sizing:border-box;width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}
+.final .actions{display:flex;gap:8px;margin-top:6px}
+.points{list-style:none;margin:0;padding:0}
+.point{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:0 0 6px;padding:6px 10px;border:1px solid var(--line);border-radius:8px}
+.point .said{flex-basis:100%;white-space:pre-wrap}
+.point .state{color:var(--muted);font-size:14px}
+.point.open{border-color:var(--accent)}
+.preview{margin:0;padding:10px 12px;white-space:pre-wrap;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px}
+.badge.status{margin:2px 0 0}
+.badge.not_included{background:none;border:1px solid var(--muted);color:var(--muted)}
 @media (prefers-color-scheme:dark){.error{color:#f2b8b5}}
