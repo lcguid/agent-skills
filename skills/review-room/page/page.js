@@ -19,12 +19,20 @@
   var shownRoundState = '';   // what the round-state line shows now, so a poll redraws it only on a change
   var shownRound = 0;
   var newBlocks = {};
+  var updatedBlocks = {};  // the blocks that the leader changed with Apply in this round
+  var shownUpdated = '';   // the updated blocks this page shows, so a poll sees a new Apply
+  var submitted = false;   // the round is submitted: a proposal for it can no longer be applied
+  var lastChat = '';
+  var chatParts = null;    // the parts of the leader's chat panel, made once, so a redraw keeps unsent text
   var finalShown = '';     // the final input as the panel draws it now, so a poll redraws it only on a change
   var finalSaved = '';     // the text the server holds; text in the box that differs from it is not saved yet
   var finalParts = null;   // the parts of the leader's final-input panel, made once per page render
   var picks = {};          // question id -> the option id the leader picked
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
+  // The names of the text fields of a block, as a question card and a proposed change show them.
+  var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
+                      why: 'Why it matters' };
   var RATINGS = [['user_experience', 'User experience'], ['correctness', 'Correctness'],
                  ['risk', 'Risk'], ['cost', 'Cost']];
 
@@ -113,11 +121,17 @@
     where.appendChild(el('div', 'compose'));
   }
 
-  // A block that is new or changed since the round before gets a "New" mark.
+  // A block that is new or changed since the round before gets a "New" mark; a block that the
+  // leader changed with Apply gets an "Updated" mark.
   function markNew(node, block) {
-    if (!newBlocks[block.id]) return;
-    node.classList.add('new');
-    node.appendChild(el('p', 'badge', 'New'));
+    if (newBlocks[block.id]) {
+      node.classList.add('new');
+      node.appendChild(el('p', 'badge', 'New'));
+    }
+    if (updatedBlocks[block.id]) {
+      node.classList.add('updated');
+      node.appendChild(el('p', 'badge outline', 'Updated'));
+    }
   }
 
   function renderItem(block) {
@@ -238,11 +252,10 @@
     markNew(node, card);
     node.appendChild(el('p', 'badge importance', card.importance));
     node.appendChild(el('h3', 'say', card.title));
-    [['The problem', card.problem], ['What you decide', card.decide], ['Why it matters', card.why]]
-      .forEach(function (f) {
-        node.appendChild(el('p', 'label', f[0]));
-        node.appendChild(el('p', 'say', f[1]));
-      });
+    ['problem', 'decide', 'why'].forEach(function (field) {
+      node.appendChild(el('p', 'label', FIELD_NAMES[field]));
+      node.appendChild(el('p', 'say', card[field]));
+    });
     var options = el('fieldset', 'options');
     options.appendChild(el('legend', null, 'Options'));
     options.appendChild(el('p', 'hint', 'Ratings go from 1 to 5, and 5 is best. For risk, 5 is the least risk.'));
@@ -595,27 +608,40 @@
     bar.appendChild(error);
   }
 
-  // A page opened before Claude published a new round says so, and offers a reload.
+  // The reload bar: what changed, and a Reload button. A new round replaces a notice about an Apply.
+  function offerReload(said, newRound) {
+    var notice = document.getElementById('reload');
+    if (notice.dataset.said === said || (notice.textContent && !newRound)) return;
+    notice.textContent = '';
+    notice.dataset.said = said;
+    notice.appendChild(el('span', null, said));
+    var reload = el('button', 'primary', 'Reload');
+    reload.type = 'button';
+    reload.addEventListener('click', function () { location.reload(); });
+    notice.appendChild(reload);
+  }
+
+  // Draw the round again, with its conversations, for example after a change of what the reader may do.
+  function redraw(state) {
+    render(state);
+    lastComments = '';
+    lastChat = '';
+    return Promise.all([refreshComments(), refreshChat()]);
+  }
+
+  // A page opened before Claude published a new round says so, and offers a reload; so does a page
+  // that is open when the leader applies a change from the chat.
   // In the same round, the page follows the round state: when what the reader may do changes
   // (comments close, or the leader submits), the page draws the round again.
   function checkRound() {
     return api('/api/state').then(function (state) {
       if (state.round === shownRound) {
-        if (state.can.join() !== lastCan) {
-          render(state);
-          lastComments = '';
-          return refreshComments();
-        }
+        if (state.can.join() !== lastCan) return redraw(state);
+        if (state.updated.join() !== shownUpdated) offerReload('The leader applied a change from the chat. ');
         renderDone(state);
         return renderRoundState(state);
       }
-      var notice = document.getElementById('reload');
-      if (state.round < shownRound || notice.textContent) return;
-      notice.appendChild(el('span', null, 'Claude published round ' + state.round + '. '));
-      var reload = el('button', 'primary', 'Reload');
-      reload.type = 'button';
-      reload.addEventListener('click', function () { location.reload(); });
-      notice.appendChild(reload);
+      if (state.round > shownRound) offerReload('Claude published round ' + state.round + '. ', true);
     });
   }
 
@@ -722,6 +748,97 @@
     });
   }
 
+  // The leader's chat with Claude. Claude answers here, and may propose a change to the wording of
+  // the page; it changes the page only when the leader clicks Apply. Answers and decisions change in a round.
+
+  function buildChat() {
+    var panel = document.getElementById('chat');
+    panel.textContent = '';
+    var parts = { messages: el('div', 'messages'), status: el('p', 'hint'), box: el('textarea'),
+                  send: el('button', 'primary', 'Send'), error: el('p', 'error') };
+    panel.appendChild(el('h2', null, 'Chat with Claude'));
+    panel.appendChild(el('p', 'hint', 'Ask Claude what a part of the page means. Claude can propose ' +
+      'clearer wording; click Apply to use it. Answers and decisions change only in a round.'));
+    parts.messages.setAttribute('aria-live', 'polite');
+    parts.status.setAttribute('role', 'status');
+    parts.box.rows = 3;
+    parts.box.setAttribute('aria-label', 'Your message to Claude');
+    parts.error.setAttribute('role', 'alert');
+    parts.send.type = 'button';
+    parts.send.addEventListener('click', function () {
+      parts.send.disabled = true;
+      parts.error.textContent = '';
+      api('/api/chat', { text: parts.box.value })
+        .then(function () { parts.box.value = ''; return refreshChat(); })
+        .catch(function (err) { parts.error.textContent = err.message; })
+        .then(function () { parts.send.disabled = false; });
+    });
+    var row = el('div', 'actions');
+    row.appendChild(parts.send);
+    [parts.messages, parts.status, parts.box, row, parts.error].forEach(function (n) { panel.appendChild(n); });
+    panel.hidden = false;
+    return parts;
+  }
+
+  // One proposed change: for each block, its new text, next to the text the page shows now.
+  function renderProposal(m) {
+    var box = el('div', 'proposal');
+    var current = m.proposal.round === shownRound && !m.proposal.applied;
+    m.proposal.blocks.forEach(function (change) {
+      box.appendChild(el('p', 'label', 'Change to: ' + blockName(change.id)));
+      Object.keys(change).forEach(function (field) {
+        if (field === 'id') return;
+        var name = FIELD_NAMES[field] || field;
+        if (current && blocksById[change.id]) {
+          box.appendChild(el('p', 'was', name + ' now: ' + (blocksById[change.id][field] || '')));
+        }
+        box.appendChild(el('p', 'said', name + (current ? ' after Apply: ' : ': ') + change[field]));
+      });
+    });
+    if (m.proposal.applied) {
+      box.appendChild(el('p', 'badge', 'Applied'));
+    } else if (m.proposal.round > shownRound) {
+      box.appendChild(el('p', 'hint', 'Reload the page to read round ' + m.proposal.round + ' and apply this change.'));
+    } else if (!current || submitted) {
+      box.appendChild(el('p', 'hint', 'Not applied. This change was for round ' + m.proposal.round + '.'));
+    } else if (can.apply) {
+      var apply = el('button', 'primary', 'Apply');
+      apply.type = 'button';
+      apply.addEventListener('click', function () {
+        apply.disabled = true;
+        chatParts.error.textContent = '';
+        api('/api/chat/' + encodeURIComponent(m.id) + '/apply', {})
+          .then(function () { return api('/api/state'); })
+          .then(redraw)
+          .catch(function (err) { chatParts.error.textContent = err.message; apply.disabled = false; });
+      });
+      box.appendChild(apply);
+    }
+    return box;
+  }
+
+  function refreshChat() {
+    var panel = document.getElementById('chat');
+    if (!can.chat) { panel.hidden = true; return Promise.resolve(); }
+    return api('/api/chat').then(function (data) {
+      if (!chatParts) chatParts = buildChat();
+      var text = JSON.stringify(data.messages);
+      if (text === lastChat) return;
+      lastChat = text;
+      var list = chatParts.messages;
+      list.textContent = '';
+      if (!data.messages.length) list.appendChild(el('p', 'hint', 'No messages yet.'));
+      data.messages.forEach(function (m) {
+        var n = renderMessage(m, 'message' + (m.role === 'claude' ? ' from-claude' : ''));
+        if (m.proposal) n.appendChild(renderProposal(m));
+        list.appendChild(n);
+      });
+      list.scrollTop = list.scrollHeight;
+      var last = data.messages[data.messages.length - 1];
+      chatParts.status.textContent = last && last.role === 'leader' ? 'Sent. Claude answers here.' : '';
+    });
+  }
+
   function render(state) {
     me = state.me;
     myLink = state.by;
@@ -732,6 +849,10 @@
     newBlocks = {};
     questions = [];
     state['new'].forEach(function (id) { newBlocks[id] = true; });
+    updatedBlocks = {};
+    state.updated.forEach(function (id) { updatedBlocks[id] = true; });
+    shownUpdated = state.updated.join();
+    submitted = state.submitted;
     blocksById = {};
     (function index(blocks) {
       blocks.forEach(function (b) { blocksById[b.id] = b; index(b.blocks || []); });
@@ -769,6 +890,7 @@
     .then(refreshComments)
     .then(refreshActivity)
     .then(refreshFinal)
+    .then(refreshChat)
     .then(function () { setInterval(function () {
       sayOpen().catch(function () {});
       refreshComments().catch(function () {});
@@ -777,6 +899,7 @@
       checkRound().catch(function () {});
       refreshActivity().catch(function () {});
       refreshFinal().catch(function () {});
+      refreshChat().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();

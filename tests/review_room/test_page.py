@@ -538,5 +538,65 @@ class ReviewPage(unittest.TestCase):
         self.open_as_invited()
         self.assertFalse(self.page("!!document.getElementById('final') && !document.getElementById('final').hidden"))
 
+    # The chat with Claude, and Apply for a change that Claude proposes.
+
+    def chat_text(self):
+        return "((document.getElementById('chat') || {}).textContent || '')"
+
+    def press_in_chat(self, name):
+        self.page("Array.from(document.querySelectorAll('#chat button')).find(function (b) {"
+                  f" return b.textContent.trim() === {json.dumps(name)}; }}).click(); true")
+
+    def claude_says(self, text, proposal=None):
+        args = ["say", "--review", self.review, "--text", text]
+        if proposal is not None:
+            proposal_file = os.path.join(self.home, "proposal.json")
+            with open(proposal_file, "w") as f:
+                json.dump(proposal, f)
+            args += ["--propose", proposal_file]
+        run(*args, env=self.env)
+
+    def test_the_leader_asks_in_the_chat_and_claudes_answer_appears_without_a_reload(self):
+        self.wait("!!document.querySelector('#chat textarea')")
+        self.page("document.querySelector('#chat textarea').value = 'What does story 1 mean?'; true")
+        self.press_in_chat("Send")
+        self.wait(f"{self.chat_text()}.indexOf('What does story 1 mean?') >= 0")
+        event = json.loads(self.wait_command("--after", "0").stdout)   # the message woke Claude
+        self.assertEqual((event["type"], event["text"]), ("chat", "What does story 1 mean?"))
+        self.assertEqual(self.page("document.querySelector('#chat textarea').value"), "")
+        self.claude_says("It means a page in a browser.")
+        shown = self.wait(f"{self.chat_text()}.indexOf('It means a page in a browser.') >= 0 && {self.chat_text()}")
+        self.assertIn("Claude", shown)
+
+    def test_apply_changes_the_page_only_when_the_leader_clicks_it_and_marks_the_item_updated(self):
+        self.claude_says("I can say story 1 more clearly.",
+                         {"blocks": [{"id": "us-1", "text": "As the leader, I want a web page."}]})
+        shown = self.wait(f"{self.chat_text()}.indexOf('As the leader, I want a web page.') >= 0 && {self.chat_text()}")
+        self.assertIn("Apply", shown)
+        self.assertNotIn("a web page", self.page("ownText('us-1')"))   # nothing changes before Apply
+        self.press_in_chat("Apply")
+        self.wait("ownText('us-1').indexOf('As the leader, I want a web page.') >= 0")
+        self.assertTrue(self.page("block('us-1').classList.contains('updated') && ownText('us-1').indexOf('Updated') >= 0"))
+        self.assertFalse(self.page("block('us-2').classList.contains('updated')"))
+        self.wait(f"{self.chat_text()}.indexOf('Applied') >= 0")
+        self.assertFalse(self.page("Array.from(document.querySelectorAll('#chat button')).some(function (b) {"
+                                   " return b.textContent.trim() === 'Apply'; })"))
+
+    def test_an_open_invited_page_offers_a_reload_after_the_leader_applies_a_change(self):
+        self.claude_says("Clearer.", {"blocks": [{"id": "us-1", "text": "As the leader, I want a web page."}]})
+        self.open_as_invited()
+        self.post(f"/api/chat/m1/apply?t={self.leader}", {})
+        shown = self.wait(f"{self.bar_text()}.indexOf('Reload') >= 0 && {self.bar_text()}")
+        self.assertIn("The leader applied a change", shown)
+        self.press_in_bar("Reload")
+        self.wait("ownText('us-1').indexOf('As the leader, I want a web page.') >= 0 && ownText('us-1').indexOf('Updated') >= 0")
+
+    def test_an_invited_person_has_no_chat(self):
+        self.claude_says("An answer for the leader only.")
+        self.open_as_invited()
+        self.assertFalse(self.page("!!document.getElementById('chat') && !document.getElementById('chat').hidden"))
+        self.assertNotIn("An answer for the leader only.", self.page("document.body.textContent"))
+
+
 if __name__ == "__main__":
     unittest.main()
