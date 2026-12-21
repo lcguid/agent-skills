@@ -666,7 +666,8 @@ class ReviewServer(unittest.TestCase):
     def test_the_page_data_says_what_the_reader_may_do(self):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
-        self.assertEqual(sorted(self.state(self.claude)["can"]), ["read", "read_activity", "read_events", "reply"])
+        self.assertEqual(sorted(self.state(self.claude)["can"]),
+                         ["draft_final", "read", "read_activity", "read_events", "read_final", "reply"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -1285,13 +1286,17 @@ class ReviewServer(unittest.TestCase):
         "vote": {"invited"},
         "mark done": {"invited"},
         "read the activity": {"leader", "claude"},
+        "read the final input": {"leader", "claude"},
+        "draft the final input": {"claude"},
+        "edit the final input": {"leader"},
+        "decide a left-out point": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
-            ("/api/invites", ""), ("/api/votes", "")]]
+            ("/api/invites", ""), ("/api/votes", ""), ("/api/final", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -1333,6 +1338,13 @@ class ReviewServer(unittest.TestCase):
                 "vote": lambda: self.vote(token, "xlsx"),
                 "mark done": lambda: self.mark_done(token),
                 "read the activity": lambda: self.get(f"/api/activity?t={token}"),
+                "read the final input": lambda: self.get(f"/api/final?t={token}"),
+                "draft the final input": lambda: self.draft(
+                    "A summary.", token=token, left_out=[{"text": "A point."}],
+                    covers=[c["id"] for c in self.comments(self.leader)
+                            if c["round"] == self.state(self.leader)["round"]]),
+                "edit the final input": lambda: self.edit_final("Edited.", token=token),
+                "decide a left-out point": lambda: self.decide("l1", "added", token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
