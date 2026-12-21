@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Invitations, votes, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items and question cards. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Votes, the final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -49,7 +49,37 @@ python3 "$RR" serve --review "$REVIEW" --port 0
 
 Its first line is `ready <url>`; its second is `leader <url>/?t=<token>` — the leader link. Give the leader link to the user. It is a secret: anyone who has it can act as the leader. To reach the page from another computer, the user opens an SSH tunnel to the port in `<url>`.
 
-### 3. Publish a round
+### 3. Invite people
+
+When the leader wants other people to comment, make one secret link for each person. Ask the leader for the names first. For example, for Ana:
+
+```bash
+python3 "$RR" invite --review "$REVIEW" --name "Ana Lima"
+```
+
+It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false, "invited_at": "...", "link": "<url>/?t=<token>"}`. Give the link to the leader, not to the person: the leader sends it. Each link is a secret. Anyone who has it acts under that name.
+
+- The person's comments carry this name. Write it on one line, with at most 60 characters.
+- Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
+- An invited person can read the page, comment on any block, and reply to any comment. They cannot pick an option, submit the round, publish, read the event log, or manage links. The server refuses those requests.
+
+List every invited person, with the link and the state of each:
+
+```bash
+python3 "$RR" invites --review "$REVIEW"
+```
+
+Stop one link at once, by its `id`, when the leader asks:
+
+```bash
+python3 "$RR" revoke --review "$REVIEW" --id i1
+```
+
+- A revoked link can do nothing: the page and every request answer "This link is not valid."
+- The person's comments stay on the page under their name. Each comment keeps the `by` id of its link, so the comments of an old and a new link with the same name stay apart.
+- To let the same person in again, invite the name again. They get a new link; the old link stays revoked.
+
+### 4. Publish a round
 
 Write the round as a JSON file of blocks, then publish it:
 
@@ -106,15 +136,15 @@ Put each open question in the section it affects, as a `question` block. Every f
 - `importance` is one of `Skim`, `Check`, `Decide carefully` or `Your call`. Use `Decide carefully` for a decision that is hard to undo.
 - Keep the same question `id` in later rounds while the question is open. The leader's pick stays with that `id`.
 
-### 4. Read the comments and the answers, and reply
+### 5. Read the comments and the answers, and reply
 
-The leader writes comments on the page. Read them all:
+The leader and the invited people write comments on the page. Read them all:
 
 ```bash
 python3 "$RR" comments --review "$REVIEW"
 ```
 
-It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the leader selected), the `author`, the `round`, the `text`, and its `replies`.
+It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`.
 
 Reply to one comment. The reply shows under the comment on the page, with the name Claude, without a reload:
 
@@ -134,7 +164,7 @@ python3 "$RR" answers --review "$REVIEW"
 
 It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
-### 5. Wait for the leader's submit
+### 6. Wait for the leader's submit
 
 The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
 
@@ -149,11 +179,11 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each round you publish. Each round can be submitted once.
 
-### 6. Answer a submit with the next round
+### 7. Answer a submit with the next round
 
 When the wait command prints a line with `"type": "submit"`:
 
-1. Read all comments with the `comments` command, and the picks with the `answers` command. The comments of the submitted round and the picks are the leader's input.
+1. Read all comments with the `comments` command, and the picks with the `answers` command. The comments of the submitted round and the picks are the input. Give the leader's comments and picks the most weight: the leader decides, and the other people advise.
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.

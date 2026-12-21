@@ -22,12 +22,26 @@ PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 LOCK = threading.Lock()
 WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
+MAX_NAME = 60                 # characters in an invited person's name
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
 QUOTABLE = ("title", "text", "problem", "decide", "why")   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
+# The permission rules: for each action, the roles that may do it, and what a refused person reads.
+# Every handler asks allowed() before it acts, so the rules live here and nowhere else. A revoked or
+# unknown link has no role at all, so "read" refuses nobody today; it is the gate a later role uses.
+PERMISSIONS = {
+    "read": ({"leader", "claude", "invited"}, "You cannot read this review."),
+    "read_events": ({"leader", "claude"}, "Only the leader and Claude can read the event log."),
+    "publish": ({"leader"}, "Only the leader can publish a round."),
+    "comment": ({"leader", "invited"}, "Claude replies to comments but does not start them."),
+    "reply": ({"leader", "claude", "invited"}, "You cannot reply to this comment."),
+    "pick": ({"leader"}, "Only the leader picks an option."),
+    "submit": ({"leader"}, "Only the leader can submit a round to Claude."),
+    "invite": ({"leader"}, "Only the leader can make, list or revoke invite links."),
+}
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8")}
 
@@ -75,10 +89,13 @@ def read_events(review):
         return []
 
 
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def append_event(review, event):
     """Add one line to the event log, which the Claude session watches. Call it under LOCK."""
-    event = {"n": len(read_events(review)) + 1, **event,
-             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    event = {"n": len(read_events(review)) + 1, **event, "at": now()}
     fd = os.open(events_path(review), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -192,6 +209,17 @@ def cmd_new(args):
     print(json.dumps({"review": review, "leader_token": leader, "claude_token": claude}))
 
 
+def name_problem(name):
+    """Why a name for an invited person is not usable, or None."""
+    if not isinstance(name, str) or not name.strip():
+        return "An invite needs a non-empty \"name\"."
+    if len(name.strip()) > MAX_NAME:
+        return f"A name has at most {MAX_NAME} characters."
+    if not name.strip().isprintable():
+        return "A name is one line of text, without control characters."
+    return None
+
+
 def text_problem(text):
     """Why a comment or reply text is not usable, or None."""
     if not isinstance(text, str) or not text.strip():
@@ -210,6 +238,20 @@ def plain_text(block):
     for option in block.get("options") or []:
         parts += [option.get(key) for key in ("label", "example", "weakness")]
     return words(" ".join(str(part or "") for part in parts))
+
+
+def may(person, action):
+    """True when the permission table lets this person's role do the action."""
+    return person["role"] in PERMISSIONS[action][0]
+
+
+def link_id(person):
+    """Which link wrote something: the invite id, or "leader" or "claude". Two links can share a name."""
+    return person.get("id", person["role"])
+
+
+def invited_people(state):
+    return [p for p in state["people"] if p["role"] == "invited"]
 
 
 def current_answers(state):
@@ -235,7 +277,15 @@ class Handler(BaseHTTPRequestHandler):
             return None
         with LOCK:
             state = load(self.review)
-        return next((p for p in state["people"] if secrets.compare_digest(p["token"], token)), None)
+        person = next((p for p in state["people"] if secrets.compare_digest(p["token"], token)), None)
+        return None if person is None or person.get("revoked") else person   # a revoked link can do nothing
+
+    def allowed(self, person, action):
+        """True when the person may do the action; otherwise send the refusal and return False."""
+        if may(person, action):
+            return True
+        self.send(403, PERMISSIONS[action][1])
+        return False
 
     def send(self, code, body, ctype="text/plain; charset=utf-8"):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -244,6 +294,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'")
+        self.send_header("Referrer-Policy", "no-referrer")   # the URL holds the secret link
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -258,6 +309,8 @@ class Handler(BaseHTTPRequestHandler):
         person = self.person(query)
         if person is None:
             return self.send(403, "This link is not valid.")
+        if not self.allowed(person, "read"):
+            return None
         if url.path == "/api/state":
             with LOCK:
                 state = load(self.review)
@@ -267,11 +320,12 @@ class Handler(BaseHTTPRequestHandler):
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
                                               "submitted": bool(latest.get("submitted")),
-                                              "me": {"name": person["name"], "role": person["role"]}}),
+                                              "me": {"name": person["name"], "role": person["role"]},
+                                              "can": sorted(a for a in PERMISSIONS if may(person, a))}),
                              "application/json")
         if url.path == "/api/events":
-            if person["role"] not in ("leader", "claude"):   # the event log is for the leader and Claude only
-                return self.send(403, "Only the leader and Claude can read the event log.")
+            if not self.allowed(person, "read_events"):
+                return None
             try:
                 after = int((query.get("after") or ["0"])[0])
             except ValueError:
@@ -288,6 +342,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps({"answers": current_answers(state)}), "application/json")
+        if url.path == "/api/invites":
+            if not self.allowed(person, "invite"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps({"invites": invited_people(state)}), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -313,8 +373,8 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(payload, dict):
             return self.send(400, "The request body must be a JSON object.")
         if url.path == "/api/rounds":
-            if person["role"] != "leader":
-                return self.send(403, "Only the leader can publish a round.")
+            if not self.allowed(person, "publish"):
+                return None
             blocks = payload.get("blocks")
             changes = payload.get("changes", [])
             problem = round_problem(blocks) or changes_problem(changes)
@@ -332,15 +392,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_comment(person, payload)
         if url.path == "/api/answers":
             return self.pick(person, payload)
+        if url.path == "/api/invites":
+            return self.add_invite(person, payload)
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
+        match = re.fullmatch(r"/api/invites/([^/]+)/revoke", url.path)
+        if match:
+            return self.revoke(person, unquote(match.group(1)))
         return self.send(404, "Not found.")
 
     def submit(self, person, payload):
         """The leader sends the round they read to Claude: record it and wake Claude through the event log."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader can submit a round to Claude.")
+        if not self.allowed(person, "submit"):
+            return None
         number = payload.get("round")
         if not isinstance(number, int) or isinstance(number, bool):
             return self.send(400, "A submit needs the \"round\" number that the leader read.")
@@ -360,10 +425,44 @@ class Handler(BaseHTTPRequestHandler):
             event = append_event(self.review, {"type": "submit", "round": latest["number"]})
         return self.send(201, json.dumps(event), "application/json")
 
+    def add_invite(self, person, payload):
+        """The leader invites one named person: a new secret link that acts under that name."""
+        if not self.allowed(person, "invite"):
+            return None
+        name = payload.get("name")
+        problem = name_problem(name)
+        if problem:
+            return self.send(400, problem)
+        name = name.strip()
+        with LOCK:
+            state = load(self.review)
+            # Each comment must name one person, so two people with a link never share a name.
+            if any(p["name"].casefold() == name.casefold() for p in state["people"] if not p.get("revoked")):
+                return self.send(409, f"{name!r} already has a link. Give this person a different name.")
+            invited = {"id": f"i{len(invited_people(state)) + 1}", "name": name, "role": "invited",
+                     "token": secrets.token_urlsafe(18), "revoked": False, "invited_at": now()}
+            state["people"].append(invited)
+            save(self.review, state)
+        return self.send(201, json.dumps(invited), "application/json")
+
+    def revoke(self, person, invite_id):
+        """The leader stops one invite link. The person's comments stay; revoking twice changes nothing."""
+        if not self.allowed(person, "invite"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            invited = next((p for p in invited_people(state) if p["id"] == invite_id), None)
+            if invited is None:
+                return self.send(404, f"There is no invite {invite_id!r}.")
+            if not invited["revoked"]:
+                invited.update(revoked=True, revoked_at=now())
+                save(self.review, state)
+        return self.send(200, json.dumps(invited), "application/json")
+
     def pick(self, person, payload):
         """The leader picks one option of a question card in the latest round; a new pick replaces the old one."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader picks an option.")
+        if not self.allowed(person, "pick"):
+            return None
         with LOCK:
             state = load(self.review)
             latest = latest_round(state)
@@ -383,8 +482,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def add_comment(self, person, payload):
         """A new conversation on one block of the latest round, or on a quoted selection of it."""
-        if person["role"] != "leader":
-            return self.send(403, "Only the leader can start a comment. Claude replies.")
+        if not self.allowed(person, "comment"):
+            return None
         problem = text_problem(payload.get("text"))
         if problem:
             return self.send(400, problem)
@@ -400,7 +499,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, f"The quote is not text of block {block['id']!r}.")
             comments = state.setdefault("comments", [])
             comment = {"id": f"c{len(comments) + 1}", "block": block["id"],
-                       "quote": words(selection) if selection else None, "author": person["name"],
+                       "quote": words(selection) if selection else None,
+                       "author": person["name"], "by": link_id(person),
                        "role": person["role"], "round": latest["number"],
                        "text": payload["text"].strip(), "replies": []}
             comments.append(comment)
@@ -408,9 +508,9 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(201, json.dumps(comment), "application/json")
 
     def add_reply(self, person, comment_id, payload):
-        """A reply in the conversation of one comment, from the leader or from Claude."""
-        if person["role"] not in ("leader", "claude"):
-            return self.send(403, "You cannot reply to this comment.")
+        """A reply in the conversation of one comment, from anyone whose role may reply."""
+        if not self.allowed(person, "reply"):
+            return None
         problem = text_problem(payload.get("text"))
         if problem:
             return self.send(400, problem)
@@ -419,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
             comment = next((c for c in state.get("comments", []) if c["id"] == comment_id), None)
             if comment is None:
                 return self.send(404, f"There is no comment {comment_id!r}.")
-            reply = {"author": person["name"], "role": person["role"],
+            reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
                      "round": latest_round(state)["number"],
                      "text": payload["text"].strip()}
             comment["replies"].append(reply)
@@ -463,6 +563,28 @@ def cmd_publish(args):
     with open(args.file, encoding="utf-8") as f:
         payload = json.load(f)
     call(args.review, "leader", "/api/rounds", payload)
+
+
+def with_link(review, invited):
+    """An invited person as Claude's commands print them: the secret link instead of the bare token."""
+    invited = dict(invited)
+    invited["link"] = f"{server_url(review)}/?t={invited.pop('token')}"
+    return invited
+
+
+def cmd_invite(args):
+    invited = json.loads(request(args.review, "leader", "/api/invites", {"name": args.name}))
+    print(json.dumps(with_link(args.review, invited), ensure_ascii=False))
+
+
+def cmd_invites(args):
+    people = json.loads(request(args.review, "leader", "/api/invites"))["invites"]
+    print(json.dumps({"invites": [with_link(args.review, p) for p in people]}, ensure_ascii=False))
+
+
+def cmd_revoke(args):
+    invited = json.loads(request(args.review, "leader", f"/api/invites/{quote(args.id, safe='')}/revoke", {}))
+    print(json.dumps(with_link(args.review, invited), ensure_ascii=False))
 
 
 def cmd_comments(args):
@@ -526,6 +648,17 @@ def main(argv=None):
     p.add_argument("--review", required=True)
     p.add_argument("--file", required=True, help="JSON file: {\"blocks\": [...]}")
     p.set_defaults(func=cmd_publish)
+    p = sub.add_parser("invite", help="make a secret link for one named person (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--name", required=True, help="the name that the person's comments carry")
+    p.set_defaults(func=cmd_invite)
+    p = sub.add_parser("invites", help="list every invited person, with link and state, as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_invites)
+    p = sub.add_parser("revoke", help="stop one invite link at once (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--id", required=True, help="the invite id from the invites command, for example i2")
+    p.set_defaults(func=cmd_revoke)
     p = sub.add_parser("comments", help="print every comment and its replies as JSON (Claude's command)")
     p.add_argument("--review", required=True)
     p.set_defaults(func=cmd_comments)

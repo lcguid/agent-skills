@@ -264,5 +264,37 @@ class ReviewPage(unittest.TestCase):
         self.assertIsNone(self.page(self.next_button()))
 
 
+    # An invited person, on their own secret link.
+
+    def open_as_invited(self, name="Ana"):
+        link = json.loads(run("invite", "--review", self.review, "--name", name, env=self.env))["link"]
+        self.browser.open(link)
+        self.wait("document.getElementById('meta').textContent.indexOf('Reading as " + name + "') >= 0")
+
+    def test_an_invited_person_comments_and_replies_under_their_name(self):
+        self.open_as_invited()
+        self.write_comment("us-1", "Phones too?")
+        shown = self.wait("ownText('us-1').indexOf('Phones too?') >= 0 && ownText('us-1')")
+        self.assertIn("Ana", shown)
+        self.page("press('us-1', 'Reply')")
+        self.wait("own('us-1').some(function (n) { return n.tagName === 'TEXTAREA'; })")
+        self.page("own('us-1').find(function (n) { return n.tagName === 'TEXTAREA'; }).value = 'Or tablets.';"
+                  "press('us-1', 'Save')")
+        self.wait("ownText('us-1').indexOf('Or tablets.') >= 0")
+        [comment] = self.comments()
+        self.assertEqual((comment["author"], comment["text"]), ("Ana", "Phones too?"))
+        self.assertEqual([(r["author"], r["text"]) for r in comment["replies"]], [("Ana", "Or tablets.")])
+
+    def test_an_invited_person_sees_the_leaders_pick_but_cannot_pick_or_submit(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            self.question("q-1", "Question one?")]}]})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "a"})
+        self.open_as_invited()
+        self.assertEqual(self.page("block('q-1').querySelectorAll('input').length"), 0)
+        self.assertIn("The leader picked: Option A", self.page("ownText('q-1')"))
+        self.assertIsNone(self.page(self.submit_button()))
+        self.assertTrue(self.page("own('q-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent === 'Comment'; })"))
+
+
 if __name__ == "__main__":
     unittest.main()

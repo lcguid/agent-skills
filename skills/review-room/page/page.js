@@ -6,6 +6,7 @@
   var token = new URLSearchParams(location.search).get('t') || '';
   var POLL_MS = 3000;
   var me = { name: '', role: '' };
+  var can = {};            // the actions the server allows this reader, for example can.comment
   var lastComments = '';
   var shownRound = 0;
   var newBlocks = {};
@@ -87,7 +88,7 @@
 
   // The "Comment" button, the conversation and the form slot of one block.
   function addConversation(node, where, label) {
-    if (me.role === 'leader') {
+    if (can.comment) {
       var button = el('button', 'comment-button', label);
       button.type = 'button';
       var quote = '';
@@ -126,13 +127,13 @@
     var option = pickedOption(card);
     node.classList.toggle('answered', !!option);
     line.textContent = !option ? 'No option picked yet.'
-      : (me.role === 'leader' ? 'Your pick: ' : 'The leader picked: ') + option.label;
+      : (can.pick ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }
 
   function renderOption(card, option, error) {
     var box = el('div', 'option' + (option.id === card.recommended ? ' recommended' : ''));
     var head = el('label', 'option-head');
-    if (me.role === 'leader') {
+    if (can.pick) {
       var radio = el('input');
       radio.type = 'radio';
       radio.name = 'pick-' + card.id;
@@ -281,7 +282,7 @@
       shown[node.dataset.block] = true;
       comments.filter(function (c) { return c.block === node.dataset.block; }).forEach(function (c) {
         var card = renderComment(c);
-        if (me.role === 'leader') {
+        if (can.reply) {
           var reply = el('button', 'link', 'Reply');
           reply.type = 'button';
           reply.addEventListener('click', function () { openForm(node, '', c); });
@@ -324,7 +325,7 @@
     next.id = 'next-question';
     bar.appendChild(next);
     renderNext();
-    if (me.role !== 'leader' || !state.round) return;
+    if (!can.submit || !state.round) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
     function submitted() {
@@ -371,13 +372,16 @@
 
   function render(state) {
     me = state.me;
+    can = {};
+    state.can.forEach(function (action) { can[action] = true; });
     shownRound = state.round;
     newBlocks = {};
     questions = [];
     state['new'].forEach(function (id) { newBlocks[id] = true; });
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
-    document.getElementById('meta').textContent = state.round ? 'Round ' + state.round : 'Nothing published yet';
+    document.getElementById('meta').textContent =
+      (state.round ? 'Round ' + state.round : 'Nothing published yet') + ' · Reading as ' + me.name;
     var doc = document.getElementById('doc');
     doc.textContent = '';
     if (state.changes.length) doc.appendChild(renderChanges(state));
