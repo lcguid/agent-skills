@@ -178,6 +178,7 @@ flowchart LR
 - **A small, safe change** (a two-way door with a small blast radius) skips steps 2–4. Open an issue, then go to step 5.
 - **A bug report** starts with `/triage`. To find the cause, say *"debug this"*; that runs `mattpocock-skills:diagnosing-bugs`.
 - **A very large effort** starts with `/wayfinder`. It maps the effort as a set of decision tickets.
+- **A design that other people review** uses a review page. When step 2 starts, the agent asks whether you want one; it opens a page only on "yes" (`review-room`). The page shows the document round by round; invited people comment and vote, and you decide. When you finish the review, the agent writes the spec issue itself (step 3 needs no `/to-spec`), with ADRs and glossary terms, and the page shows `/to-tickets <spec issue>`.
 
 ### 3.2 The risk check
 
@@ -274,6 +275,7 @@ If the code has roles, the permission matrix (every role × action × resource, 
 | `init-repo-CI` | procedure | set up a repository |
 | `ship-it` | procedure | work on a ticket or ship it |
 | `commit-history-rewrite` | procedure | clean up history before release automation |
+| `review-room` | procedure | grill, write a PRD or review a design — it offers a review page that your team comments on |
 
 You do not call the rule skills by name. Each one has a description that says when it applies, and Claude Code loads it then.
 
