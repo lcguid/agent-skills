@@ -835,6 +835,10 @@ class ReviewServer(unittest.TestCase):
         "list invites": {"leader"},
         "invite": {"leader"},
         "revoke an invite": {"leader"},
+        "make the round blind": {"leader"},
+        "lift blind": {"leader"},
+        "close comments": {"leader"},
+        "reopen comments": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
@@ -870,6 +874,10 @@ class ReviewServer(unittest.TestCase):
                 "list invites": lambda: self.get(f"/api/invites?t={token}"),
                 "invite": lambda: self.post(f"/api/invites?t={token}", {"name": next(names)}),
                 "revoke an invite": lambda: self.post(f"/api/invites/{target}/revoke?t={token}", {}),
+                "make the round blind": lambda: self.set_round(token, blind=True),
+                "lift blind": lambda: self.set_round(token, blind=False),
+                "close comments": lambda: self.set_round(token, comments="closed"),
+                "reopen comments": lambda: self.set_round(token, comments="open"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()
