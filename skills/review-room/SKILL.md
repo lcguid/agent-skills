@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The workflow bar comes in a later version of this skill.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. A workflow bar at the top of every page shows the current step of the mattpocock-skills flow (Grill & PRD → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a diagram that marks the current step.
 
 ## When to Use
 
@@ -61,7 +61,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, read the event log, use the chat, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, read the event log, use the chat, prepare the next workflow step, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -263,7 +263,7 @@ If the leader submits without a final input, nothing is checked, and the comment
 
 ### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. A chat message from the leader, and each Apply, add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. A chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -272,7 +272,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -350,3 +350,49 @@ The leader clicks "Improve this diagram" under a Mermaid diagram. It sends a cha
    ```
 
 4. Start the wait command again. When the `apply` line comes, put the `svg` in your round file in place of the `mermaid`.
+
+### 12. Guide the workflow
+
+The workflow bar shows where the work is in the mattpocock-skills flow. The steps, in order:
+
+| Step | `id` | The leader types |
+|---|---|---|
+| Grill & PRD | `grill` | `/grill-with-docs` |
+| Spec issue | `spec` | `/to-spec` |
+| Tickets | `tickets` | `/to-tickets <spec issue>` |
+| Build | `build` | `/work-on <ticket>` |
+| Review & merge | `review` | `/push` |
+
+These commands are user-only. **Never run them yourself.** The page shows each one with a Copy button, and the leader types it. The page never runs a command either.
+
+A new review starts at `grill`. Set the current step, and the checklist of what the next step needs, with a file:
+
+```json
+{"step": "grill",
+ "checklist": [{"text": "Every question card has an answer.", "done": false},
+               {"text": "Each decision is written in the document.", "done": true}]}
+```
+
+```bash
+python3 "$RR" workflow --review "$REVIEW" --file workflow.json
+```
+
+- Set it again each time the state changes, for example after a round answers a question. Write each line in plain English, on one line.
+- A new `step` ends the working state and removes the command of the step before. The same `step` with a new checklist keeps them.
+- Without options, the command prints the workflow as JSON.
+
+When the leader clicks "Prepare the next step", the page shows "Claude is preparing the next step" and the wait command prints a line such as `{"n": 7, "type": "prepare", "step": "grill", "next": "spec", "at": "..."}`. Then:
+
+1. Do what the checklist names, so the next step starts with everything in place. For example, before `spec`: make sure each question has an answer, and publish a round that writes each decision into the document. Ask the leader in the chat if a point is not clear.
+2. Tick each line that is done, with the `workflow --file` command.
+3. Say that the next step is ready, with the exact command the leader types, and one line about what you prepared:
+
+   ```bash
+   python3 "$RR" workflow --review "$REVIEW" --ready "/to-spec" --note "Every decision is in the document."
+   ```
+
+   The working state ends, and the page shows the command with Copy. Give the exact command, for example `/to-tickets 42` with the number of the spec issue.
+
+4. Start the wait command again, with `--after` set to the `n` of the line you handled.
+
+When the leader starts the next step, set the new step with the `workflow --file` command.

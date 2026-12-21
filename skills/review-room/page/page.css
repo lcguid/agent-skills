@@ -116,3 +116,29 @@ p.entry{color:var(--muted)}
 .drawing .small{font-size:12px}
 .caption{color:var(--muted);font-size:14px}
 .diagram .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0}
+/* The tabs, the workflow bar and the Workflow tab. */
+.tabs{display:flex;gap:4px;margin:0 0 16px;border-bottom:1px solid var(--line)}
+.tabs [role=tab]{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:6px 12px;font-size:15px;color:var(--muted)}
+.tabs [role=tab][aria-selected=true]{border-bottom-color:var(--accent);color:var(--ink);font-weight:600}
+.workflow-bar,.workflow-tab{max-width:860px;box-sizing:border-box;margin:0 auto 16px}
+.step-now{font-weight:600}
+.steps{display:flex;flex-wrap:wrap;gap:4px 8px;list-style:none;margin:0 0 8px;padding:0;font-size:14px}
+.steps li{padding:0 10px;border:1px solid var(--line);border-radius:999px;color:var(--muted)}
+.steps li.past{color:var(--ink)}
+.steps li.current{border-color:var(--accent);background:var(--accent);color:var(--surface);font-weight:600}
+.workflow-bar h3,.workflow-tab h3{font-size:16px;margin:10px 0 6px}
+.checklist{list-style:none;margin:0 0 10px;padding:0}
+.checklist li{margin:0 0 4px;padding-left:12px;border-left:3px solid var(--line)}
+.checklist li.done{color:var(--muted)}
+.checklist li.todo{border-left-color:var(--accent)}
+.working{font-weight:600;color:var(--accent)}
+.working::before{content:"";display:inline-block;width:10px;height:10px;margin-right:8px;border:2px solid var(--accent);border-right-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.working::before{animation:none}}
+.command{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:4px 0 10px}
+.command code{padding:4px 10px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.copied{margin:0}
+.flow-steps{margin:12px 0 0;padding-left:22px}
+.flow-steps li{margin:0 0 12px}
+.flow-steps h3 .badge{margin:0 0 0 8px;vertical-align:middle}
+.flow-steps p.label{margin:4px 0 0;font-size:13px;font-weight:600;color:var(--muted)}

@@ -699,5 +699,82 @@ class ReviewPage(unittest.TestCase):
         self.assertNotIn("Improve this diagram", self.page("block('d-big').textContent"))
         self.assertIn("Updated", self.page("ownText('d-big')"))
 
+    # The workflow bar on every page, "Prepare the next step", and the Workflow tab.
+
+    def workflow(self, *args):
+        return json.loads(run("workflow", "--review", self.review, *args, env=self.env))
+
+    def set_step(self, step, checklist=()):
+        file = os.path.join(self.home, "workflow.json")
+        with open(file, "w") as f:
+            json.dump({"step": step, "checklist": list(checklist)}, f)
+        return self.workflow("--file", file)
+
+    def workflow_text(self):
+        return "document.getElementById('workflow').textContent"
+
+    def press_in(self, panel, name):
+        self.page(f"Array.from(document.querySelectorAll('#{panel} button')).find(function (b) {{"
+                  f" return b.textContent.trim() === {json.dumps(name)}; }}).click(); true")
+
+    def test_the_workflow_bar_shows_the_step_and_the_checklist_that_claude_sets(self):
+        self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5: Grill & PRD') >= 0")
+        self.set_step("spec", [{"text": "Every question has an answer.", "done": True},
+                               {"text": "The spec names each decision.", "done": False}])
+        shown = self.wait(f"{self.workflow_text()}.indexOf('Step 2 of 5: Spec issue') >= 0 && {self.workflow_text()}")
+        self.assertIn("Done: Every question has an answer.", shown)
+        self.assertIn("To do: The spec names each decision.", shown)
+        self.assertEqual(self.page("document.querySelector('#workflow [aria-current=step]').textContent"), "Spec issue")
+        self.assertFalse(self.page("document.getElementById('workflow').hidden"))
+
+    def test_prepare_the_next_step_wakes_claude_and_the_page_shows_claude_working_until_the_command_is_ready(self):
+        self.wait("!!document.querySelector('#workflow button')")
+        self.press_in("workflow", "Prepare the next step: Spec issue")
+        self.wait("!!document.querySelector('#workflow .working[aria-busy=true]')")
+        self.assertIn("Claude is preparing the next step, Spec issue", self.page(self.workflow_text()))
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["step"], event["next"]), ("prepare", "grill", "spec"))
+        self.workflow("--ready", "/to-spec", "--note", "Every decision is in the document.")
+        shown = self.wait("!!document.querySelector('#workflow .command code') && " + self.workflow_text())
+        self.assertNotIn("Claude is preparing", shown)
+        self.assertIn("Every decision is in the document.", shown)
+        self.assertEqual(self.page("document.querySelector('#workflow .command code').textContent"), "/to-spec")
+        self.press_in("workflow", "Copy")
+        self.wait("document.querySelector('#workflow .command .copied').textContent !== ''")
+
+    def test_an_invited_person_sees_the_step_but_cannot_prepare_or_copy_the_next_command(self):
+        self.browser.open(self.invite_link("Ana"))
+        self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5') >= 0")
+        self.assertIsNone(self.page("document.querySelector('#workflow button')"))
+        self.post(f"/api/workflow/prepare?t={self.leader}", {"step": "grill"})
+        self.wait(f"{self.workflow_text()}.indexOf('Claude is preparing') >= 0")
+        self.workflow("--ready", "/to-spec")
+        self.wait(f"{self.workflow_text()}.indexOf('The leader starts it.') >= 0")
+        self.assertIsNone(self.page("document.querySelector('#workflow .command')"))
+
+    def test_the_workflow_tab_explains_the_flow_with_a_diagram_that_marks_the_current_step(self):
+        self.set_step("tickets")
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("!!document.querySelector('#workflow-tab svg')")
+        self.assertTrue(self.page("document.getElementById('workflow-tab').hidden"))
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("!document.getElementById('workflow-tab').hidden")
+        self.assertTrue(self.page("document.getElementById('review-tab').hidden"))
+        self.assertEqual(self.page("document.getElementById('tab-workflow').getAttribute('aria-selected')"), "true")
+        marked = self.page("(function () { var r = document.querySelector('#workflow-tab svg rect.accent');"
+                           " return [document.querySelectorAll('#workflow-tab svg rect.accent').length,"
+                           " r.parentNode.textContent, r.getBoundingClientRect().width > 0]; })()")
+        self.assertEqual(marked, [1, "Tickets", True])
+        self.assertEqual(self.page("document.querySelector('#workflow-tab [aria-current=step] h3').textContent"),
+                         "TicketsYou are here")
+        commands = self.page("Array.from(document.querySelectorAll('#workflow-tab .command')).map(function (c) {"
+                             " return [c.querySelector('code').textContent, c.querySelector('button').textContent]; })")
+        self.assertEqual([c[0] for c in commands][:3], ["/grill-with-docs", "/to-spec", "/to-tickets <spec issue>"])
+        self.assertTrue(all(c[1] == "Copy" for c in commands))
+        self.set_step("build")   # the open page follows the step without a reload
+        self.wait("document.querySelector('#workflow-tab svg rect.accent').parentNode.textContent === 'Build'")
+        self.page("document.getElementById('tab-review').click(); true")
+        self.wait("!document.getElementById('review-tab').hidden && document.getElementById('workflow-tab').hidden")
+
 if __name__ == "__main__":
     unittest.main()

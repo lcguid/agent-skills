@@ -30,6 +30,7 @@
   var picks = {};          // question id -> the option id the leader picked
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
+  var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
   // The names of the text fields of a block, as a question card and a proposed change show them.
   var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
                       why: 'Why it matters' };
@@ -707,7 +708,7 @@
     render(state);
     lastComments = '';
     lastChat = '';
-    return Promise.all([refreshComments(), refreshChat()]);
+    return Promise.all([refreshComments(), refreshChat(), refreshWorkflow()]);
   }
 
   // A page opened before Claude published a new round says so, and offers a reload; so does a page
@@ -929,6 +930,155 @@
     });
   }
 
+  // The workflow: where the work is in the mattpocock-skills flow. The commands of the flow are
+  // user-only: the page shows each one with Copy, and never runs it.
+
+  // One command to type, with a Copy button. Without the clipboard, Copy selects the command.
+  function commandLine(command) {
+    var row = el('div', 'command');
+    var code = el('code', null, command);
+    var copy = el('button', null, 'Copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', 'Copy the command ' + command);
+    var status = el('span', 'hint copied');
+    status.setAttribute('role', 'status');
+    copy.addEventListener('click', function () {
+      function selectIt() {
+        var range = document.createRange();
+        range.selectNodeContents(code);
+        getSelection().removeAllRanges();
+        getSelection().addRange(range);
+        status.textContent = 'The command is selected. Press Ctrl+C (or Cmd+C) to copy it.';
+      }
+      if (!navigator.clipboard || !navigator.clipboard.writeText) return selectIt();
+      navigator.clipboard.writeText(command).then(function () { status.textContent = 'Copied.'; }, selectIt);
+    });
+    row.appendChild(code);
+    row.appendChild(copy);
+    row.appendChild(status);
+    return row;
+  }
+
+  // What the next step needs, and the next-step button, the working state, or the command to type.
+  function renderNextStep(panel, wf) {
+    panel.appendChild(el('h3', null, 'What the next step, ' + wf.next_name + ', needs'));
+    var list = el('ul', 'checklist');
+    if (!wf.checklist.length) list.appendChild(el('li', 'hint', 'Claude has not listed it yet.'));
+    wf.checklist.forEach(function (line) {
+      list.appendChild(el('li', line.done ? 'done' : 'todo', (line.done ? 'Done: ' : 'To do: ') + line.text));
+    });
+    panel.appendChild(list);
+    if (wf.preparing) {
+      var working = el('p', 'working', 'Claude is preparing the next step, ' + wf.next_name + '…');
+      working.setAttribute('role', 'status');
+      working.setAttribute('aria-busy', 'true');
+      panel.appendChild(working);
+      return;
+    }
+    if (wf.ready && can.prepare_step) {
+      panel.appendChild(el('p', null, wf.next_name + ' is ready. Type this command in your Claude Code session:'));
+      panel.appendChild(commandLine(wf.ready.command));
+      if (wf.ready.note) panel.appendChild(el('p', 'hint', wf.ready.note));
+      return;
+    }
+    if (wf.ready) {
+      panel.appendChild(el('p', null, wf.next_name + ' is ready. The leader starts it.'));
+      return;
+    }
+    if (!can.prepare_step) return;
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    var prepare = el('button', 'primary', 'Prepare the next step: ' + wf.next_name);
+    prepare.type = 'button';
+    prepare.addEventListener('click', function () {
+      prepare.disabled = true;
+      api('/api/workflow/prepare', { step: wf.step })
+        .then(function () { return refreshWorkflow(); })
+        .catch(function (err) { error.textContent = err.message; prepare.disabled = false; });
+    });
+    panel.appendChild(prepare);
+    panel.appendChild(error);
+  }
+
+  // The workflow bar at the top of every page: the current step, and what the next step needs.
+  function renderWorkflowBar(wf) {
+    var panel = document.getElementById('workflow');
+    panel.textContent = '';
+    var at = wf.steps.map(function (s) { return s.id; }).indexOf(wf.step);
+    panel.appendChild(el('p', 'step-now', 'Step ' + (at + 1) + ' of ' + wf.steps.length + ': ' + wf.name));
+    var steps = el('ol', 'steps');
+    wf.steps.forEach(function (s, i) {
+      var item = el('li', i < at ? 'past' : i === at ? 'current' : 'later', s.name);
+      if (i === at) item.setAttribute('aria-current', 'step');
+      steps.appendChild(item);
+    });
+    panel.appendChild(steps);
+    if (wf.next) renderNextStep(panel, wf);
+    else panel.appendChild(el('p', 'hint', 'This is the last step of the flow.'));
+    panel.hidden = false;
+  }
+
+  // The Workflow tab: the flow explained, with a diagram that marks the current step.
+  function renderWorkflowTab(wf) {
+    var panel = document.getElementById('workflow-tab');
+    panel.textContent = '';
+    panel.appendChild(el('h2', null, 'The workflow'));
+    panel.appendChild(el('p', null, 'The work moves through the five steps of the mattpocock-skills flow. ' +
+      'You start each step: type its command in your Claude Code session. This page never runs a command. ' +
+      'Click "Prepare the next step", and Claude makes ready what the next step needs.'));
+    panel.appendChild(drawingOf({ title: 'The workflow. The current step is ' + wf.name + '.', drawing: wf.drawing }));
+    panel.appendChild(el('p', 'hint', 'Green: done. Red: the current step. Grey: still to come.'));
+    var list = el('ol', 'flow-steps');
+    wf.steps.forEach(function (s) {
+      var item = el('li', s.id === wf.step ? 'current' : null);
+      item.dataset.step = s.id;
+      var head = el('h3', null, s.name);
+      if (s.id === wf.step) {
+        item.setAttribute('aria-current', 'step');
+        head.appendChild(el('span', 'badge', 'You are here'));
+      }
+      item.appendChild(head);
+      item.appendChild(el('p', null, s.does));
+      item.appendChild(el('p', 'label', 'You type:'));
+      item.appendChild(commandLine(s.command));
+      list.appendChild(item);
+    });
+    panel.appendChild(list);
+  }
+
+  function refreshWorkflow() {
+    return api('/api/workflow').then(function (wf) {
+      var text = JSON.stringify(wf);
+      if (text === lastWorkflow) return;
+      lastWorkflow = text;
+      renderWorkflowBar(wf);
+      renderWorkflowTab(wf);
+    });
+  }
+
+  // The two tabs: the review itself, and the Workflow tab. The arrow keys move between them.
+  function setUpTabs() {
+    var tabs = Array.prototype.slice.call(document.querySelectorAll('[role=tab]'));
+    function show(tab) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute('aria-selected', String(on));
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+      });
+    }
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener('click', function () { show(tab); });
+      tab.addEventListener('keydown', function (e) {
+        var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+        if (!step) return;
+        var to = tabs[(i + step + tabs.length) % tabs.length];
+        show(to);
+        to.focus();
+      });
+    });
+  }
+
   function render(state) {
     me = state.me;
     myLink = state.by;
@@ -948,6 +1098,7 @@
       blocks.forEach(function (b) { blocksById[b.id] = b; index(b.blocks || []); });
     })(state.blocks);
     lastActivity = '';
+    lastWorkflow = '';   // what the reader may do decides the next-step button
     finalShown = '';
     finalSaved = '';
     finalParts = null;
@@ -972,6 +1123,7 @@
     return api('/api/presence', {});
   }
 
+  setUpTabs();
   api('/api/state')
     .then(render)
     .then(function () { sayOpen().catch(function () {}); })
@@ -981,6 +1133,7 @@
     .then(refreshActivity)
     .then(refreshFinal)
     .then(refreshChat)
+    .then(refreshWorkflow)
     .then(function () { setInterval(function () {
       sayOpen().catch(function () {});
       refreshComments().catch(function () {});
@@ -990,6 +1143,7 @@
       refreshActivity().catch(function () {});
       refreshFinal().catch(function () {});
       refreshChat().catch(function () {});
+      refreshWorkflow().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();

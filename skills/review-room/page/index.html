@@ -9,12 +9,20 @@
   <p class="eyebrow">review-room</p>
   <h1 id="topic">Loading…</h1>
   <p class="meta" id="meta"></p>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button type="button" role="tab" id="tab-review" aria-controls="review-tab" aria-selected="true">Review</button>
+    <button type="button" role="tab" id="tab-workflow" aria-controls="workflow-tab" aria-selected="false" tabindex="-1">Workflow</button>
+  </div>
 </header>
+<section class="block workflow-bar" id="workflow" aria-label="Workflow step" hidden></section>
+<div id="review-tab" role="tabpanel" aria-labelledby="tab-review">
 <aside class="block activity" id="activity" aria-label="Activity" hidden></aside>
 <main id="doc" aria-live="polite"></main>
 <section class="block final" id="final" aria-label="Final input" hidden></section>
 <section class="block chat" id="chat" aria-label="Chat with Claude" hidden></section>
 <div class="bar" id="bar"></div>
+</div>
+<section class="block workflow-tab" id="workflow-tab" role="tabpanel" aria-labelledby="tab-workflow" hidden></section>
 <script src="/page.js"></script>
 </body>
 </html>
