@@ -674,6 +674,167 @@ class ReviewServer(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}/?t={self.leader}", timeout=10) as r:
             self.assertEqual(r.headers.get("Referrer-Policy"), "no-referrer")
 
+    # The state of a round: comments open or closed, blind or not, and submitted.
+
+    def set_round(self, token, **fields):
+        round_ = fields.pop("round", None) or self.state(self.leader)["round"]
+        return self.post(f"/api/round?t={token}", {"round": round_, **fields})
+
+    def try_to_write(self, token, cid):
+        """A comment, a reply and a pick from this link; return the three statuses."""
+        return (self.post(f"/api/comments?t={token}", {"block": "us-1", "text": "Late."})[0],
+                self.post(f"/api/comments/{cid}/replies?t={token}", {"text": "Late."})[0],
+                self.post(f"/api/answers?t={token}", {"question": "q-format", "option": "csv"})[0])
+
+    def publish_round_with_a_comment(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "First."})
+        return json.loads(body)["id"]
+
+    def test_every_reader_sees_that_a_new_round_is_open_and_not_blind(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, ana]:
+            state = self.state(token)
+            self.assertEqual((state["comments"], state["blind"], state["submitted"]), ("open", False, False))
+
+    def test_the_leader_closes_comments_and_an_invited_person_can_read_but_not_write(self):
+        cid = self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        status, body = self.set_round(self.leader, comments="closed")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["comments"], "closed")
+        self.assertEqual(self.state(ana)["comments"], "closed")
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (403, 403))
+        status, body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Late."})
+        self.assertIn("closed", body)
+        self.assertEqual(len(self.comments(ana)), 1)   # reading still works
+        self.assertEqual(sorted(self.state(ana)["can"]), ["read"])
+
+    def test_while_comments_are_closed_only_the_leader_writes(self):
+        cid = self.publish_round_with_a_comment()
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.try_to_write(self.leader, cid), (201, 201, 201))
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Late."})[0], 403)
+        self.assertNotIn("reply", self.state(self.claude)["can"])
+
+    def test_the_leader_reopens_comments_and_invited_people_write_again(self):
+        cid = self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.set_round(self.leader, comments="open")[0], 200)
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (201, 201))
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Yes."})[0], 201)
+
+    def test_a_submitted_round_takes_no_comment_reply_or_pick_from_anyone(self):
+        cid = self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.try_to_write(self.leader, cid), (403, 403, 403))
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (403, 403))
+        status, body = self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Late."})
+        self.assertEqual(status, 403)
+        self.assertIn("submitted", body)
+        self.assertEqual(self.answers(self.leader), [])
+        self.assertEqual([c["replies"] for c in self.comments(self.leader)], [[]])
+        for token in [self.leader, self.claude, ana]:
+            self.assertFalse({"comment", "reply", "pick"} & set(self.state(token)["can"]))
+
+    def test_the_next_round_opens_comments_again_and_is_not_blind(self):
+        self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        self.set_round(self.leader, comments="closed", blind=True)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        cid = self.publish_round_with_a_comment()
+        self.assertEqual((self.state(ana)["comments"], self.state(ana)["blind"]), ("open", False))
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (201, 201))
+        self.assertEqual(self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})[0], 201)
+
+    def test_the_round_state_names_the_round_the_leader_read(self):
+        self.publish_stories()
+        self.publish_stories()
+        status, body = self.set_round(self.leader, round=1, comments="closed")
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        self.assertEqual(self.state(self.leader)["comments"], "open")
+
+    def test_a_bad_round_state_gets_a_clear_error_and_changes_nothing(self):
+        self.publish_stories()
+        for fields in [{"comments": "shut"}, {"blind": "yes"}, {"blind": 1}, {}]:
+            self.assertEqual(self.set_round(self.leader, **fields)[0], 400, fields)
+        self.assertEqual(self.post(f"/api/round?t={self.leader}", {"comments": "closed"})[0], 400)
+        state = self.state(self.leader)
+        self.assertEqual((state["comments"], state["blind"]), ("open", False))
+
+    def test_the_round_state_cannot_change_before_the_first_round_or_after_a_submit(self):
+        self.assertEqual(self.post(f"/api/round?t={self.leader}", {"round": 0, "comments": "closed"})[0], 409)
+        self.publish_stories()
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        status, body = self.set_round(self.leader, blind=True)
+        self.assertEqual(status, 409)
+        self.assertIn("submitted", body)
+
+    def test_in_a_blind_round_an_invited_person_receives_only_their_own_conversations(self):
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        _, leader_body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Leader's view."})
+        self.assertEqual(self.set_round(self.leader, blind=True)[0], 200)
+        self.assertTrue(self.state(ana)["blind"])
+        _, ana_body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Ana's view."})
+        self.post(f"/api/comments?t={ben}", {"block": "us-1", "text": "Ben's view."})
+        ana_cid = json.loads(ana_body)["id"]
+        self.post(f"/api/comments/{ana_cid}/replies?t={self.claude}", {"text": "Claude answers Ana."})
+        self.post(f"/api/comments/{ana_cid}/replies?t={self.leader}", {"text": "The leader answers Ana."})
+        self.assertEqual(self.post(f"/api/comments/{ana_cid}/replies?t={ben}", {"text": "Ben on Ana."})[0], 404)
+        [seen] = self.comments(ana)
+        self.assertEqual(seen["text"], "Ana's view.")
+        self.assertEqual([r["text"] for r in seen["replies"]], ["Claude answers Ana.", "The leader answers Ana."])
+        self.assertEqual([c["text"] for c in self.comments(ben)], ["Ben's view."])
+        self.assertEqual(self.post(f"/api/comments/{json.loads(leader_body)['id']}/replies?t={ana}",
+                                   {"text": "x"})[0], 404)
+        for token in [self.leader, self.claude]:   # the leader and Claude read every comment
+            self.assertEqual(len(self.comments(token)), 3)
+
+    def test_in_a_blind_round_a_reply_from_another_invited_person_stays_hidden(self):
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        _, body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Ana's view."})
+        cid = json.loads(body)["id"]
+        self.post(f"/api/comments/{cid}/replies?t={ben}", {"text": "Ben replied before the round went blind."})
+        self.set_round(self.leader, blind=True)
+        self.assertEqual(self.comments(ana)[0]["replies"], [])
+        self.assertEqual(self.comments(ben), [])
+        self.set_round(self.leader, blind=False)   # the leader can lift it
+        self.assertEqual(len(self.comments(ben)), 1)
+        self.assertEqual(len(self.comments(ana)[0]["replies"]), 1)
+
+    def test_a_blind_round_keeps_its_comments_hidden_and_an_earlier_open_round_stays_visible(self):
+        self.publish_stories()
+        ana, ben = self.invite("Ana"), self.invite("Ben")
+        _, body = self.post(f"/api/comments?t={ben}", {"block": "us-1", "text": "Ben in the open round 1."})
+        cid = json.loads(body)["id"]
+        self.publish_stories()
+        self.set_round(self.leader, blind=True)
+        self.post(f"/api/comments?t={ben}", {"block": "us-1", "text": "Ben in the blind round 2."})
+        self.post(f"/api/comments/{cid}/replies?t={ben}", {"text": "Ben adds in the blind round 2."})
+        self.assertEqual([(c["text"], len(c["replies"])) for c in self.comments(ana)],
+                         [("Ben in the open round 1.", 0)])
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+        self.publish_stories()   # round 3 is open, and round 2 stays blind
+        self.assertEqual([(c["text"], len(c["replies"])) for c in self.comments(ana)],
+                         [("Ben in the open round 1.", 0)])
+        self.assertEqual(len(self.comments(self.leader)), 2)
+
+    def test_claudes_round_command_closes_reopens_and_blinds_the_latest_round(self):
+        self.publish_stories()
+        shown = json.loads(run("round", "--review", self.review, "--comments", "closed", "--blind", "on", env=self.env))
+        self.assertEqual((shown["round"], shown["comments"], shown["blind"]), (1, "closed", True))
+        run("round", "--review", self.review, "--comments", "open", env=self.env)
+        state = self.state(self.leader)
+        self.assertEqual((state["comments"], state["blind"]), ("open", True))
+        run("round", "--review", self.review, "--blind", "off", env=self.env)
+        self.assertFalse(self.state(self.leader)["blind"])
+
     # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -691,6 +852,10 @@ class ReviewServer(unittest.TestCase):
         "list invites": {"leader"},
         "invite": {"leader"},
         "revoke an invite": {"leader"},
+        "make the round blind": {"leader"},
+        "lift blind": {"leader"},
+        "close comments": {"leader"},
+        "reopen comments": {"leader"},
         "submit": {"leader"},   # last: a submit is accepted once per round
     }
 
@@ -726,6 +891,10 @@ class ReviewServer(unittest.TestCase):
                 "list invites": lambda: self.get(f"/api/invites?t={token}"),
                 "invite": lambda: self.post(f"/api/invites?t={token}", {"name": next(names)}),
                 "revoke an invite": lambda: self.post(f"/api/invites/{target}/revoke?t={token}", {}),
+                "make the round blind": lambda: self.set_round(token, blind=True),
+                "lift blind": lambda: self.set_round(token, blind=False),
+                "close comments": lambda: self.set_round(token, comments="closed"),
+                "reopen comments": lambda: self.set_round(token, comments="open"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
             }
             before = self.what_the_leader_sees()

@@ -295,6 +295,60 @@ class ReviewPage(unittest.TestCase):
         self.assertIsNone(self.page(self.submit_button()))
         self.assertTrue(self.page("own('q-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent === 'Comment'; })"))
 
+    # The state of the round: closed comments, a blind round, and a submit, shown to everyone.
+
+    def bar_text(self):
+        return "document.getElementById('bar').textContent"
+
+    def press_in_bar(self, name):
+        self.page("Array.from(document.querySelectorAll('#bar button')).find(function (b) {"
+                  f" return b.textContent.trim() === {json.dumps(name)}; }}).click(); true")
+
+    def state(self):
+        with urllib.request.urlopen(f"{self.base}/api/state?t={self.leader}", timeout=10) as r:
+            return json.loads(r.read())
+
+    def test_the_leader_closes_and_reopens_comments_with_a_button_in_the_bar(self):
+        self.assertIn("Comments are open.", self.page(self.bar_text()))
+        self.press_in_bar("Close comments")
+        self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0")
+        self.assertEqual(self.state()["comments"], "closed")
+        self.press_in_bar("Reopen comments")
+        self.wait(f"{self.bar_text()}.indexOf('Comments are open.') >= 0")
+        self.assertEqual(self.state()["comments"], "open")
+
+    def test_the_leader_makes_the_round_blind_with_a_button_in_the_bar(self):
+        self.press_in_bar("Make this round blind")
+        self.wait(f"{self.bar_text()}.indexOf('This round is blind.') >= 0")
+        self.assertTrue(self.state()["blind"])
+        self.press_in_bar("End blind")
+        self.wait(f"{self.bar_text()}.indexOf('This round is blind.') < 0")
+        self.assertFalse(self.state()["blind"])
+
+    def test_an_invited_page_that_is_open_sees_comments_close_and_loses_its_comment_buttons(self):
+        self.open_as_invited()
+        self.assertTrue(self.page("own('us-1').some(function (n) { return n.textContent === 'Comment'; })"))
+        self.assertIsNone(self.page("Array.from(document.querySelectorAll('#bar button')).find(function (b) {"
+                                    " return b.textContent.trim() === 'Close comments'; })"))
+        run("round", "--review", self.review, "--comments", "closed", "--blind", "on", env=self.env)
+        shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
+        self.assertIn("This round is blind.", shown)
+        self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
+
+    def test_an_invited_page_that_is_open_sees_the_leaders_new_pick_without_a_reload(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            self.question("q-1", "Question one?")]}]})
+        self.open_as_invited()
+        self.assertIn("No option picked yet.", self.page("ownText('q-1')"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "b"})
+        self.wait("ownText('q-1').indexOf('The leader picked: Option B') >= 0")
+
+    def test_after_a_submit_the_page_says_so_and_takes_no_more_comments(self):
+        self.page(f"{self.submit_button()}.click(); true")
+        shown = self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}")
+        self.assertNotIn("Close comments", shown)
+        self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
+
 
 if __name__ == "__main__":
     unittest.main()
