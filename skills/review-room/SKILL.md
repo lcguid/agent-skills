@@ -59,7 +59,8 @@ python3 "$RR" invite --review "$REVIEW" --name "Ana Lima"
 
 It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false, "invited_at": "...", "link": "<url>/?t=<token>"}`. Give the link to the leader, not to the person: the leader sends it. Each link is a secret. Anyone who has it acts under that name.
 
-- The name is the name that the person's comments carry. It must be one line of at most 60 characters, and no other person with a working link may have the same name (also not "Claude" or the leader's name).
+- The person's comments carry this name. Write it on one line, with at most 60 characters.
+- Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
 - An invited person can read the page, comment on any block, and reply to any comment. They cannot pick an option, submit the round, publish, read the event log, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
