@@ -449,10 +449,12 @@
     return api('/api/final', { round: shownRound, text: finalParts.box.value }).then(showFinal);
   }
 
+  var POINT_STATE = { open: 'Open', added: 'Added to your input', dismissed: 'Dismissed' };
+
   function leftOutPoint(point, submitted) {
     var row = el('li', 'point ' + point.state);
     row.appendChild(el('span', 'said', point.text));
-    var said = { open: 'Open', added: 'Added to your input', dismissed: 'Dismissed' }[point.state];
+    var said = POINT_STATE[point.state];
     if (point.from === 'check') said += ' · found by the left-out check';
     row.appendChild(el('span', 'state', said));
     if (submitted) return row;
@@ -478,6 +480,7 @@
   }
 
   function showFinal(final) {
+    if (!finalParts) finalParts = buildFinal();   // a render since the request started drops the old panel
     var key = JSON.stringify(final);
     if (key === finalShown) return;
     finalShown = key;
@@ -502,7 +505,6 @@
   function refreshFinal() {
     var panel = document.getElementById('final');
     if (!can.read_final || !shownRound) { panel.hidden = true; return Promise.resolve(); }
-    if (!finalParts) finalParts = buildFinal();
     return api('/api/final').then(showFinal);
   }
 
@@ -575,10 +577,16 @@
     submit.addEventListener('click', function () {
       submit.disabled = true;
       error.textContent = '';
-      // Text in the final-input box that is not saved yet goes to Claude too.
-      var unsaved = finalParts && finalParts.box.value !== finalSaved;
-      (unsaved ? saveFinal() : Promise.resolve())
-        .then(function () { return api('/api/submit', { round: state.round }); })
+      // Text in the final-input box that is not saved yet: save it and stop, so the leader reads the
+      // preview first. The preview always shows exactly what Claude receives.
+      if (finalParts && finalParts.box.value !== finalSaved) {
+        saveFinal()
+          .then(function () { error.textContent = 'Your text is saved. Read the preview, then submit again.'; })
+          .catch(function (err) { error.textContent = err.message; })
+          .then(function () { submit.disabled = false; });
+        return;
+      }
+      api('/api/submit', { round: state.round })
         .then(function () { submit.remove(); submitted(); })
         .catch(function (err) { error.textContent = err.message; submit.disabled = false; })
         .then(function () { return refreshFinal(); });   // the left-out check may have found new points
@@ -730,6 +738,7 @@
     })(state.blocks);
     lastActivity = '';
     finalShown = '';
+    finalSaved = '';
     finalParts = null;
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;

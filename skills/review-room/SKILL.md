@@ -231,7 +231,7 @@ python3 "$RR" draft --review "$REVIEW" --file draft.json
 - `left_out` lists the useful points that the summary does not include, each with the ids of its `comments`. For example, a good idea that only one person wrote.
 - Name only comments of the latest round. The server refuses an unknown id.
 - The server runs the left-out check: each comment of the round that neither `covers` nor a left-out point names becomes a left-out point too, with `"from": "check"`.
-- A new draft replaces the one before, with the leader's edits and decisions. Draft again only when the leader asks.
+- Draft again only when the leader asks. A new draft replaces the one before. If the leader already edited the text or decided a point, the server refuses it; add `--replace` only when the leader wants their work replaced.
 - Only you draft, and only the leader edits the text or decides a point. Nobody changes the final input after the submit.
 
 Read the final input, as the leader sees it:
@@ -242,7 +242,7 @@ python3 "$RR" final --review "$REVIEW"
 
 It prints `{"round": 2, "started": true, "summary": "...", "text": "...", "covers": [...], "left_out": [...], "open": 1, "preview": "...", "submitted": false}`. Each left-out point has an `id` (for example `l1`), its `text`, its `comments`, and its `state`: `open`, `added` or `dismissed`. `preview` is exactly the text you receive: the leader's text, then each added point under "Points added from the left-out list:".
 
-The submit is refused while a left-out point is `open`. At the submit, the server runs the left-out check again: a comment written after the draft becomes a new open point, and the leader decides it before the submit goes through. After the submit, each comment of the round has a `status`: `included` (the summary covers it, or the leader added its point) or `not_included`.
+If the leader's box holds text that is not saved, the first click on "Submit round to Claude" saves it and shows it in the preview; the second click submits. The submit is refused while a left-out point is `open`. At the submit, the server runs the left-out check again: a comment written after the draft becomes a new open point, and the leader decides it before the submit goes through. After the submit, each comment of the round has a `status`: `included` (the summary covers it, or the leader added its point) or `not_included`.
 
 If the leader submits without a final input, nothing is checked, and the comments get no status.
 

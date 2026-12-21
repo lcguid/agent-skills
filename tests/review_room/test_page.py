@@ -491,6 +491,11 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual(event["input"], shown)
+        # The submit changes what the leader may do, so the page draws itself again; the new box keeps the text.
+        self.page("document.querySelector('#final textarea').dataset.before = 'submit'; true")
+        box = self.wait("(function () { var b = document.querySelector('#final textarea');"
+                        " return b && !b.dataset.before && b.readOnly ? ['rebuilt', b.value] : false; })()")
+        self.assertEqual(box, ["rebuilt", "Phones first."])
 
     def test_submit_with_an_open_left_out_point_is_refused_and_the_page_says_why(self):
         self.comment_from("Ana", "us-1", "Phones too?")
@@ -504,10 +509,13 @@ class ReviewPage(unittest.TestCase):
         self.page(f"{self.submit_button()}.click(); true")
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
 
-    def test_unsaved_text_in_the_box_is_saved_before_the_submit(self):
+    def test_unsaved_text_is_saved_and_shown_in_the_preview_before_it_can_be_submitted(self):
         self.draft({"summary": "Draft text."})
         self.wait("document.querySelector('#final textarea').value === 'Draft text.'")
         self.page("document.querySelector('#final textarea').value = 'My last words.'; true")
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.preview()} === 'My last words.' && {self.bar_text()}.indexOf('Read the preview') >= 0")
+        self.assertNotIn("Submitted.", self.page(self.bar_text()))
         self.page(f"{self.submit_button()}.click(); true")
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         self.assertEqual(json.loads(self.wait_command("--after", "0").stdout)["input"], "My last words.")

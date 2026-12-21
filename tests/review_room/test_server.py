@@ -1149,6 +1149,21 @@ class ReviewServer(unittest.TestCase):
             self.assertEqual(self.decide("l1", "added", token=token)[0], 403)
         self.assertEqual(self.final()["left_out"][0]["state"], "open")
 
+    def test_a_new_draft_does_not_erase_the_leaders_work_unless_it_says_replace(self):
+        self.commented_round()
+        self.draft("First draft.", covers=["c1", "c2"])
+        self.assertEqual(self.draft("Second draft.", covers=["c1", "c2"])[0], 200)   # nothing changed yet
+        self.edit_final("The leader's words.")
+        status, body = self.draft("Third draft.", covers=["c1", "c2"])
+        self.assertEqual(status, 409)
+        self.assertIn("replace", body)
+        self.assertEqual(self.final()["text"], "The leader's words.")
+        draft_file = os.path.join(self.home, "draft.json")
+        with open(draft_file, "w") as f:
+            json.dump({"summary": "Replaced.", "covers": ["c1", "c2"]}, f)
+        run("draft", "--review", self.review, "--file", draft_file, "--replace", env=self.env)
+        self.assertEqual(self.final()["text"], "Replaced.")
+
     def test_the_leader_can_write_a_final_input_without_a_draft(self):
         self.commented_round()
         self.edit_final("My own words.")

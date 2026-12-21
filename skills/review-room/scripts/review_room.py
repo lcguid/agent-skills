@@ -429,6 +429,10 @@ def open_points(final):
     return sum(p["state"] == "open" for p in final["left_out"])
 
 
+def leader_changed(final):
+    """True when the leader edited the text or decided a point, so a new draft would erase their work."""
+    return final["text"] != final["summary"] or any(p["state"] != "open" for p in final["left_out"])
+
 
 def left_out_check(final, comments):
     """Add a left-out point for each comment that the final input does not name yet; return how many.
@@ -707,7 +711,8 @@ class Handler(BaseHTTPRequestHandler):
     def draft_final(self, person, payload):
         """Claude writes the summary draft and the left-out list; the draft starts the leader's text.
 
-        A new draft replaces the one before, with the leader's edits and decisions.
+        A new draft replaces the one before. When the leader already edited the text or decided a point,
+        the draft must say "replace": true, so the leader's work is not erased by mistake.
         """
         with LOCK:
             state, latest = self.open_final_round(person, "draft_final", payload)
@@ -717,6 +722,9 @@ class Handler(BaseHTTPRequestHandler):
             problem = draft_problem(payload, {c["id"] for c in comments})
             if problem:
                 return self.send(400, problem)
+            if latest.get("final") and leader_changed(latest["final"]) and payload.get("replace") is not True:
+                return self.send(409, "The leader already edited the final input or decided a left-out point. "
+                                      "Draft again only when the leader asks, with \"replace\": true.")
             summary = payload["summary"].strip()
             final = {**empty_final(), "summary": summary, "text": summary, "covers": list(payload.get("covers", []))}
             for point in payload.get("left_out", []):
@@ -1034,6 +1042,8 @@ def cmd_draft(args):
     if not isinstance(payload, dict):
         sys.exit("The draft file must hold one JSON object: {\"summary\": ..., \"covers\": [...], \"left_out\": [...]}.")
     payload["round"] = json.loads(request(args.review, "claude", "/api/state"))["round"]
+    if args.replace:
+        payload["replace"] = True
     call(args.review, "claude", "/api/final/draft", payload)
 
 
@@ -1128,6 +1138,8 @@ def main(argv=None):
                                      "(Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--file", required=True, help="JSON file: {\"summary\": ..., \"covers\": [...], \"left_out\": [...]}")
+    p.add_argument("--replace", action="store_true",
+                   help="replace a final input that the leader already edited (only when the leader asks)")
     p.set_defaults(func=cmd_draft)
     p = sub.add_parser("final", help="print the final input of the latest round, with its preview, as JSON "
                                      "(Claude's command)")
