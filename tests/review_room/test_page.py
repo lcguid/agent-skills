@@ -349,6 +349,92 @@ class ReviewPage(unittest.TestCase):
         self.assertNotIn("Close comments", shown)
         self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
 
+    # Votes, "I'm done reviewing", and the leader's activity panel.
+
+    def invite_link(self, name):
+        return json.loads(run("invite", "--review", self.review, "--name", name, env=self.env))["link"]
+
+    def votes(self):
+        return json.loads(run("votes", "--review", self.review, env=self.env))["votes"]
+
+    def option_text(self, question_id, option_id):
+        return (f"Array.from(block('{question_id}').querySelectorAll('.option')).find(function (n) {{"
+                f" return n.dataset.option === '{option_id}'; }}).textContent")
+
+    def test_an_invited_person_votes_on_an_option_and_the_count_shows_their_name(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            self.question("q-1", "Question one?")]}]})
+        self.open_as_invited()
+        self.assertIn("The leader's pick decides", self.page("ownText('q-1')"))
+        self.page("block('q-1').querySelector('.option[data-option=\"a\"] button.vote').click(); true")
+        shown = self.wait(f"{self.option_text('q-1', 'a')}.indexOf('1 vote: Ana') >= 0 && {self.option_text('q-1', 'a')}")
+        self.assertIn("Your vote", shown)
+        self.assertEqual([(v["author"], v["option"]) for v in self.votes()], [("Ana", "a")])
+        self.page("block('q-1').querySelector('.option[data-option=\"b\"] button.vote').click(); true")
+        self.wait(f"{self.option_text('q-1', 'b')}.indexOf('1 vote: Ana') >= 0")
+        self.assertNotIn("Ana", self.page(self.option_text("q-1", "a")))
+
+    def test_the_leader_sees_vote_counts_with_names_but_cannot_vote(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            self.question("q-1", "Question one?")]}]})
+        for name in ["Ana", "Ben"]:
+            token = self.invite_link(name).split("?t=")[1]
+            self.post(f"/api/votes?t={token}", {"question": "q-1", "option": "b"})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"block('q-1') && {self.option_text('q-1', 'b')}.indexOf('2 votes: Ana, Ben') >= 0")
+        self.assertEqual(self.page("block('q-1').querySelectorAll('button.vote').length"), 0)
+
+    def test_an_invited_person_marks_done_reviewing_and_can_undo_it(self):
+        self.open_as_invited()
+        self.press_in_bar("I'm done reviewing")
+        self.wait(f"{self.bar_text()}.indexOf('You are done reviewing round 1.') >= 0")
+        with urllib.request.urlopen(f"{self.base}/api/activity?t={self.leader}", timeout=10) as r:
+            people = {p["name"]: p for p in json.loads(r.read())["people"]}
+        self.assertTrue(people["Ana"]["done"])
+        self.press_in_bar("Undo")
+        self.wait(f"{self.bar_text()}.indexOf(\"I'm done reviewing\") >= 0")
+
+    def activity_text(self):
+        return "((document.getElementById('activity') || {}).textContent || '')"
+
+    def test_the_leaders_activity_panel_lists_comments_and_votes_newest_first_and_jumps_to_the_item(self):
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            {"id": "us-1", "type": "item", "text": "A story."}, self.question("q-1", "Question one?")]}]})
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.post(f"/api/votes?t={ana}", {"question": "q-1", "option": "a"})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"{self.activity_text()}.indexOf('Phones too?') >= 0")
+        entries = self.page("Array.from(document.querySelectorAll('#activity .entry')).map(function (n) {"
+                            " return n.textContent; })")
+        self.assertEqual(len(entries), 2)
+        self.assertIn("Ana voted for Option A", entries[0])
+        self.assertIn("Ana commented", entries[1])
+        self.page("document.querySelectorAll('#activity .entry')[1].click(); true")
+        self.assertEqual(self.page("document.activeElement.closest('[data-block]').dataset.block"), "us-1")
+        self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "And tablets?"})   # no reload needed
+        self.wait("document.querySelector('#activity .entry').textContent.indexOf('And tablets?') >= 0")
+
+    def test_the_leader_sees_who_has_the_page_open_and_who_is_done(self):
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.invite_link("Ben")
+        self.post(f"/api/presence?t={ana}", {})
+        self.post(f"/api/done?t={ana}", {"round": 1, "done": True})
+        shown = self.wait(f"{self.activity_text()}.indexOf('Ana') >= 0 && {self.activity_text()}")
+        rows = self.page("Array.from(document.querySelectorAll('#activity .person')).map(function (n) {"
+                         " return n.textContent; })")
+        [ana_row] = [r for r in rows if "Ana" in r]
+        [ben_row] = [r for r in rows if "Ben" in r]
+        self.assertIn("on the page now", ana_row)
+        self.assertIn("done reviewing", ana_row)
+        self.assertIn("not on the page", ben_row)
+        self.assertIn("still reviewing", ben_row)
+        self.assertIn("Leader", shown)   # the leader's own page counts too
+
+    def test_an_invited_person_has_no_activity_panel(self):
+        self.open_as_invited()
+        self.assertFalse(self.page("!!document.getElementById('activity') && !document.getElementById('activity').hidden"))
+
 
 if __name__ == "__main__":
     unittest.main()
