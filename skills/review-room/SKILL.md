@@ -9,7 +9,7 @@ description: Use when a grilling, PRD or design-review session would be easier t
 
 A review page shows Claude's work — a living document such as a PRD, explanations, and later questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs and list items. The leader comments on any one of them, or on a quoted part of one, and Claude replies in place. Questions, invitations, the final input and the workflow bar come in later versions of this skill.
+This version publishes rounds of plain-English sections, paragraphs and list items. The leader comments on any one of them, or on a quoted part of one, and Claude replies in place. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. Questions, invitations, the final input and the workflow bar come in later versions of this skill.
 
 ## When to Use
 
@@ -73,7 +73,9 @@ python3 "$RR" publish --review "$REVIEW" --file round.json
 - Give every block a stable `id`, unique in the round. Keep the same `id` for the same block in later rounds: comments stay on the block with that `id`. For example, user story 3 is `us-3` in every round.
 - Make each user story, decision or paragraph that people may discuss its own block. Text in a section's `text` can only get comments on the whole section.
 - Write the text in plain English, in the spirit of ASD-STE100: short sentences, active voice, a concrete example for each abstract point.
-- The page shows the latest round. Tell the user to reload it after you publish.
+- From round 2 on, add a `"changes"` list next to `"blocks"`: one short plain-English line for each change, for example `"changes": ["Story 3 now covers phones.", "The export keeps the column order."]`. The page shows it at the top as "What changed in round N".
+- The page marks each block that is new or changed since the round before with "New". Keep the `id` of a block that did not change, and keep its text the same, or it shows as new.
+- A page that is open when you publish shows a bar: "Claude published round N." with a Reload button. The link stays the same for every round.
 
 ### 4. Read the comments and reply
 
@@ -94,3 +96,28 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
 - Claude replies to comments but does not start them.
 - Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the page.
+
+### 5. Wait for the leader's submit
+
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. Watch the log, so that the submit wakes you without a step in the terminal.
+
+Run the wait command in the background (in Claude Code, with `run_in_background`):
+
+```bash
+python3 "$RR" wait --review "$REVIEW" --after 0
+```
+
+- It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "at": "2026-12-20T10:00:00Z"}`.
+- Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
+- Without `--after`, it waits only for lines written after it starts.
+- Start it again after each round you publish. Each round can be submitted once.
+
+### 6. Answer a submit with the next round
+
+When the wait command prints a line with `"type": "submit"`:
+
+1. Read all comments with the `comments` command. The comments of the submitted round are the leader's input.
+2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block.
+3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
+4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.
+5. Start the wait command again, with `--after` set to the `n` of the submit you handled.
