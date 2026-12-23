@@ -816,6 +816,29 @@ class ReviewPage(unittest.TestCase):
         self.page("document.getElementById('tab-review').click(); true")
         self.wait("!document.getElementById('review-tab').hidden && document.getElementById('workflow-tab').hidden")
 
+    def test_the_workflow_tab_draws_a_hand_drawn_svg_that_reads_in_the_light_and_the_dark_theme(self):
+        self.set_step("spec")
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("!!document.querySelector('#workflow-tab svg rect.accent')")
+        shown = self.page("(function () { var svg = document.querySelector('#workflow-tab .drawing svg');"
+                          " return [svg.querySelector('title').textContent, svg.textContent.indexOf('You are here') >= 0,"
+                          " svg.querySelectorAll('rect.service').length, svg.querySelectorAll('rect.box').length,"
+                          " svg.getBoundingClientRect().width > 0]; })()")
+        self.assertEqual(shown, ["The workflow. The current step is Spec issue.", True, 1, 3, True])
+
+        def colours():
+            return self.page("(function () { var svg = document.querySelector('#workflow-tab .drawing svg');"
+                             " function c(sel, p) { return getComputedStyle(svg.querySelector(sel))[p]; }"
+                             " return [c('rect.accent', 'fill'), c('rect.service', 'fill'), c('rect.box', 'fill'),"
+                             " c('text', 'fill')]; })()")
+        self.theme("light")
+        light = colours()
+        self.theme("dark")
+        dark = colours()
+        for before, after in zip(light, dark):
+            self.assertNotEqual(before, after)
+        self.assertEqual(len(set(light[:3])), 3)   # done, current and later each have their own colour
+
     # The ticket tracker on the Workflow tab.
 
     def gh_answers(self, *nodes):

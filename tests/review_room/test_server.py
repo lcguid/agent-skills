@@ -1889,6 +1889,17 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("current step", self.workflow()["legend"])
         self.assertEqual(sum(t["tag"] == "line" for t in tags), 4)
 
+    def test_the_flow_diagram_is_a_hand_drawn_svg_with_a_title_and_a_you_are_here_mark(self):
+        self.set_workflow("build")
+        drawing = self.workflow()["drawing"]
+        tags, texts = self.flat(drawing)
+        self.assertEqual(drawing["tag"], "svg")
+        self.assertTrue(drawing["attrs"]["viewBox"].startswith("0 0 "))   # drawn by hand, not laid out by Mermaid
+        self.assertLessEqual(int(drawing["attrs"]["viewBox"].split()[2]), 800)
+        [title] = [t for t in tags if t["tag"] == "title"]
+        self.assertEqual(title["children"], ["The workflow. The current step is Build."])
+        self.assertIn("You are here", texts)
+
     def test_only_claude_sets_the_step_and_only_the_leader_asks_to_prepare(self):
         ana = self.invite("Ana")
         for token in [self.leader, ana]:
