@@ -326,6 +326,18 @@ def round_state(round_):
             "blind": bool(round_.get("blind")), "submitted": bool(round_.get("submitted"))}
 
 
+def state_change(payload):
+    """(changes, None) for the "comments" and "blind" that a request changes, or (None, why they are not usable)."""
+    changes = {key: payload[key] for key in ("comments", "blind") if key in payload}
+    if not changes:
+        return None, "Say what to change: \"comments\" (open or closed), \"blind\" (true or false), or both."
+    if changes.get("comments", "open") not in COMMENT_STATES:
+        return None, "\"comments\" must be \"open\" or \"closed\"."
+    if not isinstance(changes.get("blind", False), bool):
+        return None, "\"blind\" must be true or false."
+    return changes, None
+
+
 def visible_comments(state, person):
     """The comments this person receives. What someone else wrote in a blind round stays hidden from a
     role outside SEES_BLIND_ROUNDS, also in later rounds; a reply from the leader or Claude does not."""
@@ -405,15 +417,16 @@ def round_comments(state, number):
     return [c for c in state.get("comments", []) if c["round"] == number]
 
 
-def stale_round(state, number):
-    """Why the round that a request names is not the latest round, or None. A 409 problem."""
+def stale_round(state, number, after_submit=False):
+    """Why the round that a request names is not the latest round, or None. A 409 problem.
+    A submitted round is stale too, unless the request is one that a submitted round still takes."""
     if not state["rounds"]:
         return "There is no round yet."
     latest = latest_round(state)
     if number != latest["number"]:
         return (f"Claude published round {latest['number']} after round {number}. "
                 "Reload the page and read it first.")
-    if latest.get("submitted"):
+    if latest.get("submitted") and not after_submit:
         return f"Round {latest['number']} is already submitted. Claude answers it in the next round."
     return None
 
@@ -1153,31 +1166,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def set_round_state(self, person, payload):
         """The leader closes or reopens comments, or makes the round blind or lifts it, for the round they read."""
-        changes = {key: payload[key] for key in ("comments", "blind") if key in payload}
-        if not changes:
-            return self.send(400, "Say what to change: \"comments\" (open or closed), \"blind\" (true or false), or both.")
+        changes, problem = state_change(payload)
+        if problem:
+            return self.send(400, problem)
         if "comments" in changes and not self.allowed(person, "close_comments"):
             return None
         if "blind" in changes and not self.allowed(person, "blind"):
             return None
-        if changes.get("comments", "open") not in COMMENT_STATES:
-            return self.send(400, "\"comments\" must be \"open\" or \"closed\".")
-        if not isinstance(changes.get("blind", False), bool):
-            return self.send(400, "\"blind\" must be true or false.")
-        number = payload.get("round")
-        if not isinstance(number, int) or isinstance(number, bool):
+        number = round_number(payload)
+        if number is None:
             return self.send(400, "A change of the round state needs the \"round\" number that the leader read.")
         with LOCK:
             state = load(self.review)
-            if not state["rounds"]:
-                return self.send(409, "There is no round yet.")
-            problem = finished_problem(state)
+            problem = finished_problem(state) or stale_round(state, number, after_submit=True)
             if problem:
                 return self.send(409, problem)
             latest = latest_round(state)
-            if number != latest["number"]:
-                return self.send(409, f"Claude published round {latest['number']} after round {number}. "
-                                      "Reload the page and read it first.")
             if latest.get("submitted"):
                 return self.send(409, f"Round {latest['number']} is submitted. "
                                       "Change the state of the next round when Claude publishes it.")
