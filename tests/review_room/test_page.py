@@ -819,7 +819,8 @@ class ReviewPage(unittest.TestCase):
     def test_the_workflow_tab_draws_a_hand_drawn_svg_that_reads_in_the_light_and_the_dark_theme(self):
         self.set_step("spec")
         self.page("document.getElementById('tab-workflow').click(); true")
-        self.wait("!!document.querySelector('#workflow-tab svg rect.accent')")
+        self.wait("!!document.querySelector('#workflow-tab svg rect.accent') && "
+                  "document.querySelector('#workflow-tab svg rect.accent').parentNode.textContent === 'Spec issue'")
         shown = self.page("(function () { var svg = document.querySelector('#workflow-tab .drawing svg');"
                           " return [svg.querySelector('title').textContent, svg.textContent.indexOf('You are here') >= 0,"
                           " svg.querySelectorAll('rect.service').length, svg.querySelectorAll('rect.box').length,"
