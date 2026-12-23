@@ -842,6 +842,96 @@ class ReviewServer(unittest.TestCase):
         run("round", "--review", self.review, "--blind", "off", env=self.env)
         self.assertFalse(self.state(self.leader)["blind"])
 
+    # The leader's choice for the next round: keep comments closed, keep the round blind.
+
+    def set_next(self, token, **fields):
+        round_ = fields.pop("round", None) or self.state(self.leader)["round"]
+        return self.post(f"/api/round/next?t={token}", {"round": round_, **fields})
+
+    def test_a_new_round_has_no_choice_for_the_next_round_and_the_leader_sees_that(self):
+        self.publish_stories()
+        self.assertEqual(self.state(self.leader)["next_round"], {"comments": "open", "blind": False})
+
+    def test_the_leader_keeps_comments_closed_and_the_round_blind_into_the_next_round(self):
+        self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        self.set_round(self.leader, comments="closed", blind=True)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        status, body = self.set_next(self.leader, comments="closed", blind=True)   # after the submit: allowed
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body)["next_round"], {"comments": "closed", "blind": True})
+        status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": self.state(self.leader)["blocks"]})
+        self.assertEqual(json.loads(body), {"round": 2, "comments": "closed", "blind": True})
+        for token in [self.leader, self.claude, ana]:
+            state = self.state(token)
+            self.assertEqual((state["round"], state["comments"], state["blind"]), (2, "closed", True))
+        cid = self.comments(self.leader)[0]["id"]
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (403, 403))
+        self.assertEqual(self.try_to_write(self.leader, cid), (201, 201, 201))
+        self.assertEqual(self.state(self.leader)["next_round"], {"comments": "open", "blind": False})
+
+    def test_the_choice_holds_for_one_round_and_the_round_after_it_opens_again(self):
+        self.publish_stories()
+        self.set_next(self.leader, comments="closed")
+        self.publish_stories()
+        self.assertEqual((self.state(self.leader)["comments"], self.state(self.leader)["blind"]), ("closed", False))
+        self.publish_stories()
+        self.assertEqual((self.state(self.leader)["comments"], self.state(self.leader)["blind"]), ("open", False))
+
+    def test_the_leader_can_change_the_choice_until_claude_publishes(self):
+        self.publish_stories()
+        self.set_next(self.leader, comments="closed", blind=True)
+        self.assertEqual(json.loads(self.set_next(self.leader, blind=False)[1])["next_round"],
+                         {"comments": "closed", "blind": False})
+        self.set_next(self.leader, comments="open")
+        status, body = self.post(f"/api/rounds?t={self.leader}", self.STORIES)
+        self.assertEqual(json.loads(body), {"round": 2, "comments": "open", "blind": False})
+
+    def test_only_the_leader_sees_and_sets_the_choice_and_everyone_sees_the_round_state(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        self.set_next(self.leader, comments="closed")
+        for token in [self.claude, ana]:
+            self.assertNotIn("next_round", self.state(token))
+            self.assertNotIn("keep_state", self.state(token)["can"])
+        self.assertIn("keep_state", self.state(self.leader)["can"])
+        for token in [self.claude, ana]:
+            status, body = self.set_next(token, comments="open")
+            self.assertEqual(status, 403)
+            self.assertIn("Only the leader", body)
+        self.assertEqual(self.state(self.leader)["next_round"], {"comments": "closed", "blind": False})
+
+    def test_a_bad_choice_for_the_next_round_gets_a_clear_error_and_changes_nothing(self):
+        self.publish_stories()
+        for fields in [{"comments": "shut"}, {"blind": "yes"}, {"blind": 1}, {}]:
+            self.assertEqual(self.set_next(self.leader, **fields)[0], 400, fields)
+        self.assertEqual(self.post(f"/api/round/next?t={self.leader}", {"comments": "closed"})[0], 400)
+        self.publish_stories()
+        status, body = self.set_next(self.leader, round=1, comments="closed")
+        self.assertEqual(status, 409)
+        self.assertIn("round 2", body)
+        self.assertEqual(self.state(self.leader)["next_round"], {"comments": "open", "blind": False})
+
+    def test_there_is_no_choice_before_the_first_round_or_after_the_review_is_finished(self):
+        self.assertEqual(self.post(f"/api/round/next?t={self.leader}", {"round": 0, "comments": "closed"})[0], 409)
+        self.publish_stories()
+        self.gh_creates_issue()
+        self.assertEqual(self.finish().returncode, 0)
+        status, body = self.set_next(self.leader, comments="closed")
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
+    def test_claudes_round_command_sets_the_choice_and_publish_says_the_new_round_state(self):
+        self.publish_stories()
+        shown = json.loads(run("round", "--review", self.review, "--next-comments", "closed",
+                               "--next-blind", "on", env=self.env))
+        self.assertEqual((shown["round"], shown["next_round"]), (1, {"comments": "closed", "blind": True}))
+        round_file = os.path.join(self.home, "round.json")
+        with open(round_file, "w") as f:
+            json.dump(self.STORIES, f)
+        published = json.loads(run("publish", "--review", self.review, "--file", round_file, env=self.env))
+        self.assertEqual(published, {"round": 2, "comments": "closed", "blind": True})
+
     # Votes from invited people, "I'm done reviewing", and the activity panel.
 
     def votes(self, token):
@@ -2205,6 +2295,7 @@ class ReviewServer(unittest.TestCase):
         "lift blind": {"leader"},
         "close comments": {"leader"},
         "reopen comments": {"leader"},
+        "choose the state of the next round": {"leader"},
         "say the page is open": {"leader", "invited"},
         "read votes": {"leader", "claude", "invited"},
         "vote": {"invited"},
@@ -2276,6 +2367,7 @@ class ReviewServer(unittest.TestCase):
                 "lift blind": lambda: self.set_round(token, blind=False),
                 "close comments": lambda: self.set_round(token, comments="closed"),
                 "reopen comments": lambda: self.set_round(token, comments="open"),
+                "choose the state of the next round": lambda: self.set_next(token, comments="closed", blind=True),
                 "say the page is open": lambda: self.post(f"/api/presence?t={token}", {}),
                 "read votes": lambda: self.get(f"/api/votes?t={token}"),
                 "vote": lambda: self.vote(token, "xlsx"),

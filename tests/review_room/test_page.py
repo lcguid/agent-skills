@@ -353,6 +353,34 @@ class ReviewPage(unittest.TestCase):
         self.assertNotIn("Close comments", shown)
         self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
 
+    def tick_in_bar(self, label):
+        self.page("Array.from(document.querySelectorAll('#bar label')).find(function (l) {"
+                  f" return l.textContent.trim() === {json.dumps(label)}; }}).querySelector('input').click(); true")
+
+    def test_the_leader_keeps_comments_closed_and_the_round_blind_and_the_next_round_starts_so(self):
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}.indexOf('In the next round:') >= 0")
+        self.tick_in_bar("Keep comments closed")
+        self.wait("!!document.querySelector('#bar .next-round input:checked')")
+        self.tick_in_bar("Keep the round blind")
+        self.wait("document.querySelectorAll('#bar .next-round input:checked').length === 2")
+        self.assertEqual(self.state()["next_round"], {"comments": "closed", "blind": True})
+        self.publish(ROUND)
+        self.open_as_invited()
+        shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
+        self.assertIn("This round is blind.", shown)
+        self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
+        self.assertFalse(self.page("own('us-1').some(function (n) { return n.textContent === 'Comment'; })"))
+
+    def test_without_a_choice_the_next_round_opens_and_an_invited_page_has_no_choice(self):
+        self.assertFalse(self.page("document.querySelector('#bar .next-round input:checked') !== null"))
+        self.assertEqual(self.page("document.querySelectorAll('#bar .next-round input').length"), 2)
+        self.open_as_invited()
+        self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
+        self.publish(ROUND)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"{self.bar_text()}.indexOf('Comments are open.') >= 0")
+
     # Votes, "I'm done reviewing", and the leader's activity panel.
 
     def invite_link(self, name):

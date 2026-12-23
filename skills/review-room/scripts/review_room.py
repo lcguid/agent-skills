@@ -59,6 +59,7 @@ PERMISSIONS = {
     "invite": ({"leader"}, "Only the leader can make, list or revoke invite links."),
     "close_comments": ({"leader"}, "Only the leader can close or reopen comments."),
     "blind": ({"leader"}, "Only the leader can make a round blind."),
+    "keep_state": ({"leader"}, "Only the leader chooses to keep comments closed or the round blind in the next round."),
     "vote": ({"invited"}, "Only invited people vote. The leader picks an option, and the pick decides."),
     "done": ({"invited"}, "Only invited people mark that they are done reviewing."),
     "presence": ({"leader", "invited"}, "Only the leader and invited people have a page that can be open."),
@@ -324,6 +325,12 @@ def round_state(round_):
     """What every reader sees of the state of a round."""
     return {"round": round_["number"], "comments": round_.get("comments", "open"),
             "blind": bool(round_.get("blind")), "submitted": bool(round_.get("submitted"))}
+
+
+def next_round_state(round_):
+    """The state that the next round starts in: open and not blind, unless the leader keeps it closed or blind."""
+    keep = round_.get("next_round", {})
+    return {"comments": keep.get("comments", "open"), "blind": bool(keep.get("blind"))}
 
 
 def state_change(payload):
@@ -707,7 +714,9 @@ class Handler(BaseHTTPRequestHandler):
                                               "done": is_done(person, latest),
                                               "by": link_id(person),
                                               "finished": bool(state.get("finished")),
-                                              "can": sorted(a for a in PERMISSIONS if may(person, a, latest))}),
+                                              "can": sorted(a for a in PERMISSIONS if may(person, a, latest)),
+                                              **({"next_round": next_round_state(latest)}
+                                                 if may(person, "keep_state", latest) else {})}),
                              "application/json")
         if url.path == "/api/events":
             if not self.allowed(person, "read_events"):
@@ -802,13 +811,16 @@ class Handler(BaseHTTPRequestHandler):
                 if problem:
                     return self.send(409, problem)
                 number = len(state["rounds"]) + 1
-                state["rounds"].append({"number": number, "blocks": blocks, "changes": changes})
+                start = next_round_state(latest_round(state))
+                state["rounds"].append({"number": number, "blocks": blocks, "changes": changes, **start})
                 save(self.review, state)
-            return self.send(201, json.dumps({"round": number}), "application/json")
+            return self.send(201, json.dumps({"round": number, **start}), "application/json")
         if url.path == "/api/submit":
             return self.submit(person, payload)
         if url.path == "/api/round":
             return self.set_round_state(person, payload)
+        if url.path == "/api/round/next":
+            return self.set_next_round_state(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
         if url.path == "/api/answers":
@@ -1189,6 +1201,28 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
         return self.send(200, json.dumps(round_state(latest)), "application/json")
 
+    def set_next_round_state(self, person, payload):
+        """The leader chooses the state that the next round starts in: comments kept closed, the round kept blind.
+        The choice belongs to the round the leader read, also after its submit; the next publish applies it."""
+        if not self.allowed(person, "keep_state"):
+            return None
+        changes, problem = state_change(payload)
+        if problem:
+            return self.send(400, problem)
+        number = round_number(payload)
+        if number is None:
+            return self.send(400, "A choice for the next round needs the \"round\" number that the leader read.")
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state) or stale_round(state, number, after_submit=True)
+            if problem:
+                return self.send(409, problem)
+            latest = latest_round(state)
+            latest["next_round"] = {**next_round_state(latest), **changes}
+            save(self.review, state)
+        return self.send(200, json.dumps({**round_state(latest), "next_round": next_round_state(latest)}),
+                         "application/json")
+
     def add_invite(self, person, payload):
         """The leader invites one named person: a new secret link that acts under that name."""
         if not self.allowed(person, "invite"):
@@ -1402,13 +1436,27 @@ def cmd_revoke(args):
 
 
 def cmd_round(args):
-    """Close or reopen comments, or make the latest round blind or lift it, as the leader asks."""
-    payload = {"round": json.loads(request(args.review, "leader", "/api/state"))["round"]}
-    if args.comments:
-        payload["comments"] = args.comments
-    if args.blind:
-        payload["blind"] = args.blind == "on"
-    call(args.review, "leader", "/api/round", payload)
+    """Close or reopen comments, or make the latest round blind or lift it, as the leader asks. With --next-comments
+    or --next-blind: the state that the next round starts in. Print the state after the last change."""
+    number = json.loads(request(args.review, "leader", "/api/state"))["round"]
+
+    def change(comments, blind):
+        payload = {"round": number}
+        if comments:
+            payload["comments"] = comments
+        if blind:
+            payload["blind"] = blind == "on"
+        return payload
+
+    now = change(args.comments, args.blind)
+    later = change(args.next_comments, args.next_blind)
+    changes_now, changes_later = now.keys() - {"round"}, later.keys() - {"round"}
+    shown = None
+    if changes_now or not changes_later:   # with no change at all, the server says what is missing
+        shown = request(args.review, "leader", "/api/round", now)
+    if changes_later:
+        shown = request(args.review, "leader", "/api/round/next", later)
+    print(shown)
 
 
 def cmd_comments(args):
@@ -1577,10 +1625,14 @@ def main(argv=None):
     p.add_argument("--review", required=True)
     p.add_argument("--id", required=True, help="the invite id from the invites command, for example i2")
     p.set_defaults(func=cmd_revoke)
-    p = sub.add_parser("round", help="close or reopen comments, or make the latest round blind (Claude's command)")
+    p = sub.add_parser("round", help="close or reopen comments, or make the latest round blind, now or in the next "
+                                    "round (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--comments", choices=COMMENT_STATES, help="open: everyone writes; closed: only the leader")
     p.add_argument("--blind", choices=("on", "off"), help="on: each invited person sees only their own comments")
+    p.add_argument("--next-comments", choices=COMMENT_STATES,
+                   help="the next round starts with comments open (the default) or kept closed")
+    p.add_argument("--next-blind", choices=("on", "off"), help="on: the next round starts blind too (default: off)")
     p.set_defaults(func=cmd_round)
     p = sub.add_parser("comments", help="print every comment and its replies as JSON (Claude's command)")
     p.add_argument("--review", required=True)
