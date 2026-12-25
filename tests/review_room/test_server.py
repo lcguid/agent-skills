@@ -144,6 +144,15 @@ class ReviewServer(unittest.TestCase):
             self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
             self.assertIn("default-src 'self'", r.headers.get("Content-Security-Policy", ""))
 
+    def test_the_server_serves_the_bundled_reading_font_and_nothing_else_from_its_folder(self):
+        for name in ["AtkinsonHyperlegibleNext-latin.woff2", "AtkinsonHyperlegibleNext-latin-ext.woff2"]:
+            with urllib.request.urlopen(f"{self.base}/fonts/{name}", timeout=10) as r:
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers.get("Content-Type"), "font/woff2")
+                self.assertEqual(r.read(4), b"wOF2")
+        for path in ["/fonts/OFL.txt", "/fonts/other.woff2", "/fonts/../scripts/review_room.py"]:
+            self.assertEqual(self.get(path)[0], 403, path)   # not a page file: refused like any request without a link
+
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)
