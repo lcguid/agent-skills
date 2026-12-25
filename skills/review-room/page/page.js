@@ -63,6 +63,74 @@
     });
   }
 
+  // A poll redraws a part of the page from new data. keep() runs such a redraw and then gives the reader
+  // back what they had: the focus, the text cursor in a text box, the scroll position of each list, and
+  // the place they read. A redrawn element is found again by what it is: the items it sits in, its tag,
+  // and its name or label; a control whose label changed (a count in it, for example) is found by its
+  // place alone, when only one control is there. The place they read is an anchor (the focused control,
+  // or the element in the view) that stays at the same height on the screen, even when text above it grows.
+  function placeKey(node) {
+    var where = [];
+    for (var n = node.parentElement; n && n !== document.body; n = n.parentElement) {
+      var id = n.dataset.block || n.dataset.option || n.dataset.step || n.id;
+      if (id) where.push(id);
+    }
+    return where.join('/') + '|' + node.tagName + '|' + node.className;
+  }
+
+  function controlKey(node) {
+    var name = node.getAttribute('aria-label') || node.name || (node.tagName === 'BUTTON' ? node.textContent : '');
+    return placeKey(node) + '|' + name;
+  }
+
+  function sameControls(key, tag, keyOf) {
+    return Array.prototype.filter.call(document.querySelectorAll(tag), function (n) { return (keyOf || controlKey)(n) === key; });
+  }
+
+  // Where an element is, so that the same element is found again after a redraw.
+  function locate(node) {
+    var key = controlKey(node);
+    return { key: key, place: placeKey(node), tag: node.tagName, nth: sameControls(key, node.tagName).indexOf(node) };
+  }
+
+  function find(spot) {
+    var found = sameControls(spot.key, spot.tag)[spot.nth];
+    if (found) return found;
+    var samePlace = sameControls(spot.place, spot.tag, placeKey);
+    return samePlace.length === 1 ? samePlace[0] : null;
+  }
+
+  function keep(draw) {
+    var focused = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    var focusedAt = focused && locate(focused);
+    var cursor = focused && typeof focused.selectionStart === 'number'
+      ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    var lists = Array.prototype.filter.call(document.querySelectorAll('body *'), function (n) {
+      return n.scrollTop > 0 || n.scrollLeft > 0;
+    }).map(function (n) { return { at: locate(n), top: n.scrollTop, left: n.scrollLeft }; });
+    var pageX = window.scrollX, pageY = window.scrollY;
+    // A reader at the top of the page, with nothing focused, stays at the top.
+    var anchor = focused || (pageY > 0 ? document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 3) : null);
+    var anchorAt = anchor && locate(anchor);
+    var anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+    var result = draw();
+    if (focused && !focused.isConnected) {
+      var refocus = find(focusedAt);
+      if (refocus) {
+        refocus.focus({ preventScroll: true });
+        if (cursor && typeof refocus.setSelectionRange === 'function') refocus.setSelectionRange(cursor[0], cursor[1], cursor[2]);
+      }
+    }
+    lists.forEach(function (list) {
+      var n = find(list.at);
+      if (n) { n.scrollTop = list.top; n.scrollLeft = list.left; }
+    });
+    var anchorNow = anchor && (anchor.isConnected ? anchor : find(anchorAt));
+    if (anchorNow) window.scrollBy(0, anchorNow.getBoundingClientRect().top - anchorTop);
+    else if (window.scrollX !== pageX || window.scrollY !== pageY) window.scrollTo(pageX, pageY);
+    return result;
+  }
+
   // The text a reader selected inside this block's own words, or ''.
   function selectedQuote(node) {
     var sel = window.getSelection();
@@ -76,7 +144,7 @@
   }
 
   // The form for a new comment on a block, or for a reply to one comment.
-  function openForm(node, quote, replyTo) {
+  function openForm(node, quote, replyTo, quiet) {
     var slot = node.querySelector(':scope > .compose, :scope > .section-conversation > .compose');
     slot.textContent = '';
     var form = el('form', 'form');
@@ -99,6 +167,7 @@
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
     form.appendChild(error);
+    form.draft = { block: node.dataset.block, quote: quote, replyTo: replyTo, box: box };
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var payload = replyTo ? { text: box.value } : { block: node.dataset.block, text: box.value };
@@ -110,7 +179,8 @@
         .catch(function (err) { error.textContent = err.message; save.disabled = false; });
     });
     slot.appendChild(form);
-    box.focus();
+    if (!quiet) box.focus();
+    return box;
   }
 
   // The "Comment" button, the conversation and the form slot of one block.
@@ -320,7 +390,7 @@
       if (text === lastVotes) return;
       lastVotes = text;
       votes = data.votes;
-      showAllVotes();
+      keep(showAllVotes);
     });
   }
 
@@ -468,7 +538,7 @@
       var text = JSON.stringify(data.comments);
       if (text === lastComments) return;
       lastComments = text;
-      renderComments(data.comments);
+      keep(function () { renderComments(data.comments); });
     });
   }
 
@@ -647,7 +717,7 @@
   function refreshFinal() {
     var panel = document.getElementById('final');
     if (!can.read_final || !shownRound) { panel.hidden = true; return Promise.resolve(); }
-    return api('/api/final').then(showFinal);
+    return api('/api/final').then(function (final) { keep(function () { showFinal(final); }); });
   }
 
   // "I'm done reviewing" for an invited person, and the mark that says they are done.
@@ -755,7 +825,17 @@
 
   // Draw the round again, with its conversations, for example after a change of what the reader may do.
   function redraw(state) {
-    render(state);
+    var drafts = Array.prototype.map.call(document.querySelectorAll('#doc form.form'), function (form) {
+      return { block: form.draft.block, quote: form.draft.quote, replyTo: form.draft.replyTo, text: form.draft.box.value };
+    });
+    keep(function () {
+      render(state);
+      // A comment or a reply that is still being written stays open, if the reader may still send it.
+      drafts.forEach(function (d) {
+        var node = document.querySelector('[data-block="' + CSS.escape(d.block) + '"]');
+        if (node && (d.replyTo ? can.reply : can.comment)) openForm(node, d.quote, d.replyTo, true).value = d.text;
+      });
+    });
     lastComments = '';
     lastChat = '';
     return Promise.all([refreshComments(), refreshChat(), refreshWorkflow()]);
@@ -770,8 +850,7 @@
       if (state.round === shownRound) {
         if (state.can.join() !== lastCan) return redraw(state);
         if (state.updated.join() !== shownUpdated) offerReload('The leader applied a change from the chat. ');
-        renderDone(state);
-        return renderRoundState(state);
+        return keep(function () { renderDone(state); renderRoundState(state); });
       }
       if (state.round > shownRound) offerReload('Claude published round ' + state.round + '. ', true);
     });
@@ -794,14 +873,16 @@
       lastAnswers = text;
       picks = {};
       data.answers.forEach(function (a) { picks[a.question] = a.option; });
-      questions.forEach(function (card) {
-        var node = document.getElementById('b-' + card.id);
-        Array.prototype.forEach.call(node.querySelectorAll('input'), function (r) {
-          r.checked = r.value === picks[card.id];
+      keep(function () {
+        questions.forEach(function (card) {
+          var node = document.getElementById('b-' + card.id);
+          Array.prototype.forEach.call(node.querySelectorAll('input'), function (r) {
+            r.checked = r.value === picks[card.id];
+          });
+          showPick(node, card);
         });
-        showPick(node, card);
+        renderNext();
       });
-      renderNext();
     });
   }
 
@@ -866,18 +947,23 @@
       var text = JSON.stringify(data);
       if (text === lastActivity) return;
       lastActivity = text;
-      panel.hidden = false;
-      panel.textContent = '';
-      panel.appendChild(el('h2', null, 'People'));
-      var people = el('ul', 'people');
-      data.people.forEach(function (p) { people.appendChild(personLine(p)); });
-      panel.appendChild(people);
-      panel.appendChild(el('h2', null, 'Activity'));
-      if (!data.activity.length) panel.appendChild(el('p', 'hint', 'No comments or votes yet.'));
-      var list = el('div', 'entries');
-      data.activity.forEach(function (e) { list.appendChild(activityLine(e)); });
-      panel.appendChild(list);
+      keep(function () { drawActivity(panel, data); });
     });
+  }
+
+  // The people and the activity lines of the panel.
+  function drawActivity(panel, data) {
+    panel.hidden = false;
+    panel.textContent = '';
+    panel.appendChild(el('h2', null, 'People'));
+    var people = el('ul', 'people');
+    data.people.forEach(function (p) { people.appendChild(personLine(p)); });
+    panel.appendChild(people);
+    panel.appendChild(el('h2', null, 'Activity'));
+    if (!data.activity.length) panel.appendChild(el('p', 'hint', 'No comments or votes yet.'));
+    var list = el('div', 'entries');
+    data.activity.forEach(function (e) { list.appendChild(activityLine(e)); });
+    panel.appendChild(list);
   }
 
   // The leader's chat with Claude. Claude answers here, and may propose a change to the wording of
@@ -967,14 +1053,16 @@
       if (text === lastChat) return;
       lastChat = text;
       var list = chatParts.messages;
-      list.textContent = '';
-      if (!data.messages.length) list.appendChild(el('p', 'hint', 'No messages yet.'));
-      data.messages.forEach(function (m) {
-        var n = renderMessage(m, 'message' + (m.role === 'claude' ? ' from-claude' : ''));
-        if (m.proposal) n.appendChild(renderProposal(m));
-        list.appendChild(n);
+      keep(function () {
+        list.textContent = '';
+        if (!data.messages.length) list.appendChild(el('p', 'hint', 'No messages yet.'));
+        data.messages.forEach(function (m) {
+          var n = renderMessage(m, 'message' + (m.role === 'claude' ? ' from-claude' : ''));
+          if (m.proposal) n.appendChild(renderProposal(m));
+          list.appendChild(n);
+        });
       });
-      list.scrollTop = list.scrollHeight;
+      list.scrollTop = list.scrollHeight;   // a new message shows at the end of the list
       var last = data.messages[data.messages.length - 1];
       chatParts.status.textContent = last && last.role === 'leader' ? 'Sent. Claude answers here.' : '';
     });
@@ -1176,8 +1264,10 @@
       var text = JSON.stringify(wf);
       if (text === lastWorkflow) return;
       lastWorkflow = text;
-      renderWorkflowBar(wf);
-      renderWorkflowTab(wf);
+      keep(function () {
+        renderWorkflowBar(wf);
+        renderWorkflowTab(wf);
+      });
     });
   }
 
