@@ -165,6 +165,8 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(status, 200)
         for name in ["Easy to use", "Gets it right", "Safe to do", "Cheap to build"]:
             self.assertIn(name, body)
+        for key in ["user_experience", "correctness", "risk", "cost"]:   # the keys of "ratings" in a round
+            self.assertIn(f"key: '{key}'", body)
         status, page = self.get(f"/?t={self.leader}")
         self.assertLess(page.index('<script src="/scales.js"></script>'), page.index('<script src="/page.js"></script>'))
 
