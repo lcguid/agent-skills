@@ -900,5 +900,127 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("The review is finished.", self.page("document.getElementById('round-state').textContent"))
 
 
+    # The platform pass: a poll redraw gives the reader back the focus, the text cursor, a half-typed
+    # comment and the scroll position; every colour token resolves in both themes.
+
+    def test_a_poll_redraw_of_the_workflow_tab_keeps_the_focus_on_the_same_control(self):
+        self.page("document.getElementById('tab-workflow').click(); true")
+        copy = "document.querySelector('#workflow-tab button[aria-label=\"Copy the command /to-spec\"]')"
+        self.wait(f"!!{copy}")
+        self.page(f"window.before = {copy}; window.before.focus(); true")
+        self.set_step("grill", [{"text": "A new line on the checklist.", "done": False}])   # the poll redraws the tab
+        self.wait(f"{self.workflow_text()}.indexOf('A new line on the checklist.') >= 0")
+        self.assertEqual(self.page("[document.activeElement !== window.before,"
+                                   " document.activeElement.getAttribute('aria-label')]"),
+                         [True, "Copy the command /to-spec"])
+
+    def test_a_reader_at_the_top_stays_at_the_top_while_the_page_draws_its_parts(self):
+        self.open_questions_round()
+        self.browser.send("Emulation.setDeviceMetricsOverride",   # a tall screen: the view starts below the header
+                          {"width": 1440, "height": 900, "deviceScaleFactor": 1, "mobile": False})
+        self.page("window.beforeReload = true; setTimeout(function () { location.reload(); }, 0); true")
+        self.wait("!window.beforeReload && document.readyState === 'complete' && block('q-3') !== null")
+        self.wait("!!document.querySelector('#workflow .steps') && !!document.querySelector('#chat textarea')"
+                  " && !!document.querySelector('#activity .people')")
+        self.assertEqual(self.page("window.scrollY"), 0)
+
+    def test_a_poll_redraw_keeps_the_focus_on_a_button_whose_count_changed(self):
+        self.open_questions_round()
+        self.page(f"{self.next_button()}.focus(); true")
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "a"})   # a pick from another page
+        self.wait(f"{self.next_button()}.textContent.indexOf('2 open') >= 0")
+        self.assertEqual(self.page(f"document.activeElement === {self.next_button()}"), True)
+
+    def half_typed(self):
+        return "own('us-2').find(function (n) { return n.tagName === 'TEXTAREA'; })"
+
+    def test_a_redraw_keeps_a_half_typed_comment_its_text_cursor_and_its_place_on_the_screen(self):
+        self.page("document.body.style.paddingBottom = '3000px'; true")   # room to scroll
+        self.page("press('us-2', 'Comment')")
+        self.wait(f"!!{self.half_typed()}")
+        self.page(f"var box = {self.half_typed()}; box.value = 'Half a thought'; box.focus(); box.setSelectionRange(4, 7);"
+                  " window.scrollTo(0, 300); window.top0 = box.getBoundingClientRect().top; true")
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait("ownText('us-1').indexOf('Which browser?') >= 0")   # the poll redrew the threads, above the box too
+        self.assertEqual(self.page(f"var box = {self.half_typed()}; [document.activeElement === box, box.value,"
+                                   " box.selectionStart, box.selectionEnd,"
+                                   " Math.abs(box.getBoundingClientRect().top - window.top0) < 2]"),
+                         [True, "Half a thought", 4, 7, True])
+        # Apply draws the whole round again; the comment that is still being written stays, in its place.
+        self.claude_says("Clearer wording.", {"blocks": [{"id": "us-1", "text": "As the leader, I want a page."}]})
+        self.wait(f"{self.chat_text()}.indexOf('Clearer wording.') >= 0")
+        self.page(f"var box = {self.half_typed()}; box.focus(); box.setSelectionRange(4, 7);"
+                  " window.top0 = box.getBoundingClientRect().top; true")
+        self.press_in_chat("Apply")
+        self.wait("ownText('us-1').indexOf('I want a page.') >= 0")
+        self.assertEqual(self.page(f"var box = {self.half_typed()}; [box.value, Math.abs(box.getBoundingClientRect().top"
+                                   " - window.top0) < 2]"), ["Half a thought", True])
+
+    def test_a_poll_redraw_of_the_activity_panel_keeps_the_scroll_position_of_its_list(self):
+        for n in range(15):
+            self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": f"Comment {n}."})
+        entries = "document.querySelector('#activity .entries')"
+        self.wait(f"!!{entries} && {entries}.children.length === 15 && {entries}.scrollHeight > {entries}.clientHeight + 100")
+        self.page(f"{entries}.scrollTop = 100; window.list = {entries}; true")
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "One more."})
+        self.wait(f"{entries}.children.length === 16")
+        self.assertEqual(self.page(f"[{entries} !== window.list, {entries}.scrollTop]"), [True, 100])
+
+    def tokens(self):
+        """Each colour token on :root, as the page resolves it now. A token that does not resolve leaves
+        the probe with the colour of its parent, rgb(1, 2, 3)."""
+        return self.page("""(function () {
+          var names = [];
+          (function walk(rules) { Array.from(rules).forEach(function (r) {
+            if (r.cssRules) walk(r.cssRules);
+            if (r.selectorText === ':root') for (var i = 0; i < r.style.length; i++) {
+              if (r.style[i].indexOf('--') === 0 && r.style[i] !== '--mono') names.push(r.style[i]); } }); })(
+            document.styleSheets[0].cssRules);
+          var parent = document.createElement('p'), probe = document.createElement('span');
+          parent.style.color = 'rgb(1, 2, 3)'; parent.appendChild(probe); document.body.appendChild(parent);
+          var out = {};
+          names.forEach(function (n) { probe.style.color = 'var(' + n + ')'; out[n] = getComputedStyle(probe).color; });
+          parent.remove();
+          return out; })()""")
+
+    def test_every_colour_token_resolves_in_the_light_and_the_dark_theme(self):
+        self.theme("light")
+        light = self.tokens()
+        self.theme("dark")
+        dark = self.tokens()
+        self.assertGreaterEqual(len(light), 20)
+        self.assertEqual(sorted(light), sorted(dark))
+        for name in light:
+            self.assertNotIn(light[name], ("rgb(1, 2, 3)", ""), name)
+            self.assertNotIn(dark[name], ("rgb(1, 2, 3)", ""), name)
+            self.assertNotEqual(light[name], dark[name], f"{name} is the same in both themes")
+
+    def test_the_styles_follow_the_readers_text_size_and_define_each_colour_once(self):
+        found = self.page("""(function () {
+          var pxText = [], literals = [], outside = [], layers = [];
+          var colour = /#[0-9a-f]{3,8}\\b|rgba?\\(|hsla?\\(/i;
+          (function walk(rules) { Array.from(rules).forEach(function (r) {
+            if (r instanceof CSSLayerBlockRule) layers.push(r.name);
+            if (r.cssRules) walk(r.cssRules);
+            if (!r.style) return;
+            for (var i = 0; i < r.style.length; i++) {
+              var prop = r.style[i], value = r.style.getPropertyValue(prop).replace(/rgba\\(0, 0, 0, 0\\)/g, 'transparent');
+              if (/^(font-size|line-height|letter-spacing)$/.test(prop) && /px/.test(value)) pxText.push(r.selectorText + ' ' + prop);
+              if (/^(html|:root)$/.test(r.selectorText) && prop === 'font-size') pxText.push('root font size');
+              if (colour.test(value)) {
+                if (r.selectorText === ':root' && prop.indexOf('--') === 0) literals.push.apply(literals, value.match(/#[0-9a-f]{3,8}\\b/gi));
+                else outside.push(r.selectorText + ' ' + prop);
+              }
+            }
+          }); })(document.styleSheets[0].cssRules);
+          var seen = {}, twice = literals.filter(function (c) { c = c.toLowerCase(); var again = seen[c]; seen[c] = true; return again; });
+          return {pxText: pxText, outside: outside, twice: twice, layers: layers,
+                  scale: !!document.querySelector('meta[name="text-scale"][content="scale"]')}; })()""")
+        self.assertEqual(found["pxText"], [])
+        self.assertEqual(found["outside"], [])   # every colour is a token
+        self.assertEqual(found["twice"], [])     # and each one is defined once
+        self.assertEqual(found["layers"][:4], ["base", "layout", "components", "diagrams"])
+        self.assertTrue(found["scale"])
+
 if __name__ == "__main__":
     unittest.main()
