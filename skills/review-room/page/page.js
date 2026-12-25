@@ -41,14 +41,16 @@
   var finalSaved = '';     // the text the server holds; text in the box that differs from it is not saved yet
   var finalParts = null;   // the parts of the leader's final-input panel, made once per page render
   var picks = {};          // question id -> the option id the leader picked
+  var notes = {};          // question id -> the leader's note with that pick
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
   // The names of the text fields of a block, as a question card and a proposed change show them.
   var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
                       why: 'Why it matters' };
-  var RATINGS = [['user_experience', 'User experience'], ['correctness', 'Correctness'],
-                 ['risk', 'Risk'], ['cost', 'Cost']];
+  // The rating scales, with what each one measures and the anchor word of each score: scales.js.
+  var SCALES = window.REVIEW_ROOM_SCALES || [];
+  var LETTERS = 'ABCDEFGHI';   // an option's letter; the number keys 1-9 pick the option with that place
   var SVG_NS = 'http://www.w3.org/2000/svg';
   // The server sends a drawing as plain data, already checked against its allowlist. The page draws
   // only the same elements, and never an event handler, link or style, even if the server's check had a gap.
@@ -435,62 +437,142 @@
     return card.options.filter(function (o) { return o.id === picks[card.id]; })[0] || null;
   }
 
+  function letterOf(card, option) { return LETTERS.charAt(card.options.indexOf(option)); }
+
+  // What a card shows of its decision: the state chip, the picked option, and the pick line.
   function showPick(node, card) {
-    var line = node.querySelector(':scope > .body > .pick');
     var option = pickedOption(card);
     Array.prototype.forEach.call(node.querySelectorAll('.option'), function (box) {
       box.toggleAttribute('data-picked', !!option && box.dataset.option === option.id);
     });
-    line.textContent = !option ? 'No option picked yet.'
+    node.querySelector('.chip.state').textContent = option ? 'Decided: ' + letterOf(card, option) : 'Open';
+    node.querySelector('.pick').textContent = !option ? 'No option picked yet.'
       : (can.pick ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }
 
-  function renderOption(card, option, error) {
+  // The leader picks an option, with the note in the card's note box. A failed pick puts the old one back.
+  function sendPick(card, optionId) {
+    var node = document.getElementById('b-' + card.id);
+    var error = node.querySelector('.options > .error');
+    var note = node.querySelector('.d-foot textarea');
+    var before = picks[card.id];
+    error.textContent = '';
+    picks[card.id] = optionId;   // show it at once; the server's answer confirms it
+    showPick(node, card);
+    return api('/api/answers', { question: card.id, option: optionId, note: note ? note.value : '' })
+      .then(function (answer) { picks[card.id] = answer.option; notes[card.id] = answer.note || ''; })
+      .catch(function (err) { error.textContent = err.message; picks[card.id] = before; })
+      .then(function () {
+        Array.prototype.forEach.call(node.querySelectorAll('.option input'), function (r) {
+          r.checked = r.value === picks[card.id];
+        });
+        showPick(node, card); renderNext(); drawNavigation();
+      });
+  }
+
+  // A rating is a score, or { score, why }.
+  function scoreOf(rating) { return typeof rating === 'object' && rating ? rating.score : rating; }
+  function whyOf(rating) { return typeof rating === 'object' && rating ? rating.why : ''; }
+
+  // One rating: a button with the scale's name, a 5-segment bar, the score and its anchor word. A click
+  // opens what the scale measures, what each score means on it, and the reason for this score.
+  function ratingRow(card, option, scale) {
+    var rating = option.ratings[scale.key], score = scoreOf(rating), why = whyOf(rating);
+    var row = el('div', 'rating');
+    row.setAttribute('role', 'listitem');
+    var button = el('button', 'r-btn');
+    button.type = 'button';
+    button.setAttribute('aria-expanded', 'false');
+    button.appendChild(el('span', 'r-label', scale.name));
+    var bar = el('span', 'r-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    for (var i = 1; i <= 5; i += 1) bar.appendChild(el('i', i <= score ? 'on' : null));
+    button.appendChild(bar);
+    button.appendChild(el('b', 'r-num', String(score)));
+    button.appendChild(el('span', 'sr', ' of 5, '));
+    button.appendChild(el('span', 'r-word', scale.anchors[score - 1]));
+    var detail = el('div', 'r-detail');
+    detail.id = 'rate-' + card.id + '-' + option.id + '-' + scale.key;
+    detail.hidden = true;
+    detail.appendChild(el('p', 'scale', scale.name + ': ' + scale.measures));
+    detail.appendChild(el('p', 'anchors', scale.anchors.map(function (w, n) { return (n + 1) + ' ' + w; }).join(' · ')));
+    detail.appendChild(el('p', 'score', score + ' of 5: ' + scale.anchors[score - 1] + '.' + (why ? ' Why: ' + why + '.' : '')));
+    button.setAttribute('aria-controls', detail.id);
+    button.addEventListener('click', function () {
+      detail.hidden = !detail.hidden;
+      button.setAttribute('aria-expanded', String(!detail.hidden));
+    });
+    row.appendChild(button);
+    row.appendChild(detail);
+    return row;
+  }
+
+  // "Shortcomings": the weakest point first, then every rating of 3 or less with its reason. Always shown.
+  function shortcomings(option) {
+    var list = [['Weakest point: ', option.weakness]];
+    SCALES.forEach(function (scale) {
+      var rating = option.ratings[scale.key], score = scoreOf(rating);
+      if (score <= 3) list.push([scale.name + ' ' + score + '/5: ', whyOf(rating) || scale.anchors[score - 1]]);
+    });
+    var box = el('div', 'short');
+    var head = el('p', 'short-head', 'Shortcomings · ');
+    head.appendChild(el('b', null, String(list.length)));
+    box.appendChild(head);
+    var ul = el('ul');
+    list.forEach(function (x) {
+      var li = el('li');
+      li.appendChild(el('span', 'k', x[0]));
+      li.appendChild(el('span', 'say', x[1]));
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    return box;
+  }
+
+  // One option: its letter, label, the votes by name, the example, the ratings and its shortcomings.
+  // For the leader a click anywhere on the option, outside its buttons and selected text, picks it.
+  function renderOption(card, option) {
     var box = el('div', 'option' + (option.id === card.recommended ? ' recommended' : ''));
     box.dataset.option = option.id;
-    var head = el('label', 'option-head');
+    var idBase = 'opt-' + card.id + '-' + option.id;
+    var letter = el('span', 'letter', letterOf(card, option));
+    letter.id = idBase + '-letter';
+    var label = el('span', 'say option-label', option.label);
+    label.id = idBase + '-label';
     if (can.pick) {
       var radio = el('input');
       radio.type = 'radio';
       radio.name = 'pick-' + card.id;
       radio.value = option.id;
       radio.checked = picks[card.id] === option.id;
-      radio.addEventListener('change', function () {
-        var before = picks[card.id];
-        error.textContent = '';
-        api('/api/answers', { question: card.id, option: option.id })
-          .then(function (answer) { picks[card.id] = answer.option; })
-          .catch(function (err) {
-            error.textContent = err.message;
-            Array.prototype.forEach.call(box.parentNode.querySelectorAll('input'), function (r) {
-              r.checked = r.value === before;
-            });
-          })
-          .then(function () { showPick(document.getElementById('b-' + card.id), card); renderNext(); drawNavigation(); });
+      radio.setAttribute('aria-labelledby', letter.id + ' ' + label.id);
+      radio.addEventListener('change', function () { if (radio.checked) sendPick(card, option.id); });
+      box.appendChild(radio);
+      box.addEventListener('click', function (e) {
+        if (e.target === radio || e.target.closest('button, a, input, textarea') || !getSelection().isCollapsed) return;
+        if (!radio.checked) radio.click();
+        radio.focus({ preventScroll: true });
       });
-      head.appendChild(radio);
     }
-    head.appendChild(el('span', 'say option-label', option.label));
+    box.appendChild(letter);
+    var head = el('span', 'option-head');
+    head.appendChild(label);
     if (option.id === card.recommended) head.appendChild(el('small', null, 'Recommended'));
     box.appendChild(head);
-    [['Example: ', option.example], ['Weakest point: ', option.weakness]].forEach(function (f) {
-      var line = el('p', 'option-text');
-      line.appendChild(el('span', 'label', f[0]));
-      line.appendChild(el('span', 'say', f[1]));
-      box.appendChild(line);
-    });
-    var ratings = el('ul', 'ratings');
-    RATINGS.forEach(function (r) {
-      ratings.appendChild(el('li', null, r[1] + ': ' + option.ratings[r[0]] + ' of 5'));
-    });
-    box.appendChild(ratings);
-    var tally = el('div', 'votes');
+    var tally = el('span', 'votes');
     tally.setAttribute('role', 'status');
     box.appendChild(tally);
+    box.appendChild(el('span', 'say o-ex', option.example));
+    var rates = el('div', 'rates');
+    rates.setAttribute('role', 'list');
+    rates.setAttribute('aria-label', 'Ratings, 5 is best');
+    SCALES.forEach(function (scale) { rates.appendChild(ratingRow(card, option, scale)); });
+    box.appendChild(rates);
+    box.appendChild(shortcomings(option));
     return box;
   }
 
-  // The votes on one option: the count with the names, and for an invited person a button to vote.
+  // The votes on one option: the names, and for an invited person a button to vote.
   function showVotes(card, option, error) {
     var tally = document.querySelector('#b-' + CSS.escape(card.id) + ' .option[data-option="' + CSS.escape(option.id) + '"] .votes');
     if (!tally) return;
@@ -504,14 +586,16 @@
     if (!can.vote || mine) return;
     var button = el('button', 'vote', 'Vote for this option');
     button.type = 'button';
-    button.addEventListener('click', function () {
-      button.disabled = true;
-      error.textContent = '';
-      api('/api/votes', { question: card.id, option: option.id })
-        .then(function () { lastVotes = ''; return refreshVotes(); })
-        .catch(function (err) { error.textContent = err.message; button.disabled = false; });
-    });
+    button.addEventListener('click', function () { sendVote(card, option, error, button); });
     tally.appendChild(button);
+  }
+
+  function sendVote(card, option, error, button) {
+    if (button) button.disabled = true;
+    error.textContent = '';
+    return api('/api/votes', { question: card.id, option: option.id })
+      .then(function () { lastVotes = ''; return refreshVotes(); })
+      .catch(function (err) { error.textContent = err.message; if (button) button.disabled = false; });
   }
 
   function showAllVotes() {
@@ -532,30 +616,53 @@
     });
   }
 
-  // A question card: the problem, what the leader decides, why it matters, and the options.
+  // The leader's optional note with the pick. It goes with the next pick; with a pick already made,
+  // a change of the note sends the pick again.
+  function noteBox(card) {
+    var foot = el('div', 'd-foot');
+    var note = el('textarea');
+    note.rows = 1;
+    note.setAttribute('aria-label', 'A note with your pick (optional)');
+    note.placeholder = 'Add a note to your pick (optional)';
+    note.value = notes[card.id] || '';
+    note.addEventListener('change', function () {
+      if (picks[card.id] && note.value.trim() !== (notes[card.id] || '')) sendPick(card, picks[card.id]);
+    });
+    foot.appendChild(note);
+    return foot;
+  }
+
+  // A decision card: the state and the importance, the question, its context, and the lettered options.
   function renderQuestion(card) {
     var u = unit('div', card), node = u.node, body = u.body;
-    node.tabIndex = -1;   // "Next open question" moves the focus here
-    var importance = el('p', 'importance', card.importance);
-    body.appendChild(importance);
-    markNew(node, card, importance);
+    node.tabIndex = -1;   // "Next open question" and the keys move the focus here
+    var head = el('div', 'd-head');
+    head.appendChild(el('span', 'chip state', 'Open'));
+    head.appendChild(el('span', 'chip imp', card.importance));
+    body.appendChild(head);
+    markNew(node, card, head);
     body.appendChild(el('h3', 'say', card.title));
-    ['problem', 'decide', 'why'].forEach(function (field) {
-      body.appendChild(el('p', 'label', FIELD_NAMES[field]));
-      body.appendChild(el('p', 'say', card[field]));
+    var context = el('dl', 'context');
+    [['problem', 'Problem'], ['decide', 'You decide'], ['why', 'Why it matters']].forEach(function (f) {
+      context.appendChild(el('dt', null, f[1]));
+      context.appendChild(el('dd', 'say', card[f[0]]));
     });
-    var options = el('fieldset', 'options');
-    options.appendChild(el('legend', null, 'Options'));
-    options.appendChild(el('p', 'hint', 'Ratings go from 1 to 5, and 5 is best. For risk, 5 is the least risk.'));
-    options.appendChild(el('p', 'hint', 'Invited people vote. Votes are advice. The leader\'s pick decides.'));
+    body.appendChild(context);
+    var options = el('div', 'options');
+    options.setAttribute('role', can.pick ? 'radiogroup' : 'group');
+    options.setAttribute('aria-label', 'Options for: ' + card.title);
+    options.appendChild(el('p', 'hint', can.vote ? 'Invited people vote. Votes are advice. The leader\'s pick decides.'
+      : 'On every scale, 5 is best. Click a rating for its meaning. Votes are advice; the leader\'s pick decides.'));
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
-    card.options.forEach(function (o) { options.appendChild(renderOption(card, o, error)); });
+    card.options.forEach(function (o) { options.appendChild(renderOption(card, o)); });
     options.appendChild(error);
     body.appendChild(options);
+    var foot = can.pick ? noteBox(card) : el('div', 'd-foot');
     var pick = el('p', 'pick');
     pick.setAttribute('role', 'status');
-    body.appendChild(pick);
+    foot.insertBefore(pick, foot.firstChild);
+    body.appendChild(foot);
     showPick(node, card);
     questions.push(card);
     return node;
@@ -850,10 +957,16 @@
     slot.hidden = !questions.length;
     if (!questions.length) return;
     var decided = questions.length - openQuestions().length;
-    var meter = el('progress');
-    meter.max = questions.length;
-    meter.value = decided;
+    // Drawn, not a native <progress>: Firefox shows the empty track of one in a near-white colour.
+    var meter = el('span', 'meter');
+    meter.setAttribute('role', 'progressbar');
     meter.setAttribute('aria-label', 'Questions decided');
+    meter.setAttribute('aria-valuemin', '0');
+    meter.setAttribute('aria-valuemax', String(questions.length));
+    meter.setAttribute('aria-valuenow', String(decided));
+    var fill = el('span', 'fill');
+    fill.style.width = (100 * decided / questions.length) + '%';
+    meter.appendChild(fill);
     slot.appendChild(meter);
     slot.appendChild(el('span', null, decided + ' of ' + questions.length + ' decided'));
   }
@@ -1116,24 +1229,83 @@
     if (state.submitted) return submitted();
     var submit = el('button', 'primary submit-part', 'Submit round to Claude');
     submit.type = 'button';
+    submit.id = 'submit-round';
     submit.addEventListener('click', function () {
       submit.disabled = true;
       error.textContent = '';
-      // Text in the final-input box that is not saved yet: save it and stop, so the leader reads the
-      // preview first. The preview always shows exactly what Claude receives.
-      if (finalParts && finalParts.box.value !== finalSaved) {
-        saveFinal()
-          .then(function () { error.textContent = 'Your text is saved. Read the preview, then submit again.'; })
-          .catch(function (err) { error.textContent = err.message; })
-          .then(function () { submit.disabled = false; });
-        return;
-      }
-      api('/api/submit', { round: state.round })
-        .then(function () { submit.remove(); submitted(); })
-        .catch(function (err) { error.textContent = err.message; submit.disabled = false; })
-        .then(function () { return refreshFinal(); });   // the left-out check may have found new points
+      // Text in the final-input box that is not saved yet is saved first, so the dialog shows it.
+      var saved = finalParts && finalParts.box.value !== finalSaved ? saveFinal() : Promise.resolve();
+      saved
+        .then(function () { return can.read_final ? api('/api/final') : null; })
+        .then(function (final) {
+          openSubmitDialog(state, final, function () { submit.remove(); submitted(); });
+        })
+        .catch(function (err) { error.textContent = err.message; })
+        .then(function () { submit.disabled = false; });
     });
     bar.insertBefore(submit, line);
+  }
+
+  // The submit dialog: exactly what Claude receives (the picks, with their notes, and the final input),
+  // and a warning about each question without a pick. Its Submit sends the round; "Keep reviewing" does not.
+  function openSubmitDialog(state, final, done) {
+    var dialog = document.getElementById('submit-dialog');
+    dialog.textContent = '';
+    dialog.appendChild(el('h2', null, 'Submit round ' + state.round + ' to Claude'));
+    dialog.appendChild(el('p', 'hint', 'Claude receives exactly this. Then Claude answers in round ' + (state.round + 1) + '.'));
+    dialog.appendChild(el('h3', null, 'Your picks'));
+    var list = el('ul', 'staged');
+    questions.forEach(function (card) {
+      var option = pickedOption(card);
+      if (!option) return;
+      var item = el('li');
+      item.appendChild(el('span', 'said', card.title + ' → ' + letterOf(card, option) + ', ' + option.label));
+      if (notes[card.id]) item.appendChild(el('span', 'note', 'Note: ' + notes[card.id]));
+      list.appendChild(item);
+    });
+    if (!list.firstChild) list.appendChild(el('li', 'hint', questions.length ? 'No picks yet.' : 'This round has no questions.'));
+    dialog.appendChild(list);
+    var open = openQuestions();
+    if (open.length) {
+      var warn = el('div', 'warn');
+      warn.setAttribute('role', 'alert');
+      warn.appendChild(el('p', null, open.length + (open.length === 1 ? ' question has no pick. ' : ' questions have no pick. ') +
+        'Claude reports the votes and does not decide ' + (open.length === 1 ? 'it:' : 'them:')));
+      var titles = el('ul');
+      open.forEach(function (c) { titles.appendChild(el('li', null, c.title)); });
+      warn.appendChild(titles);
+      dialog.appendChild(warn);
+    } else if (questions.length) {
+      dialog.appendChild(el('p', 'hint', 'Every question has a pick.'));
+    }
+    dialog.appendChild(el('h3', null, 'Your final input'));
+    if (final && final.preview) {
+      dialog.appendChild(el('pre', 'preview', final.preview));
+    } else {
+      dialog.appendChild(el('p', 'hint', 'No final input. Claude reads the comments of this round instead.'));
+    }
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    var row = el('div', 'actions');
+    var keepOn = el('button', null, 'Keep reviewing');
+    keepOn.type = 'button';
+    keepOn.addEventListener('click', function () { dialog.close(); });
+    var send = el('button', 'primary', 'Submit');
+    send.type = 'button';
+    send.addEventListener('click', function () {
+      send.disabled = true;
+      error.textContent = '';
+      api('/api/submit', { round: state.round })
+        .then(function () { dialog.close(); done(); })
+        .catch(function (err) { error.textContent = err.message; send.disabled = false; })
+        .then(function () { return refreshFinal(); });   // the left-out check may have found new points
+    });
+    row.appendChild(keepOn);
+    row.appendChild(send);
+    dialog.appendChild(error);
+    dialog.appendChild(row);
+    if (!dialog.open) dialog.showModal();
+    send.focus();
   }
 
   // The reload bar: what changed, and a Reload button. A new round replaces a notice about an Apply.
@@ -1189,8 +1361,10 @@
       var text = JSON.stringify(data.answers);
       if (text === lastAnswers) return;
       lastAnswers = text;
+      var before = notes;
       picks = {};
-      data.answers.forEach(function (a) { picks[a.question] = a.option; });
+      notes = {};
+      data.answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
       keep(function () {
         questions.forEach(function (card) {
           var node = document.getElementById('b-' + card.id);
@@ -1198,6 +1372,9 @@
             r.checked = r.value === picks[card.id];
           });
           showPick(node, card);
+          // The note box follows the saved note, unless it holds a note that is not sent yet.
+          var box = node.querySelector('.d-foot textarea');
+          if (box && box.value === (before[card.id] || '')) box.value = notes[card.id] || '';
         });
         renderNext();
         drawNavigation();
@@ -1673,6 +1850,7 @@
     if (activeBlock && !blocksById[activeBlock]) activeBlock = activeThread = '';
     document.getElementById('sel-pop').hidden = true;
     renderBar(state);
+    drawKeys();
     showAllVotes();
     drawConversations();
   }
@@ -1739,6 +1917,85 @@
     }, { passive: true });
   }
 
+  // The keys. None fires while the reader types in a text box, with a dialog open, or on the Workflow tab.
+  // J and K move between the items of the document, N goes to the next open question, C comments on the
+  // item in focus, 1-9 pick (or, for an invited person, vote for) an option of the card in focus, and
+  // Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog.
+  var MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
+
+  function typing(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.isContentEditable || /^(TEXTAREA|SELECT)$/.test(node.tagName)) return true;
+    return node.tagName === 'INPUT' && !/^(radio|checkbox|button|submit|reset|range|color|file)$/.test(node.type);
+  }
+
+  function units() {
+    return Array.prototype.filter.call(document.querySelectorAll('#doc .unit'), function (n) { return n.checkVisibility(); });
+  }
+
+  function focusUnit(node) {
+    if (!node.hasAttribute('tabindex')) node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  function keyList() {
+    var list = [['J', 'next item'], ['K', 'previous item'], ['N', 'next open question']];
+    if (can.comment) list.push(['C', 'comment on the item']);
+    if (can.pick) list.push(['1–9', 'pick an option']);
+    else if (can.vote) list.push(['1–9', 'vote for an option']);
+    if (can.submit && !submitted) list.push([MAC ? '⌘+Enter' : 'Ctrl+Enter', 'submit the round']);
+    return list;
+  }
+
+  function drawKeys() {
+    var box = document.getElementById('keys');
+    box.textContent = '';
+    keyList().forEach(function (k) {
+      var item = el('li');
+      item.appendChild(el('kbd', null, k[0]));
+      item.appendChild(document.createTextNode(' ' + k[1]));
+      box.appendChild(item);
+    });
+  }
+
+  function setUpKeys() {
+    document.addEventListener('keydown', function (e) {
+      if (e.defaultPrevented || typing(e.target) || document.querySelector('dialog[open]')) return;
+      if (document.getElementById('review-tab').hidden) return;
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        var submit = document.getElementById('submit-round');
+        if (submit) { e.preventDefault(); submit.click(); }
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      var at = document.activeElement && document.activeElement.closest && document.activeElement.closest('#doc .unit');
+      var key = e.key.toLowerCase();
+      if (key === 'j' || key === 'k') {
+        var list = units(), i = list.indexOf(at);
+        var to = key === 'j' ? list[i + 1] || (i < 0 ? list[0] : null) : i > 0 ? list[i - 1] : null;
+        if (to) { e.preventDefault(); focusUnit(to); }
+      } else if (key === 'n') {
+        var next = document.querySelector('#next-question button');
+        if (next) { e.preventDefault(); next.click(); }
+      } else if (key === 'c' && at && can.comment) {
+        e.preventDefault();
+        openComposer(at.dataset.block, '');
+      } else if (/^[1-9]$/.test(e.key) && at && blocksById[at.dataset.block].type === 'question') {
+        var card = blocksById[at.dataset.block], option = card.options[Number(e.key) - 1];
+        if (!option) return;
+        e.preventDefault();
+        if (can.pick) {
+          var radio = at.querySelector('.option[data-option="' + CSS.escape(option.id) + '"] input');
+          radio.checked = true;
+          sendPick(card, option.id);
+        } else if (can.vote) {
+          sendVote(card, option, at.querySelector('.options > .error'));
+        }
+      }
+    });
+  }
+
   // Tell the server that this page is open, for the leader's list of who is here now.
   function sayOpen() {
     return api('/api/presence', {});
@@ -1749,8 +2006,14 @@
   setUpFilters();
   setUpSelection();
   setUpLayout();
-  api('/api/state')
-    .then(render)
+  setUpKeys();
+  // The picks come before the first draw, so a card never shows as open for a moment when it is decided.
+  Promise.all([api('/api/state'), api('/api/answers')])
+    .then(function (both) {
+      lastAnswers = JSON.stringify(both[1].answers);
+      both[1].answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
+      render(both[0]);
+    })
     .then(function () { sayOpen().catch(function () {}); })
     .then(refreshAnswers)
     .then(refreshVotes)

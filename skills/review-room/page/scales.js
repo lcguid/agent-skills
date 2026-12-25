@@ -8,7 +8,7 @@ window.REVIEW_ROOM_SCALES = [
     anchors: ['painful to use', 'awkward', 'acceptable', 'easy', 'effortless'] },
   { key: 'correctness', name: 'Gets it right',
     measures: 'How fully and reliably the option does the right thing, edge cases included.',
-    anchors: ['often wrong', 'misses important cases', 'right, with known gaps', 'right, with a small gap',
+    anchors: ['often wrong', 'misses important cases', 'right with known gaps', 'right, with a small gap',
               'no known gaps'] },
   { key: 'risk', name: 'Safe to do',
     measures: 'How unlikely the option is to cause harm, and how easy it is to undo.',
