@@ -230,7 +230,9 @@
   function showPick(node, card) {
     var line = node.querySelector(':scope > .pick');
     var option = pickedOption(card);
-    node.classList.toggle('answered', !!option);
+    Array.prototype.forEach.call(node.querySelectorAll('.option'), function (box) {
+      box.toggleAttribute('data-picked', !!option && box.dataset.option === option.id);
+    });
     line.textContent = !option ? 'No option picked yet.'
       : (can.pick ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }

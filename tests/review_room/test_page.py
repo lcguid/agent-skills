@@ -900,5 +900,63 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("The review is finished.", self.page("document.getElementById('round-state').textContent"))
 
 
+    # The platform pass: every colour token resolves in both themes, and the styles follow the reader's text size.
+
+    def tokens(self):
+        """Each colour token on :root, as the page resolves it now. A token that does not resolve leaves
+        the probe with the colour of its parent, rgb(1, 2, 3)."""
+        return self.page("""(function () {
+          var names = [];
+          (function walk(rules) { Array.from(rules).forEach(function (r) {
+            if (r.cssRules) walk(r.cssRules);
+            if (r.selectorText === ':root') for (var i = 0; i < r.style.length; i++) {
+              if (r.style[i].indexOf('--') === 0 && r.style[i] !== '--mono') names.push(r.style[i]); } }); })(
+            document.styleSheets[0].cssRules);
+          var parent = document.createElement('p'), probe = document.createElement('span');
+          parent.style.color = 'rgb(1, 2, 3)'; parent.appendChild(probe); document.body.appendChild(parent);
+          var out = {};
+          names.forEach(function (n) { probe.style.color = 'var(' + n + ')'; out[n] = getComputedStyle(probe).color; });
+          parent.remove();
+          return out; })()""")
+
+    def test_every_colour_token_resolves_in_the_light_and_the_dark_theme(self):
+        self.theme("light")
+        light = self.tokens()
+        self.theme("dark")
+        dark = self.tokens()
+        self.assertGreaterEqual(len(light), 20)
+        self.assertEqual(sorted(light), sorted(dark))
+        for name in light:
+            self.assertNotIn(light[name], ("rgb(1, 2, 3)", ""), name)
+            self.assertNotIn(dark[name], ("rgb(1, 2, 3)", ""), name)
+            self.assertNotEqual(light[name], dark[name], f"{name} is the same in both themes")
+
+    def test_the_styles_follow_the_readers_text_size_and_define_each_colour_once(self):
+        found = self.page("""(function () {
+          var pxText = [], literals = [], outside = [], layers = [];
+          var colour = /#[0-9a-f]{3,8}\\b|rgba?\\(|hsla?\\(/i;
+          (function walk(rules) { Array.from(rules).forEach(function (r) {
+            if (r instanceof CSSLayerBlockRule) layers.push(r.name);
+            if (r.cssRules) walk(r.cssRules);
+            if (!r.style) return;
+            for (var i = 0; i < r.style.length; i++) {
+              var prop = r.style[i], value = r.style.getPropertyValue(prop).replace(/rgba\\(0, 0, 0, 0\\)/g, 'transparent');
+              if (/^(font-size|line-height|letter-spacing)$/.test(prop) && /px/.test(value)) pxText.push(r.selectorText + ' ' + prop);
+              if (/^(html|:root)$/.test(r.selectorText) && prop === 'font-size') pxText.push('root font size');
+              if (colour.test(value)) {
+                if (r.selectorText === ':root' && prop.indexOf('--') === 0) literals.push.apply(literals, value.match(/#[0-9a-f]{3,8}\\b/gi));
+                else outside.push(r.selectorText + ' ' + prop);
+              }
+            }
+          }); })(document.styleSheets[0].cssRules);
+          var seen = {}, twice = literals.filter(function (c) { c = c.toLowerCase(); var again = seen[c]; seen[c] = true; return again; });
+          return {pxText: pxText, outside: outside, twice: twice, layers: layers,
+                  scale: !!document.querySelector('meta[name="text-scale"][content="scale"]')}; })()""")
+        self.assertEqual(found["pxText"], [])
+        self.assertEqual(found["outside"], [])   # every colour is a token
+        self.assertEqual(found["twice"], [])     # and each one is defined once
+        self.assertEqual(found["layers"][:4], ["base", "layout", "components", "diagrams"])
+        self.assertTrue(found["scale"])
+
 if __name__ == "__main__":
     unittest.main()
