@@ -1092,6 +1092,19 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page(f"[{self.marker('us-1')}.classList.contains('unread'),"
                                    f" {self.marker('us-2')}.classList.contains('unread')]"), [False, False])
 
+    def test_a_block_with_comments_takes_one_more_from_its_open_threads(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait(f"!!{self.thread('us-1')}")
+        self.page(f"{self.marker('us-1')}.click(); true")
+        more = "document.querySelector('#thread-list .new-comment')"
+        self.wait(f"!!{more} && {more}.textContent === 'New comment on this item'")
+        self.page(f"{more}.click(); true")
+        self.wait("!document.getElementById('composer').hidden")
+        self.page("document.querySelector('#composer textarea').value = 'And phones?';"
+                  " document.getElementById('composer').querySelector('button').click(); true")
+        self.wait("document.querySelectorAll('#rail .thread[data-for=\"us-1\"]').length === 2")
+        self.assertEqual([c["text"] for c in self.comments()], ["Which browser?", "And phones?"])
+
     def test_the_filters_count_what_needs_the_reader_and_dim_the_rest(self):
         self.open_questions_round(answered=["q-2"])
 

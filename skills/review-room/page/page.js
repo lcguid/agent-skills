@@ -251,18 +251,16 @@
     cancel.addEventListener('click', closeComposer);
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      var payload = { block: composing.block, text: box.value };
-      if (composing.quote) payload.quote = composing.quote;
+      var sent = composing;   // Cancel, or a new composer, may replace it before the server answers
+      var payload = { block: sent.block, text: box.value };
+      if (sent.quote) payload.quote = sent.quote;
       post.disabled = true;
       error.textContent = '';
       api('/api/comments', payload)
         .then(function (saved) {
-          var block = composing.block;
-          closeComposer();
-          return refreshComments().then(function () {
-            seen[saved.id] = 1;
-            activate(block, saved.id, false);
-          });
+          if (composing === sent) closeComposer();
+          seen[saved.id] = 1;   // the reader's own comment is not new to them
+          return refreshComments().then(function () { activate(sent.block, saved.id, false); });
         })
         .catch(function (err) { error.textContent = err.message; })
         .then(function () { post.disabled = false; });
@@ -715,7 +713,15 @@
     var inDoc = {};
     blockOrder.forEach(function (id) {
       inDoc[id] = true;
-      commentsOn(id).forEach(function (c) { list.appendChild(threadOf(c)); });
+      var on = commentsOn(id);
+      on.forEach(function (c) { list.appendChild(threadOf(c)); });
+      // The "+" marker shows only on a block without comments; the open block offers one more here.
+      if (id === activeBlock && on.length && can.comment && !(composing && composing.block === id)) {
+        var more = el('button', 'new-comment', 'New comment on this ' + (KIND[blocksById[id].type] || 'item'));
+        more.type = 'button';
+        more.addEventListener('click', function () { openComposer(id, ''); });
+        list.appendChild(more);
+      }
     });
     var unread = comments.filter(function (c) { return inDoc[c.block] && unreadIn(c); }).length;
     document.getElementById('thread-count').textContent = comments.length ? String(comments.length) : '';
@@ -774,9 +780,11 @@
   }
 
   function drawFilters() {
+    // Every count is of units: items, paragraphs, questions and diagrams. A section shows its own
+    // comments on its marker.
     var units = Array.prototype.slice.call(document.querySelectorAll('#doc .unit'));
     var needs = 0;
-    Array.prototype.forEach.call(document.querySelectorAll('#doc [data-block]'), function (node) {
+    units.forEach(function (node) {
       var on = needsYou(node.dataset.block);
       node.toggleAttribute('data-needs', on);
       if (on) needs += 1;
@@ -1669,16 +1677,14 @@
     drawConversations();
   }
 
-  // The theme: dark by default, light, or the reader's system setting, kept in this browser.
+  // The theme toggle. theme.js, in the head, already put the kept theme on the page before it showed.
   function setUpTheme() {
-    var theme = 'dark';
-    try { theme = localStorage.getItem(THEME_KEY) || 'dark'; } catch (e) { /* dark */ }
     function use(name) {
       document.documentElement.dataset.theme = name;
       var input = document.querySelector('#theme input[value="' + name + '"]');
       if (input) input.checked = true;
     }
-    use(theme);
+    use(document.documentElement.dataset.theme || 'dark');
     Array.prototype.forEach.call(document.querySelectorAll('#theme input'), function (input) {
       input.addEventListener('change', function () {
         use(input.value);
