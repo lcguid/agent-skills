@@ -304,7 +304,7 @@
     &.add { border-style: dashed; opacity: 0; }
   }
   :is(.unit, .sec-head):is(:hover, :focus-within) .marker.add, .marker.add:focus-visible { opacity: 1; }
-  @media (hover: none) { .marker.add { opacity: .6; } }
+  @media (hover: none) and (any-pointer: coarse) { .marker.add { opacity: .6; } }   /* a touch screen has no hover */
   /* A filter dims what it does not show, so the place of each item stays the same. */
   #doc[data-filter=needs] .unit:not([data-needs]), #doc[data-filter=new] .unit:not(.new, .updated) { opacity: .4; }
   .sel-pop { position: fixed; z-index: 30; box-shadow: 0 .5rem 1.5rem var(--shade); }
