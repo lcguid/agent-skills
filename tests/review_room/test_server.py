@@ -153,6 +153,13 @@ class ReviewServer(unittest.TestCase):
         for path in ["/fonts/OFL.txt", "/fonts/other.woff2", "/fonts/../scripts/review_room.py"]:
             self.assertEqual(self.get(path)[0], 403, path)   # not a page file: refused like any request without a link
 
+    def test_the_server_serves_the_early_theme_script_of_the_page(self):
+        status, body = self.get("/theme.js")
+        self.assertEqual(status, 200)
+        self.assertIn("review-room:theme", body)
+        status, page = self.get(f"/?t={self.leader}")
+        self.assertIn('<script src="/theme.js"></script>', page.split("<body>")[0])   # it runs before the page shows
+
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)
