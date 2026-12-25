@@ -160,6 +160,14 @@ class ReviewServer(unittest.TestCase):
         status, page = self.get(f"/?t={self.leader}")
         self.assertIn('<script src="/theme.js"></script>', page.split("<body>")[0])   # it runs before the page shows
 
+    def test_the_server_serves_the_rating_scales_before_the_page_script(self):
+        status, body = self.get("/scales.js")
+        self.assertEqual(status, 200)
+        for name in ["Easy to use", "Gets it right", "Safe to do", "Cheap to build"]:
+            self.assertIn(name, body)
+        status, page = self.get(f"/?t={self.leader}")
+        self.assertLess(page.index('<script src="/scales.js"></script>'), page.index('<script src="/page.js"></script>'))
+
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)
@@ -512,6 +520,29 @@ class ReviewServer(unittest.TestCase):
         for level in ["Skim", "Check", "Decide carefully", "Your call"]:
             self.publish_questions(self.question(importance=level))
 
+    def test_a_rating_is_a_number_or_a_score_with_a_short_reason_and_both_shapes_mix(self):
+        reasoned = self.option("csv", "CSV", correctness={"score": 3, "why": "dates become plain text"},
+                               cost={"score": 5, "why": "a few lines of code"})
+        self.publish_questions(self.question(options=[reasoned, self.option("xlsx", "Excel workbook")]))
+        [card] = self.state(self.leader)["blocks"][0]["blocks"]
+        self.assertEqual(card["options"][0]["ratings"],
+                         {"user_experience": 4, "correctness": {"score": 3, "why": "dates become plain text"},
+                          "risk": 3, "cost": {"score": 5, "why": "a few lines of code"}})
+        self.assertEqual(card["options"][1]["ratings"]["correctness"], 5)
+
+    def test_a_rating_with_a_bad_shape_is_rejected_and_the_message_names_both_shapes(self):
+        for rating in [{"score": 6, "why": "too good"}, {"score": 0, "why": "too bad"}, {"score": 4},
+                       {"why": "no score"}, {"score": 4, "why": ""}, {"score": 4, "why": "   "},
+                       {"score": "4", "why": "text score"}, {"score": True, "why": "a boolean"},
+                       {"score": 4, "why": 7}, {"score": 4, "why": "fine", "extra": 1}, "4", 4.0, None, []]:
+            options = [self.option("csv", "CSV", correctness=rating), self.option("xlsx", "Excel")]
+            status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+                {"id": "export", "type": "section", "title": "Export",
+                 "blocks": [self.question(options=options)]}]})
+            self.assertEqual(status, 400, rating)
+            self.assertIn('"score"', body)
+            self.assertIn('"why"', body)
+
     def test_the_leader_picks_an_option_and_the_pick_is_stored_with_name_and_round(self):
         self.publish_questions()
         self.assertEqual(self.answers(self.leader), [])
@@ -528,6 +559,38 @@ class ReviewServer(unittest.TestCase):
         self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
         self.assertEqual([(a["question"], a["option"]) for a in self.answers(self.leader)],
                          [("q-format", "csv"), ("q-name", "csv")])
+
+    def test_the_leader_adds_an_optional_note_to_a_pick_and_a_new_pick_replaces_it(self):
+        self.publish_questions()
+        status, body = self.post(f"/api/answers?t={self.leader}",
+                                 {"question": "q-format", "option": "csv", "note": "  Ask finance first.  "})
+        self.assertEqual(status, 201, body)
+        self.assertEqual(self.answers(self.leader),
+                         [{"question": "q-format", "option": "csv", "author": "Leader", "round": 1,
+                           "note": "Ask finance first."}])
+        [answer] = json.loads(run("answers", "--review", self.review, env=self.env))["answers"]
+        self.assertEqual(answer["note"], "Ask finance first.")   # Claude reads the note with the pick
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx", "note": ""})
+        self.assertEqual(self.answers(self.leader),
+                         [{"question": "q-format", "option": "xlsx", "author": "Leader", "round": 1}])
+
+    def test_a_note_that_is_not_short_text_is_rejected_and_the_pick_stays_as_it_was(self):
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
+        for note in [7, ["a"], {"a": 1}, "x" * 1001]:
+            status, body = self.post(f"/api/answers?t={self.leader}",
+                                     {"question": "q-format", "option": "xlsx", "note": note})
+            self.assertEqual(status, 400, note)
+            self.assertIn("note", body)
+        self.assertEqual([(a["option"], "note" in a) for a in self.answers(self.leader)], [("csv", False)])
+
+    def test_only_the_leader_adds_a_note_to_a_pick(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        for token in [ana, self.claude, "not-a-token", ""]:
+            status, _ = self.post(f"/api/answers?t={token}", {"question": "q-format", "option": "csv", "note": "Mine."})
+            self.assertEqual(status, 403, token)
+        self.assertEqual(self.answers(self.leader), [])
 
     def test_a_pick_must_name_a_question_of_the_round_and_one_of_its_options(self):
         self.publish_questions()

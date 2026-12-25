@@ -31,6 +31,7 @@ LOCK = threading.Lock()
 WAIT_POLL_S = 1.0         # how often the wait command asks for new events
 MAX_BODY = 1_000_000          # bytes; a round is text, not uploads
 MAX_NAME = 60                 # characters in an invited person's name
+MAX_NOTE = 1000               # characters in the leader's note with a pick
 PRESENT_S = 10                # a page that said "I am open" this recently counts as open now (it says so every 3 s)
 TICKETS_EVERY_S = float(os.environ.get("REVIEW_ROOM_TICKETS_S") or 60)       # how often the server reads the tickets
 GH_TIMEOUT_S = float(os.environ.get("REVIEW_ROOM_GH_TIMEOUT_S") or tickets.GH_TIMEOUT_S)
@@ -38,7 +39,7 @@ BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question", "diagram"}   # the blocks a section holds; each is commentable
 QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
 QUOTABLE = ("title", "text", "caption", "problem", "decide", "why")   # the block fields a comment may quote
-RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5; 5 is best (for risk: the least risk)
+RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5, alone or with a reason; 5 is best
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 DRAWINGS = ("svg", "mermaid")   # the two kinds of drawing a diagram holds; it holds exactly one
 # The fields of each block type that a proposal from the chat may change: the presentation only.
@@ -92,10 +93,11 @@ SEES_BLIND_ROUNDS = {"leader", "claude"}
 # The roles whose chat message adds a line to the event log, so it wakes the Claude session.
 # Claude's own answer wakes nobody.
 CHAT_WAKES = {"leader"}
-# The page files that the server sends without a link: code, styles and the bundled reading font
+# The page files that the server sends without a link: code, the rating scales, styles and the bundled reading font
 # (Atkinson Hyperlegible Next, SIL Open Font License; the licence is fonts/OFL.txt next to the files).
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+          "/scales.js": ("scales.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8"),
           **{f"/fonts/AtkinsonHyperlegibleNext-{part}.woff2": (f"fonts/AtkinsonHyperlegibleNext-{part}.woff2", "font/woff2")
              for part in ("latin", "latin-ext")}}
@@ -193,6 +195,17 @@ def filled(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def is_score(value):
+    return type(value) is int and 1 <= value <= 5
+
+
+def rating_ok(rating):
+    """A rating is a score from 1 to 5, or {"score": n, "why": "a short reason"}."""
+    if isinstance(rating, dict):
+        return set(rating) == {"score", "why"} and is_score(rating["score"]) and filled(rating["why"])
+    return is_score(rating)
+
+
 def question_problem(card):
     """Why a question card is not usable, or None. The page shows every field, so each one is required."""
     where = f"question {card['id']!r}"
@@ -214,9 +227,10 @@ def question_problem(card):
                 return f"Option {option['id']!r} of the {where} needs a non-empty text \"{field}\"."
         ratings = option.get("ratings")
         if (not isinstance(ratings, dict) or set(ratings) != set(RATINGS) or
-                not all(type(ratings[r]) is int and 1 <= ratings[r] <= 5 for r in RATINGS)):
+                not all(rating_ok(ratings[r]) for r in RATINGS)):
             return (f"Option {option['id']!r} of the {where} needs \"ratings\" with exactly "
-                    f"{', '.join(RATINGS)}, each a whole number from 1 to 5 (5 is best).")
+                    f"{', '.join(RATINGS)}. Each is a whole number from 1 to 5 (5 is best), or "
+                    f"{{\"score\": 4, \"why\": \"a short reason\"}} with such a number and a non-empty reason.")
     if card.get("recommended") not in ids:
         return f"The \"recommended\" option of the {where} must be the id of one of its options."
     if card.get("importance") not in IMPORTANCE:
@@ -1263,17 +1277,23 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, json.dumps(invited), "application/json")
 
     def pick(self, person, payload):
-        """The leader picks one option of a question card in the latest round; a new pick replaces the old one."""
+        """The leader picks one option of a question card in the latest round, with an optional note;
+        a new pick replaces the old one, note and all."""
         with LOCK:
             state = load(self.review)
             if not self.allowed(person, "pick", state):
                 return None
             latest = latest_round(state)
             card, problem = chosen_option(latest, payload)
+            note = payload.get("note", "")
+            if not problem and (not isinstance(note, str) or len(note) > MAX_NOTE):
+                problem = f"A \"note\" with a pick is optional text of at most {MAX_NOTE} characters."
             if problem:
                 return self.send(400, problem)
             answer = {"question": card["id"], "option": payload["option"], "author": person["name"],
                       "round": latest["number"]}
+            if note.strip():
+                answer["note"] = note.strip()
             answers = state.setdefault("answers", [])
             at = next((i for i, a in enumerate(answers) if a["question"] == card["id"]), len(answers))
             answers[at:at + 1] = [answer]   # a new pick replaces the old one in its place
