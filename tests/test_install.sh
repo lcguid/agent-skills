@@ -58,6 +58,9 @@ assert_file_exists "$HOME/.claude/skills/engineering-constitution/templates/CODI
 assert_file_exists "$PROJ/.claude/skills/review-room/page/index.html"
 assert_file_exists "$PROJ/.claude/skills/review-room/page/page.js"
 assert_file_exists "$HOME/.claude/skills/review-room/page/index.html"
+# Its reading font travels with its licence.
+assert_file_exists "$PROJ/.claude/skills/review-room/page/fonts/AtkinsonHyperlegibleNext-latin.woff2"
+assert_file_exists "$PROJ/.claude/skills/review-room/page/fonts/OFL.txt"
 
 # Any bundled script keeps its executable bit in a project install, and needs
 # no extra tooling: these ship into arbitrary repos (no yq/jq/just).

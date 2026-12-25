@@ -1,10 +1,23 @@
-// review-room page: reads the round from the server and renders it, with the
-// conversation of each item in place under that item.
+// review-room page: reads the round from the server and renders it as a review workspace. The
+// document sits in the centre; each item has a marker at its right edge, and its conversation is a
+// thread in the right rail. The left rail filters the document and lists its sections.
 // All text is inserted as text, never as HTML.
 (function () {
   'use strict';
   var token = new URLSearchParams(location.search).get('t') || '';
   var POLL_MS = 3000;
+  var THEME_KEY = 'review-room:theme';
+  var comments = [];       // the comments this reader receives, as the server sent them last
+  var activeBlock = '';    // the block whose threads the rail shows open, and the document highlights
+  var activeThread = '';   // the open thread, or '' for every thread of the active block
+  var composing = null;    // the new comment the rail is writing: { block, quote }, or null
+  var replyDrafts = {};    // comment id -> the reply text that is not sent yet
+  var seen = {};           // comment id -> how many of its messages this browser has shown
+  var seenKey = '';
+  var filter = 'all';      // the filter of the left rail: needs, new or all
+  var blockOrder = [];     // every block id, in document order
+  var sectionOf = {};      // block id -> the id of its section
+  var people = [];         // who is invited, as the leader's activity panel receives it
   var me = { name: '', role: '' };
   var myLink = '';         // the id of this reader's link, as in the "by" of what they wrote
   var can = {};            // the actions the server allows this reader, for example can.comment
@@ -72,7 +85,7 @@
   function placeKey(node) {
     var where = [];
     for (var n = node.parentElement; n && n !== document.body; n = n.parentElement) {
-      var id = n.dataset.block || n.dataset.option || n.dataset.step || n.id;
+      var id = n.dataset.block || n.dataset.option || n.dataset.step || n.dataset.thread || n.id;
       if (id) where.push(id);
     }
     return where.join('/') + '|' + node.tagName + '|' + node.className;
@@ -143,82 +156,209 @@
     return isOwnText(sel.anchorNode) && isOwnText(sel.focusNode) ? sel.toString().trim() : '';
   }
 
-  // The form for a new comment on a block, or for a reply to one comment.
-  function openForm(node, quote, replyTo, quiet) {
-    var slot = node.querySelector(':scope > .compose, :scope > .section-conversation > .compose');
-    slot.textContent = '';
-    var form = el('form', 'form');
-    if (replyTo) form.appendChild(el('p', 'hint', 'Reply to ' + replyTo.author + ': ' + replyTo.text));
-    if (quote) form.appendChild(el('blockquote', 'quote', quote));
+  function svgIcon(d) {
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'i');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    return svg;
+  }
+  var ICON_COMMENT = 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z';
+  var ICON_ADD = 'M12 5v14M5 12h14';
+  var KIND = { section: 'section', item: 'item', paragraph: 'paragraph', question: 'question', diagram: 'diagram' };
+
+  // The messages of a comment, and how many of them this reader has not seen yet. What the reader
+  // wrote is never new to them. A browser that cannot store what it saw shows it all as new until opened.
+  function messagesOf(c) { return [c].concat(c.replies); }
+
+  function unreadIn(c) {
+    return messagesOf(c).slice(seen[c.id] || 0).filter(function (m) { return m.by !== myLink; }).length;
+  }
+
+  function loadSeen(key) {
+    if (key === seenKey) return;
+    seenKey = key;
+    try { seen = JSON.parse(localStorage.getItem(seenKey) || '{}') || {}; } catch (e) { seen = {}; }
+  }
+
+  function markSeen(list) {
+    list.forEach(function (c) { seen[c.id] = messagesOf(c).length; });
+    try { localStorage.setItem(seenKey, JSON.stringify(seen)); } catch (e) { /* the page works without it */ }
+  }
+
+  function commentsOn(id) { return comments.filter(function (c) { return c.block === id; }); }
+
+  // The right rail: on a narrow screen it is a drawer, and a marker opens it.
+  function openRail(tab) {
+    var rail = document.getElementById('rail');
+    if (!rail.matches(':popover-open') && !rail.checkVisibility()) rail.showPopover();
+    selectTab(document.getElementById('tab-' + (tab || 'threads')));
+  }
+
+  // Show one thread, or every thread of a block, as open: in the rail and, highlighted, in the document.
+  // What it shows is read now.
+  function activate(blockId, threadId, scrollDoc) {
+    activeBlock = blockId;
+    activeThread = threadId || '';
+    markSeen(commentsOn(blockId).filter(function (c) { return !threadId || c.id === threadId; }));
+    keep(drawConversations);
+    var node = document.getElementById('b-' + blockId);
+    if (node && scrollDoc) node.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
+  }
+
+  function reducedMotion() { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+
+  // Scroll the rail, not the page, so that a thread shows in it.
+  function revealInRail(node) {
+    var panel = node && node.closest('.rail-panel');
+    if (!panel) return;
+    var top = node.offsetTop - panel.offsetTop, bottom = top + node.offsetHeight;
+    if (top < panel.scrollTop || bottom > panel.scrollTop + panel.clientHeight) panel.scrollTop = Math.max(0, top - 8);
+  }
+
+  // A count marker opens the threads of its block in the rail.
+  function showThreads(blockId) {
+    openRail('threads');
+    activate(blockId, '', false);
+    var first = document.querySelector('#thread-list .thread[data-for="' + CSS.escape(blockId) + '"]');
+    revealInRail(first);
+    if (first) first.querySelector('.t-anchor').focus({ preventScroll: true });
+  }
+
+  // The new comment, written in the rail. It posts at once; everyone who may read it sees it on the next poll.
+  function buildComposer() {
+    var form = document.getElementById('composer');
+    form.textContent = '';
+    var where = el('p', 'hint');
+    var quote = el('blockquote', 'quote');
     var box = el('textarea');
-    box.rows = 3;
     box.required = true;
-    box.setAttribute('aria-label', replyTo ? 'Your reply' : 'Your comment');
-    form.appendChild(box);
-    var save = el('button', 'primary', 'Save');
-    save.type = 'submit';
+    box.setAttribute('aria-label', 'Your comment');
+    box.placeholder = 'Write a comment. It posts at once.';
+    var post = el('button', 'primary', 'Post comment');
+    post.type = 'submit';
     var cancel = el('button', null, 'Cancel');
     cancel.type = 'button';
-    cancel.addEventListener('click', function () { slot.textContent = ''; });
     var row = el('div', 'actions');
-    row.appendChild(save);
+    row.appendChild(post);
     row.appendChild(cancel);
-    form.appendChild(row);
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
-    form.appendChild(error);
-    form.draft = { block: node.dataset.block, quote: quote, replyTo: replyTo, box: box };
+    [where, quote, box, row, error].forEach(function (n) { form.appendChild(n); });
+    cancel.addEventListener('click', closeComposer);
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      var payload = replyTo ? { text: box.value } : { block: node.dataset.block, text: box.value };
-      if (quote && !replyTo) payload.quote = quote;
-      var path = replyTo ? '/api/comments/' + encodeURIComponent(replyTo.id) + '/replies' : '/api/comments';
-      save.disabled = true;
-      api(path, payload)
-        .then(function () { slot.textContent = ''; return refreshComments(); })
-        .catch(function (err) { error.textContent = err.message; save.disabled = false; });
+      var sent = composing;   // Cancel, or a new composer, may replace it before the server answers
+      var payload = { block: sent.block, text: box.value };
+      if (sent.quote) payload.quote = sent.quote;
+      post.disabled = true;
+      error.textContent = '';
+      api('/api/comments', payload)
+        .then(function (saved) {
+          if (composing === sent) closeComposer();
+          seen[saved.id] = 1;   // the reader's own comment is not new to them
+          return refreshComments().then(function () { activate(sent.block, saved.id, false); });
+        })
+        .catch(function (err) { error.textContent = err.message; })
+        .then(function () { post.disabled = false; });
     });
-    slot.appendChild(form);
-    if (!quiet) box.focus();
-    return box;
+    return { form: form, where: where, quote: quote, box: box, error: error };
   }
 
-  // The "Comment" button, the conversation and the form slot of one block.
-  function addConversation(node, where, label) {
-    if (can.comment) {
-      var button = el('button', 'comment-button', label);
-      button.type = 'button';
+  var composer = null;
+
+  function openComposer(blockId, quote) {
+    if (!composer) composer = buildComposer();
+    composing = { block: blockId, quote: quote || '' };
+    composer.where.textContent = 'New comment on ' + anchorName(blockId);
+    composer.quote.textContent = quote || '';
+    composer.quote.hidden = !quote;
+    composer.error.textContent = '';
+    composer.form.hidden = false;
+    openRail('threads');
+    activate(blockId, '', false);
+    revealInRail(composer.form);
+    composer.box.focus();
+  }
+
+  function closeComposer() {
+    composing = null;
+    if (!composer) return;
+    composer.box.value = '';
+    composer.form.hidden = true;
+  }
+
+  // The marker at the right edge of a block: a count of its comments (blue when one is new to this
+  // reader), or a "+" that shows on hover or focus, when the reader may comment.
+  function drawMarker(node) {
+    var gut = node.querySelector(':scope > .gut, :scope > .sec-head > .gut');
+    if (!gut) return;
+    gut.textContent = '';
+    var id = node.dataset.block, kind = KIND[blocksById[id] && blocksById[id].type] || 'item';
+    var list = commentsOn(id);
+    if (list.length) {
+      var unread = list.reduce(function (n, c) { return n + unreadIn(c); }, 0);
+      var count = el('button', 'marker' + (unread ? ' unread' : ''));
+      count.type = 'button';
+      count.appendChild(svgIcon(ICON_COMMENT));
+      count.appendChild(document.createTextNode(String(list.length)));
+      count.setAttribute('aria-label', list.length + (list.length === 1 ? ' comment' : ' comments') +
+        (unread ? ', ' + unread + ' new,' : '') + ' on this ' + kind);
+      count.addEventListener('click', function () { showThreads(id); });
+      gut.appendChild(count);
+    } else if (can.comment) {
+      var add = el('button', 'marker add');
+      add.type = 'button';
+      add.setAttribute('aria-label', 'Comment on this ' + kind);
+      add.appendChild(svgIcon(ICON_ADD));
       var quote = '';
-      // Read the selection before the click moves the focus and clears it.
-      button.addEventListener('mousedown', function () { quote = selectedQuote(node); });
-      button.addEventListener('click', function () { openForm(node, quote); quote = ''; });
-      where.appendChild(button);
+      // Read a selection before the click moves the focus and clears it.
+      add.addEventListener('mousedown', function () { quote = selectedQuote(node); });
+      add.addEventListener('click', function () { openComposer(id, quote); quote = ''; });
+      gut.appendChild(add);
     }
-    where.appendChild(el('div', 'thread'));
-    where.appendChild(el('div', 'compose'));
   }
 
-  // A block that is new or changed since the round before gets a "New" mark; a block that the
-  // leader changed with Apply gets an "Updated" mark.
-  function markNew(node, block) {
+  // Where a thread is: the section, and the first words of the block.
+  function anchorName(id) {
+    var section = blocksById[sectionOf[id]];
+    var own = id === sectionOf[id] ? '' : blockName(id);
+    return section ? (section.title || section.id) + (own ? ' · ' + own : '') : blockName(id);
+  }
+
+  // A block that is new or changed since the round before gets a blue edge and a "New" mark; a block
+  // that the leader changed with Apply gets an "Updated" mark.
+  function markNew(node, block, where) {
     if (newBlocks[block.id]) {
       node.classList.add('new');
-      node.appendChild(el('p', 'badge', 'New'));
+      where.insertBefore(el('span', 'mark', 'New'), where.firstChild);
     }
     if (updatedBlocks[block.id]) {
       node.classList.add('updated');
-      node.appendChild(el('p', 'badge outline', 'Updated'));
+      where.insertBefore(el('span', 'mark outline', 'Updated'), where.firstChild);
     }
   }
 
-  function renderItem(block) {
-    var node = el(block.type === 'item' ? 'li' : 'div', 'item ' + block.type);
+  // One commentable unit of a section: its content, and the marker column at its right edge.
+  function unit(tag, block) {
+    var node = el(tag, 'unit ' + block.type);
     node.id = 'b-' + block.id;
     node.dataset.block = block.id;
-    markNew(node, block);
-    node.appendChild(el('p', 'say', block.text || ''));
-    addConversation(node, node, 'Comment');
-    return node;
+    var body = el('div', 'body');
+    node.appendChild(body);
+    node.appendChild(el('div', 'gut'));
+    return { node: node, body: body };
+  }
+
+  function renderItem(block) {
+    var u = unit(block.type === 'item' ? 'li' : 'div', block);
+    var say = el('p', 'say', block.text || '');
+    u.body.appendChild(say);
+    markNew(u.node, block, u.body);
+    return u.node;
   }
 
   // Build the SVG elements of a drawing with createElementNS, setAttribute and text nodes. The browser
@@ -281,16 +421,14 @@
 
   // A diagram: its title, the drawing (hand-drawn SVG, or Mermaid drawn by the server), and a caption.
   function renderDiagram(block) {
-    var node = el('figure', 'item diagram');
-    node.id = 'b-' + block.id;
-    node.dataset.block = block.id;
-    markNew(node, block);
-    node.appendChild(el('p', 'say diagram-title', block.title));
-    node.appendChild(drawingOf(block));
-    if (block.caption) node.appendChild(el('p', 'say caption', block.caption));
-    if (block.mermaid !== undefined && can.improve_diagram) node.appendChild(improveButton(block));
-    addConversation(node, node, 'Comment');
-    return node;
+    var u = unit('figure', block);
+    var title = el('p', 'say diagram-title', block.title);
+    u.body.appendChild(title);
+    u.body.appendChild(drawingOf(block));
+    if (block.caption) u.body.appendChild(el('p', 'say caption', block.caption));
+    if (block.mermaid !== undefined && can.improve_diagram) u.body.appendChild(improveButton(block));
+    markNew(u.node, block, title);
+    return u.node;
   }
 
   function pickedOption(card) {
@@ -298,7 +436,7 @@
   }
 
   function showPick(node, card) {
-    var line = node.querySelector(':scope > .pick');
+    var line = node.querySelector(':scope > .body > .pick');
     var option = pickedOption(card);
     Array.prototype.forEach.call(node.querySelectorAll('.option'), function (box) {
       box.toggleAttribute('data-picked', !!option && box.dataset.option === option.id);
@@ -328,12 +466,12 @@
               r.checked = r.value === before;
             });
           })
-          .then(function () { showPick(document.getElementById('b-' + card.id), card); renderNext(); });
+          .then(function () { showPick(document.getElementById('b-' + card.id), card); renderNext(); drawNavigation(); });
       });
       head.appendChild(radio);
     }
     head.appendChild(el('span', 'say option-label', option.label));
-    if (option.id === card.recommended) head.appendChild(el('span', 'badge', 'Recommended'));
+    if (option.id === card.recommended) head.appendChild(el('small', null, 'Recommended'));
     box.appendChild(head);
     [['Example: ', option.example], ['Weakest point: ', option.weakness]].forEach(function (f) {
       var line = el('p', 'option-text');
@@ -362,7 +500,7 @@
     tally.appendChild(el('span', null, !names.length ? 'No votes yet.'
       : names.length + (names.length === 1 ? ' vote: ' : ' votes: ') + names.join(', ')));
     var mine = cast.some(function (v) { return v.by === myLink; });
-    if (mine) tally.appendChild(el('span', 'badge', 'Your vote'));
+    if (mine) tally.appendChild(el('span', 'your-vote', 'Your vote'));
     if (!can.vote || mine) return;
     var button = el('button', 'vote', 'Vote for this option');
     button.type = 'button';
@@ -390,22 +528,21 @@
       if (text === lastVotes) return;
       lastVotes = text;
       votes = data.votes;
-      keep(showAllVotes);
+      keep(function () { showAllVotes(); drawNavigation(); });
     });
   }
 
   // A question card: the problem, what the leader decides, why it matters, and the options.
   function renderQuestion(card) {
-    var node = el('div', 'item question');
-    node.id = 'b-' + card.id;
-    node.dataset.block = card.id;
+    var u = unit('div', card), node = u.node, body = u.body;
     node.tabIndex = -1;   // "Next open question" moves the focus here
-    markNew(node, card);
-    node.appendChild(el('p', 'badge importance', card.importance));
-    node.appendChild(el('h3', 'say', card.title));
+    var importance = el('p', 'importance', card.importance);
+    body.appendChild(importance);
+    markNew(node, card, importance);
+    body.appendChild(el('h3', 'say', card.title));
     ['problem', 'decide', 'why'].forEach(function (field) {
-      node.appendChild(el('p', 'label', FIELD_NAMES[field]));
-      node.appendChild(el('p', 'say', card[field]));
+      body.appendChild(el('p', 'label', FIELD_NAMES[field]));
+      body.appendChild(el('p', 'say', card[field]));
     });
     var options = el('fieldset', 'options');
     options.appendChild(el('legend', null, 'Options'));
@@ -415,12 +552,11 @@
     error.setAttribute('role', 'alert');
     card.options.forEach(function (o) { options.appendChild(renderOption(card, o, error)); });
     options.appendChild(error);
-    node.appendChild(options);
+    body.appendChild(options);
     var pick = el('p', 'pick');
     pick.setAttribute('role', 'status');
-    node.appendChild(pick);
+    body.appendChild(pick);
     showPick(node, card);
-    addConversation(node, node, 'Comment');
     questions.push(card);
     return node;
   }
@@ -455,16 +591,24 @@
   }
 
   function renderSection(block) {
-    var s = el('section', 'block');
+    var s = el('section', 'section');
     s.id = 'b-' + block.id;
     s.dataset.block = block.id;
-    markNew(s, block);
-    s.appendChild(el('h2', 'say', block.title || ''));
+    var head = el('div', 'sec-head');
+    var title = el('h2', 'say', block.title || '');
+    head.appendChild(title);
+    head.appendChild(el('div', 'gut'));
+    s.appendChild(head);
+    markNew(s, block, title);
+    blockOrder.push(block.id);
+    sectionOf[block.id] = block.id;
     String(block.text || '').split(/\n\s*\n/).forEach(function (para) {
-      if (para.trim()) s.appendChild(el('p', 'say', para.trim()));
+      if (para.trim()) s.appendChild(el('p', 'say sec-text', para.trim()));
     });
     var list = null;
     (block.blocks || []).forEach(function (b) {
+      blockOrder.push(b.id);
+      sectionOf[b.id] = block.id;
       if (b.type === 'item') {
         if (!list) { list = el('ul', 'items'); s.appendChild(list); }
         list.appendChild(renderItem(b));
@@ -479,51 +623,114 @@
         s.appendChild(renderDiagram(b));
       }
     });
-    var conversation = el('div', 'section-conversation');
-    s.appendChild(conversation);
-    addConversation(s, conversation, 'Comment on this section');
     return s;
   }
 
   function renderMessage(m, cls) {
     var n = el('div', cls);
-    n.appendChild(el('p', 'by', m.author + ' · round ' + m.round));
+    var by = el('p', 'by');
+    var mini = el('span', 'mini', m.role === 'claude' ? 'C' : initials(m.author));
+    mini.setAttribute('aria-hidden', 'true');
+    by.appendChild(mini);
+    by.appendChild(el('span', 'who', m.author));
+    by.appendChild(el('span', 'when', ' · round ' + m.round));
+    n.appendChild(by);
     n.appendChild(el('p', 'said', m.text));
     return n;
   }
 
   var STATUS = { included: 'In the final input', not_included: 'Not included' };
 
+  function claudeClass(m) { return m.role === 'claude' ? ' from-claude' : ''; }
+
+  // A comment and its replies, as the rail shows it.
   function renderComment(c) {
     var card = el('article', 'comment');
     if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
-    card.appendChild(renderMessage(c, 'message'));
-    if (STATUS[c.status]) card.appendChild(el('p', 'badge status ' + c.status, STATUS[c.status]));
-    c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply')); });
+    card.appendChild(renderMessage(c, 'message' + claudeClass(c)));
+    if (STATUS[c.status]) card.appendChild(el('p', 'status ' + c.status, STATUS[c.status]));
+    c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply' + claudeClass(r))); });
     return card;
   }
 
-  function renderComments(comments) {
-    var shown = {};
-    Array.prototype.forEach.call(document.querySelectorAll('[data-block]'), function (node) {
-      var thread = node.querySelector(':scope > .thread, :scope > .section-conversation > .thread');
-      thread.textContent = '';
-      shown[node.dataset.block] = true;
-      comments.filter(function (c) { return c.block === node.dataset.block; }).forEach(function (c) {
-        var card = renderComment(c);
-        if (can.reply) {
-          var reply = el('button', 'link', 'Reply');
-          reply.type = 'button';
-          reply.addEventListener('click', function () { openForm(node, '', c); });
-          card.appendChild(reply);
-        }
-        thread.appendChild(card);
-      });
+  // The reply box of a thread. Text that is not sent yet survives every redraw.
+  function replyForm(c) {
+    var form = el('form', 'reply-form');
+    var box = el('textarea');
+    box.required = true;
+    box.setAttribute('aria-label', 'Your reply to ' + c.author);
+    box.placeholder = 'Reply…';
+    box.value = replyDrafts[c.id] || '';
+    box.addEventListener('input', function () { replyDrafts[c.id] = box.value; });
+    var send = el('button', null, 'Reply');
+    send.type = 'submit';
+    var row = el('div', 'actions');
+    row.appendChild(send);
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    form.appendChild(box);
+    form.appendChild(row);
+    form.appendChild(error);
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      send.disabled = true;
+      error.textContent = '';
+      api('/api/comments/' + encodeURIComponent(c.id) + '/replies', { text: box.value })
+        .then(function () {
+          delete replyDrafts[c.id];
+          seen[c.id] = messagesOf(c).length + 1;   // the reader's own reply is not new to them
+          return refreshComments();
+        })
+        .catch(function (err) { error.textContent = err.message; send.disabled = false; });
     });
-    // A comment whose block left the document in a later round stays visible here.
+    return form;
+  }
+
+  // One thread in the rail: where it is, the comment, its replies, and the reply box.
+  function threadOf(c) {
+    var t = el('article', 'thread');
+    t.dataset.thread = c.id;
+    t.dataset.for = c.block;
+    if (c.block === activeBlock && (!activeThread || activeThread === c.id)) t.dataset.active = '';
+    var head = el('button', 't-anchor');
+    head.type = 'button';
+    head.appendChild(el('span', 'where', anchorName(c.block)));
+    if (unreadIn(c)) {
+      head.appendChild(el('span', 'unread-dot'));
+      head.appendChild(el('span', 'sr', ' (new)'));
+    }
+    head.addEventListener('click', function () { activate(c.block, c.id, true); });
+    t.appendChild(head);
+    t.appendChild(renderComment(c));
+    if (can.reply) t.appendChild(replyForm(c));
+    return t;
+  }
+
+  // The threads in the rail, in document order, and the comments whose block left the document.
+  function drawThreads() {
+    var list = document.getElementById('thread-list');
+    list.textContent = '';
+    var inDoc = {};
+    blockOrder.forEach(function (id) {
+      inDoc[id] = true;
+      var on = commentsOn(id);
+      on.forEach(function (c) { list.appendChild(threadOf(c)); });
+      // The "+" marker shows only on a block without comments; the open block offers one more here.
+      if (id === activeBlock && on.length && can.comment && !(composing && composing.block === id)) {
+        var more = el('button', 'new-comment', 'New comment on this ' + (KIND[blocksById[id].type] || 'item'));
+        more.type = 'button';
+        more.addEventListener('click', function () { openComposer(id, ''); });
+        list.appendChild(more);
+      }
+    });
+    var unread = comments.filter(function (c) { return inDoc[c.block] && unreadIn(c); }).length;
+    document.getElementById('thread-count').textContent = comments.length ? String(comments.length) : '';
+    document.getElementById('threads-head').textContent = !comments.length
+      ? (can.comment ? 'No comments yet. Click + next to an item, or select words in it.' : 'No comments yet.')
+      : 'In document order' + (unread ? ' · ' + unread + ' new' : '');
     var earlier = document.getElementById('earlier');
     earlier.textContent = '';
-    var left = comments.filter(function (c) { return !shown[c.block]; });
+    var left = comments.filter(function (c) { return !inDoc[c.block]; });
     earlier.hidden = left.length === 0;
     if (!left.length) return;
     earlier.appendChild(el('h2', null, 'Comments on items that are no longer in the document'));
@@ -533,13 +740,143 @@
     });
   }
 
+  // Everything that follows the comments: the markers, the highlight, the threads, and the left rail.
+  function drawConversations() {
+    Array.prototype.forEach.call(document.querySelectorAll('#doc [data-block]'), function (node) {
+      drawMarker(node);
+      node.toggleAttribute('data-active', node.dataset.block === activeBlock && !!activeBlock);
+    });
+    drawThreads();
+    drawNavigation();
+  }
+
   function refreshComments() {
     return api('/api/comments').then(function (data) {
       var text = JSON.stringify(data.comments);
       if (text === lastComments) return;
       lastComments = text;
-      keep(function () { renderComments(data.comments); });
+      comments = data.comments;
+      keep(drawConversations);
     });
+  }
+
+  // What needs this reader: a question that waits for their pick or their vote, or a comment that is new to them.
+  function needsYou(id) {
+    var b = blocksById[id];
+    if (b && b.type === 'question') {
+      if (can.pick && !picks[id]) return true;
+      if (can.vote && !votes.some(function (v) { return v.question === id && v.by === myLink; })) return true;
+    }
+    return commentsOn(id).some(function (c) { return unreadIn(c) > 0; });
+  }
+
+  function isNew(id) { return !!(newBlocks[id] || updatedBlocks[id]); }
+
+  // The left rail and the progress in the top bar.
+  function drawNavigation() {
+    drawFilters();
+    drawOutline();
+    drawProgress();
+  }
+
+  function drawFilters() {
+    // Every count is of units: items, paragraphs, questions and diagrams. A section shows its own
+    // comments on its marker.
+    var units = Array.prototype.slice.call(document.querySelectorAll('#doc .unit'));
+    var needs = 0;
+    units.forEach(function (node) {
+      var on = needsYou(node.dataset.block);
+      node.toggleAttribute('data-needs', on);
+      if (on) needs += 1;
+    });
+    var counts = { needs: needs, all: units.length,
+                   'new': units.filter(function (n) { return isNew(n.dataset.block); }).length };
+    Array.prototype.forEach.call(document.querySelectorAll('#filters button'), function (b) {
+      b.querySelector('.count').textContent = String(counts[b.dataset.filter]);
+      b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
+      if (b.dataset.filter === 'new') b.querySelector('.label').textContent = 'New in round ' + shownRound;
+    });
+    document.getElementById('doc').dataset.filter = filter;
+  }
+
+  // The outline: each section, with a dot for an open question, for something new, and for comments.
+  function drawOutline() {
+    var toc = document.getElementById('toc');
+    toc.textContent = '';
+    blockOrder.filter(function (id) { return sectionOf[id] === id; }).forEach(function (id) {
+      var inside = blockOrder.filter(function (b) { return sectionOf[b] === id; });
+      var link = el('a');
+      link.href = '#b-' + id;
+      link.appendChild(el('span', null, blocksById[id].title || id));
+      var dots = el('span', 'dots');
+      [['open', 'open question', inside.some(function (b) {
+          return blocksById[b].type === 'question' && !picks[b]; })],
+       ['new', 'new in this round', inside.some(isNew)],
+       ['thread', 'has comments', inside.some(function (b) { return commentsOn(b).length > 0; })]
+      ].forEach(function (d) {
+        if (!d[2]) return;
+        dots.appendChild(el('span', 'dot ' + d[0]));
+        dots.appendChild(el('span', 'sr', ', ' + d[1]));
+      });
+      link.appendChild(dots);
+      link.addEventListener('click', function () {
+        var outline = document.getElementById('outline');
+        if (outline.matches(':popover-open')) outline.hidePopover();
+      });
+      var item = el('li');
+      item.appendChild(link);
+      toc.appendChild(item);
+    });
+    followScroll();
+  }
+
+  // The outline marks the section the reader is in.
+  function followScroll() {
+    var line = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bar-h')) || 0) + 48;
+    var here = null;
+    Array.prototype.forEach.call(document.querySelectorAll('#doc > .section'), function (s) {
+      if (!here || s.getBoundingClientRect().top <= line) here = s;
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#toc a'), function (a) {
+      if (here && a.getAttribute('href') === '#' + here.id) a.setAttribute('aria-current', 'location');
+      else a.removeAttribute('aria-current');
+    });
+  }
+
+  // The progress in the top bar: how many questions have a pick.
+  function drawProgress() {
+    var slot = document.getElementById('progress');
+    slot.textContent = '';
+    slot.hidden = !questions.length;
+    if (!questions.length) return;
+    var decided = questions.length - openQuestions().length;
+    var meter = el('progress');
+    meter.max = questions.length;
+    meter.value = decided;
+    meter.setAttribute('aria-label', 'Questions decided');
+    slot.appendChild(meter);
+    slot.appendChild(el('span', null, decided + ' of ' + questions.length + ' decided'));
+  }
+
+  // The invited people in the top bar, each with a done mark. Only the leader receives this list.
+  function drawReviewers() {
+    var list = document.getElementById('reviewers');
+    list.textContent = '';
+    var invited = people.filter(function (p) { return p.role === 'invited'; });
+    list.hidden = !invited.length;
+    invited.forEach(function (p) {
+      var item = el('li');
+      item.title = p.name + (p.done ? ', done reviewing' : ', still reviewing') + (p.present ? ', on the page now' : '');
+      item.appendChild(el('span', null, initials(p.name)));
+      item.firstChild.setAttribute('aria-hidden', 'true');
+      item.appendChild(el('span', 'sr', p.name + ': ' + (p.done ? 'done reviewing' : 'still reviewing')));
+      item.toggleAttribute('data-done', !!p.done);
+      list.appendChild(item);
+    });
+  }
+
+  function initials(name) {
+    return String(name).split(/\s+/).filter(Boolean).slice(0, 2).map(function (w) { return w[0]; }).join('').toUpperCase();
   }
 
   // The state of the round, for everyone; the leader also gets the buttons that change it.
@@ -551,7 +888,9 @@
     shownRoundState = key;
     slot.textContent = '';
     var choiceSlot = document.getElementById('next-round');
-    if (choiceSlot) choiceSlot.textContent = '';
+    var buttons = document.getElementById('round-buttons');   // in the "Round options" popover, next to the state
+    choiceSlot.textContent = '';
+    buttons.textContent = '';
     if (state.finished) {
       slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody comments, votes or picks now.'));
       return;
@@ -581,7 +920,7 @@
           })
           .catch(function (err) { error.textContent = err.message; b.disabled = false; });
       });
-      slot.appendChild(b);
+      buttons.appendChild(b);
     }
     if (can.close_comments) {
       if (state.comments === 'closed') button('Reopen comments', { comments: 'open' });
@@ -751,43 +1090,31 @@
     slot.appendChild(error);
   }
 
-  // The sticky bar: the round state, "Submit round to Claude" for the leader, and the reload notice.
+  // The top bar: "Next open question", the round state with the leader's buttons, the done mark of an
+  // invited person, the reload notice, and the one main action of the leader: "Submit round to Claude".
   function renderBar(state) {
     var bar = document.getElementById('bar');
-    bar.textContent = '';
-    var notice = el('div', 'notice');
-    notice.id = 'reload';
-    notice.setAttribute('role', 'status');
-    bar.appendChild(notice);
-    var next = el('div', 'notice');
-    next.id = 'next-question';
-    bar.appendChild(next);
+    var line = bar.querySelector('.bar-line');
+    Array.prototype.forEach.call(bar.querySelectorAll('.submit-part'), function (n) { n.remove(); });
+    ['reload', 'next-question', 'round-state', 'round-buttons', 'next-round', 'done-mark'].forEach(function (id) {
+      var slot = document.getElementById(id);
+      slot.textContent = '';
+      delete slot.dataset.said;
+    });
     renderNext();
-    var roundState = el('div', 'notice');
-    roundState.id = 'round-state';
-    roundState.setAttribute('role', 'status');
-    bar.appendChild(roundState);
-    var choice = el('div', 'notice');   // outside the status region: it holds controls, not news
-    choice.id = 'next-round';
-    bar.appendChild(choice);
+    shownRoundState = '';
     renderRoundState(state);
-    var doneMark = el('div', 'notice');
-    doneMark.id = 'done-mark';
-    doneMark.setAttribute('role', 'status');
-    bar.appendChild(doneMark);
     shownDone = '';
     renderDone(state);
     if (!can.submit || !state.round || state.finished) return;
-    var error = el('p', 'error');
+    var error = el('p', 'error submit-part');
     error.setAttribute('role', 'alert');
+    line.appendChild(error);
     function submitted() {
-      bar.insertBefore(el('p', 'done', 'Submitted. Claude is working on the next round.'), error);
+      line.insertBefore(el('p', 'done submit-part', 'Submitted. Claude is working on the next round.'), error);
     }
-    if (state.submitted) {
-      bar.appendChild(error);
-      return submitted();
-    }
-    var submit = el('button', 'primary', 'Submit round to Claude');
+    if (state.submitted) return submitted();
+    var submit = el('button', 'primary submit-part', 'Submit round to Claude');
     submit.type = 'button';
     submit.addEventListener('click', function () {
       submit.disabled = true;
@@ -806,8 +1133,7 @@
         .catch(function (err) { error.textContent = err.message; submit.disabled = false; })
         .then(function () { return refreshFinal(); });   // the left-out check may have found new points
     });
-    bar.appendChild(submit);
-    bar.appendChild(error);
+    bar.insertBefore(submit, line);
   }
 
   // The reload bar: what changed, and a Reload button. A new round replaces a notice about an Apply.
@@ -825,17 +1151,9 @@
 
   // Draw the round again, with its conversations, for example after a change of what the reader may do.
   function redraw(state) {
-    var drafts = Array.prototype.map.call(document.querySelectorAll('#doc form.form'), function (form) {
-      return { block: form.draft.block, quote: form.draft.quote, replyTo: form.draft.replyTo, text: form.draft.box.value };
-    });
-    keep(function () {
-      render(state);
-      // A comment or a reply that is still being written stays open, if the reader may still send it.
-      drafts.forEach(function (d) {
-        var node = document.querySelector('[data-block="' + CSS.escape(d.block) + '"]');
-        if (node && (d.replyTo ? can.reply : can.comment)) openForm(node, d.quote, d.replyTo, true).value = d.text;
-      });
-    });
+    // A comment that is still being written stays in the rail, and a reply keeps its text, while the
+    // reader may still send them: they live outside the document that render() draws again.
+    keep(function () { render(state); });
     lastComments = '';
     lastChat = '';
     return Promise.all([refreshComments(), refreshChat(), refreshWorkflow()]);
@@ -857,9 +1175,9 @@
   }
 
   function renderChanges(state) {
-    var box = el('section', 'block changes');
+    var box = el('section', 'changes');
     box.appendChild(el('h2', null, 'What changed in round ' + state.round));
-    var list = el('ul', 'items');
+    var list = el('ul');
     state.changes.forEach(function (c) { list.appendChild(el('li', null, c)); });
     box.appendChild(list);
     return box;
@@ -882,6 +1200,7 @@
           showPick(node, card);
         });
         renderNext();
+        drawNavigation();
       });
     });
   }
@@ -942,7 +1261,8 @@
   // The leader's activity panel: who is here, who is done, and each comment and vote, newest first.
   function refreshActivity() {
     var panel = document.getElementById('activity');
-    if (!can.read_activity) { panel.hidden = true; return Promise.resolve(); }
+    enableTab('activity', !!can.read_activity);
+    if (!can.read_activity) { people = []; drawReviewers(); return Promise.resolve(); }
     return api('/api/activity').then(function (data) {
       var text = JSON.stringify(data);
       if (text === lastActivity) return;
@@ -953,17 +1273,18 @@
 
   // The people and the activity lines of the panel.
   function drawActivity(panel, data) {
-    panel.hidden = false;
     panel.textContent = '';
     panel.appendChild(el('h2', null, 'People'));
-    var people = el('ul', 'people');
-    data.people.forEach(function (p) { people.appendChild(personLine(p)); });
-    panel.appendChild(people);
+    var list = el('ul', 'people');
+    data.people.forEach(function (p) { list.appendChild(personLine(p)); });
+    panel.appendChild(list);
+    people = data.people;
+    drawReviewers();
     panel.appendChild(el('h2', null, 'Activity'));
     if (!data.activity.length) panel.appendChild(el('p', 'hint', 'No comments or votes yet.'));
-    var list = el('div', 'entries');
-    data.activity.forEach(function (e) { list.appendChild(activityLine(e)); });
-    panel.appendChild(list);
+    var entries = el('div', 'entries');
+    data.activity.forEach(function (e) { entries.appendChild(activityLine(e)); });
+    panel.appendChild(entries);
   }
 
   // The leader's chat with Claude. Claude answers here, and may propose a change to the wording of
@@ -974,7 +1295,6 @@
     panel.textContent = '';
     var parts = { messages: el('div', 'messages'), status: el('p', 'hint'), box: el('textarea'),
                   send: el('button', 'primary', 'Send'), error: el('p', 'error') };
-    panel.appendChild(el('h2', null, 'Chat with Claude'));
     panel.appendChild(el('p', 'hint', 'Ask Claude what a part of the page means. Claude can propose ' +
       'clearer wording; click Apply to use it. Answers and decisions change only in a round.'));
     parts.messages.setAttribute('aria-live', 'polite');
@@ -994,7 +1314,6 @@
     var row = el('div', 'actions');
     row.appendChild(parts.send);
     [parts.messages, parts.status, parts.box, row, parts.error].forEach(function (n) { panel.appendChild(n); });
-    panel.hidden = false;
     return parts;
   }
 
@@ -1023,7 +1342,7 @@
       });
     });
     if (m.proposal.applied) {
-      box.appendChild(el('p', 'badge', 'Applied'));
+      box.appendChild(el('p', 'applied', 'Applied'));
     } else if (m.proposal.round > shownRound) {
       box.appendChild(el('p', 'hint', 'Reload the page to read round ' + m.proposal.round + ' and apply this change.'));
     } else if (!current || submitted) {
@@ -1045,8 +1364,8 @@
   }
 
   function refreshChat() {
-    var panel = document.getElementById('chat');
-    if (!can.chat) { panel.hidden = true; return Promise.resolve(); }
+    enableTab('chat', !!can.chat);
+    if (!can.chat) return Promise.resolve();
     return api('/api/chat').then(function (data) {
       if (!chatParts) chatParts = buildChat();
       var text = JSON.stringify(data.messages);
@@ -1173,6 +1492,7 @@
     if (wf.next) renderNextStep(panel, wf);
     else panel.appendChild(el('p', 'hint', 'This is the last step of the flow.'));
     panel.hidden = false;
+    document.getElementById('meta-step').textContent = ' · Step: ' + wf.name;
   }
 
   // The Workflow tab: the flow explained, with a diagram that marks the current step.
@@ -1192,7 +1512,7 @@
       var head = el('h3', null, s.name);
       if (s.id === wf.step) {
         item.setAttribute('aria-current', 'step');
-        head.appendChild(el('span', 'badge', 'You are here'));
+        head.appendChild(el('span', 'here', 'You are here'));
       }
       item.appendChild(head);
       item.appendChild(el('p', null, s.does));
@@ -1242,7 +1562,7 @@
       t.list.forEach(function (ticket) {
         var item = el('li', 'ticket');
         item.dataset.state = ticket.state;
-        item.appendChild(el('span', 'badge ticket-state', ticket.state_name));
+        item.appendChild(el('span', 'ticket-state', ticket.state_name));
         item.appendChild(githubLink(ticket.url, '#' + ticket.number + ' ' + ticket.title));
         list.appendChild(item);
       });
@@ -1271,24 +1591,43 @@
     });
   }
 
-  // The two tabs: the review itself, and the Workflow tab. The arrow keys move between them.
-  function setUpTabs() {
-    var tabs = Array.prototype.slice.call(document.querySelectorAll('[role=tab]'));
-    function show(tab) {
-      tabs.forEach(function (t) {
-        var on = t === tab;
-        t.setAttribute('aria-selected', String(on));
-        t.tabIndex = on ? 0 : -1;
-        document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
-      });
+  // Tabs: the review and the Workflow tab in the top bar, and Threads, Activity and Chat in the rail.
+  // The arrow keys move between the tabs of one list.
+  function tabsOf(tab) {
+    return Array.prototype.filter.call(tab.closest('[role=tablist]').querySelectorAll('[role=tab]'),
+      function (t) { return !t.hidden; });
+  }
+
+  function selectTab(tab) {
+    tabsOf(tab).forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+
+  // A rail tab that this reader may not use is hidden, with its panel.
+  function enableTab(name, on) {
+    var tab = document.getElementById('tab-' + name);
+    if (tab.hidden === !on) return;
+    tab.hidden = !on;
+    if (!on) {
+      document.getElementById(name).hidden = true;
+      if (tab.getAttribute('aria-selected') === 'true') selectTab(document.getElementById('tab-threads'));
+      tab.setAttribute('aria-selected', 'false');
     }
-    tabs.forEach(function (tab, i) {
-      tab.addEventListener('click', function () { show(tab); });
+  }
+
+  function setUpTabs() {
+    Array.prototype.forEach.call(document.querySelectorAll('[role=tab]'), function (tab) {
+      tab.addEventListener('click', function () { selectTab(tab); });
       tab.addEventListener('keydown', function (e) {
         var step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
         if (!step) return;
-        var to = tabs[(i + step + tabs.length) % tabs.length];
-        show(to);
+        var tabs = tabsOf(tab);
+        var to = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+        selectTab(to);
         to.focus();
       });
     });
@@ -1319,18 +1658,85 @@
     finalParts = null;
     document.title = state.topic + ' · review';
     document.getElementById('topic').textContent = state.topic;
-    document.getElementById('meta').textContent =
-      (state.round ? 'Round ' + state.round : 'Nothing published yet') + ' · Reading as ' + me.name;
+    var meta = document.getElementById('meta');
+    meta.textContent = (state.round ? 'Round ' + state.round : 'Nothing published yet') + ' · Reading as ' + me.name;
+    meta.appendChild(el('span', null, ''));
+    meta.lastChild.id = 'meta-step';
+    loadSeen('review-room:seen:' + location.host + ':' + state.topic + ':' + myLink);
+    blockOrder = [];
+    sectionOf = {};
     var doc = document.getElementById('doc');
     doc.textContent = '';
     if (state.changes.length) doc.appendChild(renderChanges(state));
     state.blocks.forEach(function (b) { if (b.type === 'section') doc.appendChild(renderSection(b)); });
-    var earlier = el('section', 'block earlier');
-    earlier.id = 'earlier';
-    earlier.hidden = true;
-    doc.appendChild(earlier);
+    if (composing && (!can.comment || !blocksById[composing.block])) closeComposer();
+    if (activeBlock && !blocksById[activeBlock]) activeBlock = activeThread = '';
+    document.getElementById('sel-pop').hidden = true;
     renderBar(state);
     showAllVotes();
+    drawConversations();
+  }
+
+  // The theme toggle. theme.js, in the head, already put the kept theme on the page before it showed.
+  function setUpTheme() {
+    function use(name) {
+      document.documentElement.dataset.theme = name;
+      var input = document.querySelector('#theme input[value="' + name + '"]');
+      if (input) input.checked = true;
+    }
+    use(document.documentElement.dataset.theme || 'dark');
+    Array.prototype.forEach.call(document.querySelectorAll('#theme input'), function (input) {
+      input.addEventListener('change', function () {
+        use(input.value);
+        try { localStorage.setItem(THEME_KEY, input.value); } catch (e) { /* only for this visit */ }
+      });
+    });
+  }
+
+  // The left rail's filters dim what does not match, so each item keeps its place.
+  function setUpFilters() {
+    Array.prototype.forEach.call(document.querySelectorAll('#filters button'), function (b) {
+      b.addEventListener('click', function () { filter = b.dataset.filter; drawFilters(); });
+    });
+  }
+
+  // Selected words inside an item offer "Comment on selection", next to the selection.
+  function setUpSelection() {
+    var pop = document.getElementById('sel-pop');
+    var chosen = null;
+    document.addEventListener('selectionchange', function () {
+      var sel = window.getSelection();
+      var at = sel && sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+      var node = at && at.closest('#doc [data-block]');
+      var quote = can.comment && node ? selectedQuote(node) : '';
+      if (!quote) { pop.hidden = true; chosen = null; return; }
+      chosen = { block: node.dataset.block, quote: quote };
+      var r = sel.getRangeAt(0).getBoundingClientRect();
+      pop.hidden = false;
+      pop.style.top = Math.max(8, r.top - pop.offsetHeight - 8) + 'px';
+      pop.style.left = Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, r.left)) + 'px';
+    });
+    pop.addEventListener('mousedown', function (e) { e.preventDefault(); });   // keep the selection
+    pop.addEventListener('click', function () {
+      if (!chosen) return;
+      pop.hidden = true;
+      openComposer(chosen.block, chosen.quote);
+    });
+    window.addEventListener('scroll', function () { pop.hidden = true; }, { passive: true });
+  }
+
+  // The rails stay under the top bar, whose height changes with the text size and the screen width.
+  function setUpLayout() {
+    var bar = document.getElementById('bar');
+    function measure() { document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px'); }
+    measure();
+    if (window.ResizeObserver) new ResizeObserver(measure).observe(bar);
+    var waiting = false;
+    window.addEventListener('scroll', function () {
+      if (waiting) return;
+      waiting = true;
+      requestAnimationFrame(function () { waiting = false; followScroll(); });
+    }, { passive: true });
   }
 
   // Tell the server that this page is open, for the leader's list of who is here now.
@@ -1338,7 +1744,11 @@
     return api('/api/presence', {});
   }
 
+  setUpTheme();
   setUpTabs();
+  setUpFilters();
+  setUpSelection();
+  setUpLayout();
   api('/api/state')
     .then(render)
     .then(function () { sayOpen().catch(function () {}); })

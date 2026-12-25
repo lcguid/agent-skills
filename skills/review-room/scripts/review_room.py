@@ -92,8 +92,13 @@ SEES_BLIND_ROUNDS = {"leader", "claude"}
 # The roles whose chat message adds a line to the event log, so it wakes the Claude session.
 # Claude's own answer wakes nobody.
 CHAT_WAKES = {"leader"}
+# The page files that the server sends without a link: code, styles and the bundled reading font
+# (Atkinson Hyperlegible Next, SIL Open Font License; the licence is fonts/OFL.txt next to the files).
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
-          "/page.css": ("page.css", "text/css; charset=utf-8")}
+          "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
+          "/page.css": ("page.css", "text/css; charset=utf-8"),
+          **{f"/fonts/AtkinsonHyperlegibleNext-{part}.woff2": (f"fonts/AtkinsonHyperlegibleNext-{part}.woff2", "font/woff2")
+             for part in ("latin", "latin-ext")}}
 
 
 def home():

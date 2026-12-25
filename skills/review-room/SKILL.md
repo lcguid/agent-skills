@@ -9,7 +9,17 @@ description: Use when a grilling, PRD or design-review session starts (offer a r
 
 A review page shows Claude's work — a living document such as a PRD, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a sticky "Next open question" button visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in place. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. A workflow bar at the top of every page shows the current step of the mattpocock-skills flow (Grill & PRD → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a "Next open question" button in the top bar visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in the comment's thread. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The left rail of every page shows the current step of the mattpocock-skills flow (Grill & PRD → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
+
+The page is a review workspace:
+
+- The top bar shows the topic, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
+- The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey).
+- In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments, and it is blue when a comment is new to the reader. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
+- The right rail holds the threads, in document order. The leader also has the tabs Activity and Chat with Claude. People write comments and replies in the rail, and they post at once.
+- A block that is new in the round has a blue line at its left and a "New" mark.
+- The page is dark by default. Each browser keeps the reader's choice of Dark, Light or System.
+- On a narrow screen, both rails are drawers.
 
 ## When to Use
 
@@ -155,7 +165,7 @@ Put a diagram in the section it explains, as a `diagram` block. Read `references
 
 ### 5. Close comments, or make a round blind
 
-The leader does this with the buttons in the page's sticky bar. When the leader asks you in the terminal, use the `round` command. It changes the latest round:
+The leader does this with the buttons under "Round options" in the page's top bar. When the leader asks you in the terminal, use the `round` command. It changes the latest round:
 
 ```bash
 python3 "$RR" round --review "$REVIEW" --comments closed   # only the leader writes now
@@ -164,7 +174,7 @@ python3 "$RR" round --review "$REVIEW" --blind on          # independent opinion
 python3 "$RR" round --review "$REVIEW" --blind off
 ```
 
-It prints the state of the round, for example `{"round": 2, "comments": "closed", "blind": true, "submitted": false}`. Every page shows this state in its sticky bar.
+It prints the state of the round, for example `{"round": 2, "comments": "closed", "blind": true, "submitted": false}`. Every page shows this state in its top bar.
 
 One rule decides who can write comments, replies, picks, votes and done marks in the latest round. The server enforces it, and refuses every other request:
 
@@ -180,7 +190,7 @@ One rule decides who can write comments, replies, picks, votes and done marks in
 - Each new round starts open and not blind, unless the leader keeps it closed or blind. See below.
 - A submitted round cannot change its state.
 
-**Keep comments closed, or keep the round blind, in the next round.** The leader can choose the state that the next round starts in. On the page, the sticky bar shows "In the next round:" with two boxes: "Keep comments closed" and "Keep the round blind". The leader can tick them before or after the submit. When the leader asks you in the terminal, use the same command with `--next-comments` and `--next-blind`:
+**Keep comments closed, or keep the round blind, in the next round.** The leader can choose the state that the next round starts in. On the page, "Round options" shows "In the next round:" with two boxes: "Keep comments closed" and "Keep the round blind". The leader can tick them before or after the submit. When the leader asks you in the terminal, use the same command with `--next-comments` and `--next-blind`:
 
 ```bash
 python3 "$RR" round --review "$REVIEW" --next-comments closed --next-blind on   # round 3 starts closed and blind
@@ -191,7 +201,7 @@ It prints the state of the round and the choice, for example `{"round": 2, "comm
 
 - When you publish the next round, the server applies the choice. The publish command prints the state the new round starts in, for example `{"round": 3, "comments": "closed", "blind": true}`. Tell the leader when the new round starts closed or blind.
 - The choice holds for one round. Without a new choice, the round after it starts open and not blind again.
-- Only the leader sees the choice. Everyone sees the state of the new round in the sticky bar.
+- Only the leader sees the choice. Everyone sees the state of the new round in the top bar.
 
 ### 6. Read the comments and the answers, and reply
 
@@ -203,7 +213,7 @@ python3 "$RR" comments --review "$REVIEW"
 
 It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`. After a submit with a final input, it also has a `status`: `included` or `not_included`.
 
-Reply to one comment. The reply shows under the comment on the page, with the name Claude, without a reload:
+Reply to one comment. The reply shows in the comment's thread on the page, with the name Claude, without a reload:
 
 ```bash
 python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keeps the column order."
@@ -212,7 +222,7 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
 - You cannot reply while comments are closed or after the leader submits. Answer those points in the next round.
 - Claude replies to comments but does not start them.
-- Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the page.
+- Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the Threads tab.
 
 The leader picks an option on each question card. A new pick replaces the old one. Read the picks:
 
@@ -304,7 +314,7 @@ When the wait command prints a line with `"type": "submit"`:
 
 ### 10. Answer a chat message, and propose a change
 
-Only the leader chats with you, in the chat panel of the page. When the wait command prints a line with `"type": "chat"`, for example `{"n": 4, "type": "chat", "round": 2, "message": "m3", "text": "What does story 3 mean?", "at": "..."}`:
+Only the leader chats with you, in the "Chat with Claude" tab of the page. When the wait command prints a line with `"type": "chat"`, for example `{"n": 4, "type": "chat", "round": 2, "message": "m3", "text": "What does story 3 mean?", "at": "..."}`:
 
 1. Read the whole chat, if you need the messages before it:
 
@@ -368,7 +378,7 @@ The leader clicks "Improve this diagram" under a Mermaid diagram. It sends a cha
 
 ### 12. Guide the workflow
 
-The workflow bar shows where the work is in the mattpocock-skills flow. The steps, in order:
+The workflow step in the left rail shows where the work is in the mattpocock-skills flow. The steps, in order:
 
 | Step | `id` | The leader types |
 |---|---|---|
@@ -453,3 +463,5 @@ Finish only when the leader asks, for example "finish the review" in the termina
 ## Credits
 
 Some ideas of this skill come from [jasonku09/grill-with-ui](https://github.com/jasonku09/grill-with-ui) (MIT licence): question cards with options, importance levels, ratings of each option, and resuming a review where it stopped. This skill reuses the ideas, not the code.
+
+The page reads in [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (copyright The Atkinson Hyperlegible Next Project Authors), bundled in `page/fonts/` under the SIL Open Font License 1.1 (`page/fonts/OFL.txt`).

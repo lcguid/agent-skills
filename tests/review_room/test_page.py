@@ -39,6 +39,9 @@ function own(id) { var b = block(id); return Array.from(b.querySelectorAll('*'))
 function press(id, name) { var btn = own(id).find(function (n) { return n.tagName === 'BUTTON' && n.textContent.trim() === name; });
   btn.dispatchEvent(new MouseEvent('mousedown', {bubbles: true})); btn.click(); return true; }
 function ownText(id) { return own(id).map(function (n) { return n.children.length ? '' : n.textContent; }).join(' | '); }
+function marker(id) { return own(id).find(function (n) { return n.classList.contains('marker'); }); }
+function threadText(id) { return Array.from(document.querySelectorAll('#rail .thread[data-for="' + id + '"]')).map(function (t) {
+  return t.textContent; }).join(' | '); }
 """
 
 
@@ -89,45 +92,52 @@ class ReviewPage(unittest.TestCase):
     def comments(self):
         return json.loads(run("comments", "--review", self.review, env=self.env))["comments"]
 
-    def write_comment(self, block_id, text, button="Comment"):
-        self.page(f"press('{block_id}', {json.dumps(button)})")
-        self.wait(f"own('{block_id}').some(function (n) {{ return n.tagName === 'TEXTAREA'; }})")
-        self.page(f"own('{block_id}').find(function (n) {{ return n.tagName === 'TEXTAREA'; }}).value = {json.dumps(text)};"
-                  f"press('{block_id}', 'Save')")
+    # A new comment is written in the right rail: the "+" marker of a block opens the composer there.
+    def write_comment(self, block_id, text):
+        self.page(f"marker('{block_id}').click(); true")
+        self.wait("!document.getElementById('composer').hidden && !!document.querySelector('#composer textarea')")
+        self.page(f"document.querySelector('#composer textarea').value = {json.dumps(text)};"
+                  " document.querySelector('#composer button[type=submit]').click(); true")
 
-    def test_a_comment_saved_on_one_user_story_appears_under_that_story(self):
+    def test_a_comment_saved_on_one_user_story_appears_in_the_thread_of_that_story(self):
         self.write_comment("us-1", "Which browser?")
-        shown = self.wait("ownText('us-1').indexOf('Which browser?') >= 0 && ownText('us-1')")
+        shown = self.wait("threadText('us-1').indexOf('Which browser?') >= 0 && threadText('us-1')")
         self.assertIn("Leader", shown)
         self.assertIn("round 1", shown)
-        self.assertNotIn("Which browser?", self.page("ownText('us-2') + ownText('stories')"))
+        self.assertNotIn("Which browser?", self.page("threadText('us-2') + threadText('stories') + ownText('us-1')"))
+        self.assertEqual(self.page("marker('us-1').textContent.trim()"), "1")
         self.assertEqual([(c["block"], c["text"]) for c in self.comments()], [("us-1", "Which browser?")])
 
-    def test_a_comment_saved_on_a_section_appears_under_the_section(self):
-        self.write_comment("stories", "Add a story for phones.", button="Comment on this section")
-        self.wait("ownText('stories').indexOf('Add a story for phones.') >= 0")
+    def test_a_comment_saved_on_a_section_appears_in_the_thread_of_the_section(self):
+        self.write_comment("stories", "Add a story for phones.")
+        self.wait("threadText('stories').indexOf('Add a story for phones.') >= 0")
         self.assertEqual(self.comments()[0]["block"], "stories")
 
-    def test_a_comment_quotes_the_text_selected_in_the_item(self):
+    def test_a_comment_on_selection_quotes_the_text_selected_in_the_item(self):
         self.page("var t = own('us-1').find(function (n) { return n.textContent.indexOf('read in a browser') >= 0 && !n.children.length; });"
                   "var at = t.textContent.indexOf('read in a browser'); var r = document.createRange();"
                   "r.setStart(t.firstChild, at); r.setEnd(t.firstChild, at + 'read in a browser'.length);"
                   "getSelection().removeAllRanges(); getSelection().addRange(r); true")
-        self.write_comment("us-1", "Also on a phone?")
-        self.wait("ownText('us-1').indexOf('Also on a phone?') >= 0")
+        self.wait("!document.getElementById('sel-pop').hidden")
+        self.assertEqual(self.page("document.getElementById('sel-pop').textContent"), "Comment on selection")
+        self.page("document.getElementById('sel-pop').click(); true")
+        self.wait("document.querySelector('#composer .quote').textContent === 'read in a browser'")
+        self.page("document.querySelector('#composer textarea').value = 'Also on a phone?';"
+                  " document.querySelector('#composer button[type=submit]').click(); true")
+        self.wait("threadText('us-1').indexOf('Also on a phone?') >= 0")
         self.assertEqual(self.comments()[0]["quote"], "read in a browser")
 
-    def test_claudes_reply_appears_in_place_without_a_reload(self):
+    def test_claudes_reply_appears_in_the_thread_without_a_reload(self):
         self.write_comment("us-1", "Which browser?")
-        self.wait("ownText('us-1').indexOf('Which browser?') >= 0")
+        self.wait("threadText('us-1').indexOf('Which browser?') >= 0")
         run("reply", "--review", self.review, "--comment", self.comments()[0]["id"],
             "--text", "Any current browser.", env=self.env)
-        shown = self.wait("ownText('us-1').indexOf('Any current browser.') >= 0 && ownText('us-1')")
+        shown = self.wait("threadText('us-1').indexOf('Any current browser.') >= 0 && threadText('us-1')")
         self.assertIn("Claude", shown)
 
     def test_a_comment_on_an_item_that_left_the_document_stays_on_the_page(self):
         self.write_comment("us-2", "Is this story still needed?")
-        self.wait("ownText('us-2').indexOf('Is this story still needed?') >= 0")
+        self.wait("threadText('us-2').indexOf('Is this story still needed?') >= 0")
         round_file = os.path.join(self.home, "round2.json")
         with open(round_file, "w") as f:
             json.dump({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
@@ -278,13 +288,14 @@ class ReviewPage(unittest.TestCase):
     def test_an_invited_person_comments_and_replies_under_their_name(self):
         self.open_as_invited()
         self.write_comment("us-1", "Phones too?")
-        shown = self.wait("ownText('us-1').indexOf('Phones too?') >= 0 && ownText('us-1')")
+        shown = self.wait("threadText('us-1').indexOf('Phones too?') >= 0 && threadText('us-1')")
         self.assertIn("Ana", shown)
-        self.page("press('us-1', 'Reply')")
-        self.wait("own('us-1').some(function (n) { return n.tagName === 'TEXTAREA'; })")
-        self.page("own('us-1').find(function (n) { return n.tagName === 'TEXTAREA'; }).value = 'Or tablets.';"
-                  "press('us-1', 'Save')")
-        self.wait("ownText('us-1').indexOf('Or tablets.') >= 0")
+        thread = "document.querySelector('#rail .thread[data-for=\"us-1\"]')"
+        self.page(f"{thread}.querySelector('.t-anchor').click(); true")
+        self.wait(f"{thread}.hasAttribute('data-active') && !!{thread}.querySelector('textarea')")
+        self.page(f"{thread}.querySelector('textarea').value = 'Or tablets.';"
+                  f" {thread}.querySelector('.reply-form button[type=submit]').click(); true")
+        self.wait("threadText('us-1').indexOf('Or tablets.') >= 0")
         [comment] = self.comments()
         self.assertEqual((comment["author"], comment["text"]), ("Ana", "Phones too?"))
         self.assertEqual([(r["author"], r["text"]) for r in comment["replies"]], [("Ana", "Or tablets.")])
@@ -297,7 +308,7 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page("block('q-1').querySelectorAll('input').length"), 0)
         self.assertIn("The leader picked: Option A", self.page("ownText('q-1')"))
         self.assertIsNone(self.page(self.submit_button()))
-        self.assertTrue(self.page("own('q-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent === 'Comment'; })"))
+        self.assertTrue(self.page("marker('q-1').classList.contains('add')"))
 
     # The state of the round: closed comments, a blind round, and a submit, shown to everyone.
 
@@ -331,13 +342,13 @@ class ReviewPage(unittest.TestCase):
 
     def test_an_invited_page_that_is_open_sees_comments_close_and_loses_its_comment_buttons(self):
         self.open_as_invited()
-        self.assertTrue(self.page("own('us-1').some(function (n) { return n.textContent === 'Comment'; })"))
+        self.assertTrue(self.page("marker('us-1').classList.contains('add')"))
         self.assertIsNone(self.page("Array.from(document.querySelectorAll('#bar button')).find(function (b) {"
                                     " return b.textContent.trim() === 'Close comments'; })"))
         run("round", "--review", self.review, "--comments", "closed", "--blind", "on", env=self.env)
         shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
         self.assertIn("This round is blind.", shown)
-        self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
+        self.wait("!marker('us-1')")
 
     def test_an_invited_page_that_is_open_sees_the_leaders_new_pick_without_a_reload(self):
         self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
@@ -351,7 +362,7 @@ class ReviewPage(unittest.TestCase):
         self.page(f"{self.submit_button()}.click(); true")
         shown = self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}")
         self.assertNotIn("Close comments", shown)
-        self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
+        self.wait("!marker('us-1')")
 
     def tick_in_bar(self, label):
         self.page("Array.from(document.querySelectorAll('#bar label')).find(function (l) {"
@@ -370,7 +381,7 @@ class ReviewPage(unittest.TestCase):
         shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
         self.assertIn("This round is blind.", shown)
         self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
-        self.assertFalse(self.page("own('us-1').some(function (n) { return n.textContent === 'Comment'; })"))
+        self.assertFalse(self.page("!!marker('us-1')"))
 
     def test_without_a_choice_the_next_round_opens_and_an_invited_page_has_no_choice(self):
         self.assertFalse(self.page("document.querySelector('#bar .next-round input:checked') !== null"))
@@ -558,11 +569,11 @@ class ReviewPage(unittest.TestCase):
         self.draft({"summary": "Ana asks for phones.", "covers": ["c1"]})
         self.post(f"/api/final/left-out/l1?t={self.leader}", {"round": 1, "state": "dismissed"})
         self.browser.open(f"{self.base}/?t={ana}")
-        self.wait("ownText('us-1').indexOf('Phones too?') >= 0")
-        self.assertNotIn("In the final input", self.page("ownText('us-1')"))
+        self.wait("threadText('us-1').indexOf('Phones too?') >= 0")
+        self.assertNotIn("In the final input", self.page("threadText('us-1')"))
         self.post(f"/api/submit?t={self.leader}", {"round": 1})
-        self.wait("ownText('us-1').indexOf('In the final input') >= 0")   # no reload
-        self.wait("ownText('us-2').indexOf('Not included') >= 0")
+        self.wait("threadText('us-1').indexOf('In the final input') >= 0")   # no reload
+        self.wait("threadText('us-2').indexOf('Not included') >= 0")
         self.assertIsNone(self.page("document.querySelector('#final textarea')"))
 
     def test_an_invited_person_has_no_final_input_box(self):
@@ -651,8 +662,10 @@ class ReviewPage(unittest.TestCase):
         self.wait("!!block('d-big') && !!block('d-big').querySelector('svg')")
 
     def theme(self, scheme):
+        """The reader's system theme, with the page's toggle on "System", so the page follows it."""
         self.browser.send("Emulation.setEmulatedMedia",
                           {"features": [{"name": "prefers-color-scheme", "value": scheme}]})
+        self.page("document.querySelector('#theme input[value=system]').click(); true")
 
     def colours(self):
         return self.page("(function () { var svg = block('d-svg').querySelector('svg');"
@@ -895,7 +908,7 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page("document.querySelector('#workflow .finished a').getAttribute('href')"),
                          "https://github.com/lcguid/agent-skills/issues/42")
         self.assertEqual(self.page("document.querySelector('#workflow .command code').textContent"), "/to-tickets 42")
-        self.wait("!own('us-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent.trim() === 'Comment'; })")
+        self.wait("!marker('us-1')")
         self.wait("document.getElementById('bar').textContent.indexOf('Submit round to Claude') < 0")
         self.assertIn("The review is finished.", self.page("document.getElementById('round-state').textContent"))
 
@@ -932,16 +945,16 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page(f"document.activeElement === {self.next_button()}"), True)
 
     def half_typed(self):
-        return "own('us-2').find(function (n) { return n.tagName === 'TEXTAREA'; })"
+        return "document.querySelector('#composer textarea')"
 
     def test_a_redraw_keeps_a_half_typed_comment_its_text_cursor_and_its_place_on_the_screen(self):
         self.page("document.body.style.paddingBottom = '3000px'; true")   # room to scroll
-        self.page("press('us-2', 'Comment')")
-        self.wait(f"!!{self.half_typed()}")
+        self.page("marker('us-2').click(); true")
+        self.wait(f"!!{self.half_typed()} && !document.getElementById('composer').hidden")
         self.page(f"var box = {self.half_typed()}; box.value = 'Half a thought'; box.focus(); box.setSelectionRange(4, 7);"
                   " window.scrollTo(0, 300); window.top0 = box.getBoundingClientRect().top; true")
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
-        self.wait("ownText('us-1').indexOf('Which browser?') >= 0")   # the poll redrew the threads, above the box too
+        self.wait("threadText('us-1').indexOf('Which browser?') >= 0")   # the poll redrew the threads and the markers
         self.assertEqual(self.page(f"var box = {self.half_typed()}; [document.activeElement === box, box.value,"
                                    " box.selectionStart, box.selectionEnd,"
                                    " Math.abs(box.getBoundingClientRect().top - window.top0) < 2]"),
@@ -960,11 +973,13 @@ class ReviewPage(unittest.TestCase):
         for n in range(15):
             self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": f"Comment {n}."})
         entries = "document.querySelector('#activity .entries')"
-        self.wait(f"!!{entries} && {entries}.children.length === 15 && {entries}.scrollHeight > {entries}.clientHeight + 100")
-        self.page(f"{entries}.scrollTop = 100; window.list = {entries}; true")
+        panel = "document.getElementById('activity')"   # the Activity tab of the rail scrolls
+        self.page("document.getElementById('open-rail').click(); document.getElementById('tab-activity').click(); true")
+        self.wait(f"!!{entries} && {entries}.children.length === 15 && {panel}.scrollHeight > {panel}.clientHeight + 100")
+        self.page(f"{panel}.scrollTop = 100; window.list = {entries}; true")
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "One more."})
         self.wait(f"{entries}.children.length === 16")
-        self.assertEqual(self.page(f"[{entries} !== window.list, {entries}.scrollTop]"), [True, 100])
+        self.assertEqual(self.page(f"[{entries} !== window.list, {panel}.scrollTop]"), [True, 100])
 
     def tokens(self):
         """Each colour token on :root, as the page resolves it now. A token that does not resolve leaves
@@ -1021,6 +1036,175 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(found["twice"], [])     # and each one is defined once
         self.assertEqual(found["layers"][:4], ["base", "layout", "components", "diagrams"])
         self.assertTrue(found["scale"])
+
+    # The review workspace: a marker column at the right edge of each item, threads in the right rail,
+    # filters and the outline in the left rail, the top bar, the theme toggle, the font, and the drawers.
+
+    def size(self, width, height=900):
+        self.browser.send("Emulation.setDeviceMetricsOverride",
+                          {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+
+    @staticmethod
+    def marker(block_id):
+        return f"own('{block_id}').find(function (n) {{ return n.classList.contains('marker'); }})"
+
+    @staticmethod
+    def thread(block_id):
+        return f"document.querySelector('#rail .thread[data-for=\"{block_id}\"]')"
+
+    def test_each_item_has_a_marker_at_its_right_edge_and_no_comment_link_in_the_text(self):
+        self.size(1440)
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait(f"{self.marker('us-1')}.textContent.trim() === '1'")
+        edges = self.page(f"(function () {{ var m = {self.marker('us-1')}, say = block('us-1').querySelector('.say');"
+                          " return [m.closest('.gut') !== null, !!m.closest('.say'),"
+                          " m.getBoundingClientRect().left >= say.getBoundingClientRect().right,"
+                          " m.getAttribute('aria-label')]; })()")
+        self.assertEqual(edges, [True, False, True, "1 comment on this item"])
+        links = self.page("Array.from(document.querySelectorAll('#doc button, #doc a')).filter(function (b) {"
+                          " return /^(Comment|Reply)/.test(b.textContent.trim()); }).length")
+        self.assertEqual(links, 0)
+        # An item without comments has a "+" that shows only on hover or focus.
+        add = self.marker("us-2")
+        self.assertEqual(self.page(f"[{add}.classList.contains('add'), {add}.getAttribute('aria-label'),"
+                                   f" getComputedStyle({add}).opacity]"), [True, "Comment on this item", "0"])
+        self.page(f"{add}.focus(); true")
+        self.assertEqual(self.page(f"getComputedStyle({add}).opacity"), "1")
+
+    def test_a_marker_opens_its_thread_in_the_rail_and_a_thread_scrolls_to_its_item(self):
+        self.size(1440, 600)
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.post(f"/api/comments?t={ana}", {"block": "us-2", "text": "Who is invited?"})
+        self.wait(f"!!{self.thread('us-2')} && {self.marker('us-2')}.classList.contains('unread')")
+        self.assertEqual(self.page(f"{self.marker('us-2')}.getAttribute('aria-label')"), "1 comment, 1 new, on this item")
+        self.page(f"{self.marker('us-2')}.click(); true")
+        self.wait(f"{self.thread('us-2')}.hasAttribute('data-active') && block('us-2').hasAttribute('data-active')")
+        self.assertFalse(self.page(f"{self.thread('us-1')}.hasAttribute('data-active')"))
+        self.wait(f"!{self.marker('us-2')}.classList.contains('unread')")   # opened, so read
+        self.assertTrue(self.page(f"{self.marker('us-1')}.classList.contains('unread')"))
+        self.page("document.body.style.paddingBottom = '3000px'; window.scrollTo(0, 2500); true")
+        self.page(f"{self.thread('us-1')}.querySelector('.t-anchor').click(); true")
+        self.wait("(function () { var r = block('us-1').getBoundingClientRect();"
+                  " return r.top >= 0 && r.bottom <= innerHeight && block('us-1').hasAttribute('data-active'); })()")
+        self.browser.open(f"{self.base}/?t={self.leader}")   # read stays read in this browser
+        self.wait(f"!!{self.thread('us-2')}")
+        self.assertEqual(self.page(f"[{self.marker('us-1')}.classList.contains('unread'),"
+                                   f" {self.marker('us-2')}.classList.contains('unread')]"), [False, False])
+
+    def test_a_block_with_comments_takes_one_more_from_its_open_threads(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait(f"!!{self.thread('us-1')}")
+        self.page(f"{self.marker('us-1')}.click(); true")
+        more = "document.querySelector('#thread-list .new-comment')"
+        self.wait(f"!!{more} && {more}.textContent === 'New comment on this item'")
+        self.page(f"{more}.click(); true")
+        self.wait("!document.getElementById('composer').hidden")
+        self.page("document.querySelector('#composer textarea').value = 'And phones?';"
+                  " document.getElementById('composer').querySelector('button').click(); true")
+        self.wait("document.querySelectorAll('#rail .thread[data-for=\"us-1\"]').length === 2")
+        self.assertEqual([c["text"] for c in self.comments()], ["Which browser?", "And phones?"])
+
+    def test_the_filters_count_what_needs_the_reader_and_dim_the_rest(self):
+        self.open_questions_round(answered=["q-2"])
+
+        def counts():
+            return self.page("Array.from(document.querySelectorAll('#filters button')).map(function (b) {"
+                             " return [b.dataset.filter, b.querySelector('.label').textContent, b.querySelector('.count').textContent]; })")
+        self.assertEqual(counts(), [["needs", "Needs you", "2"], ["new", "New in round 2", "4"], ["all", "Everything", "4"]])
+        self.page("document.querySelector('#filters [data-filter=needs]').click(); true")
+        shown = self.page("[document.querySelector('#filters [data-filter=needs]').getAttribute('aria-pressed'),"
+                          " getComputedStyle(block('q-1')).opacity, getComputedStyle(block('q-2')).opacity]")
+        self.assertEqual(shown[0], "true")
+        self.assertEqual(shown[1], "1")
+        self.assertLess(float(shown[2]), 1)
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.post(f"/api/comments?t={ana}", {"block": "note", "text": "Is this note needed?"})   # an unread comment
+        self.wait("document.querySelector('#filters [data-filter=needs] .count').textContent === '3'")
+        self.assertEqual(self.page("getComputedStyle(block('note')).opacity"), "1")
+        self.page("document.querySelector('#filters [data-filter=all]').click(); true")
+        self.assertEqual(self.page("getComputedStyle(block('q-2')).opacity"), "1")
+
+    def test_the_outline_marks_each_section_with_dots_and_follows_the_scroll(self):
+        self.size(1440, 600)
+        self.open_questions_round(answered=["q-1", "q-2"])
+        self.post(f"/api/comments?t={self.leader}", {"block": "note", "text": "A comment."})
+
+        def dots():
+            return self.page("Array.from(document.querySelectorAll('#toc a')).map(function (a) {"
+                             " return [a.getAttribute('href'), Array.from(a.querySelectorAll('.dot')).map(function (d) {"
+                             " return d.classList[1]; }).join(' ')]; })")
+        self.wait("document.querySelectorAll('#toc a .dot.thread').length === 1")
+        self.assertEqual(dots(), [["#b-first", "new"], ["#b-second", "open new thread"]])
+        self.page("document.body.style.paddingBottom = '3000px'; block('second').scrollIntoView(); true")
+        self.wait("document.querySelector('#toc a[href=\"#b-second\"]').getAttribute('aria-current') === 'location'")
+        self.assertIsNone(self.page("document.querySelector('#toc a[href=\"#b-first\"]').getAttribute('aria-current')"))
+
+    def test_the_top_bar_shows_the_round_its_state_the_step_the_progress_and_the_reviewers(self):
+        self.size(1440)
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.invite_link("Ben")
+        self.open_questions_round(answered=["q-2"])
+        self.post(f"/api/done?t={ana}", {"round": 2, "done": True})
+        bar = self.wait(f"{self.bar_text()}.indexOf('Step: Grill & PRD') >= 0 && {self.bar_text()}")
+        for want in ["CSV export", "Round 2", "Comments are open.", "1 of 3 decided", "Next open question",
+                     "Submit round to Claude"]:
+            self.assertIn(want, bar)
+        self.assertEqual(self.page("[document.querySelector('#bar progress').value, document.querySelector('#bar progress').max]"),
+                         [1, 3])
+        people = self.wait("document.querySelectorAll('#reviewers li[data-done]').length === 1 && Array.from("
+                           "document.querySelectorAll('#reviewers li')).map(function (p) {"
+                           " return [p.querySelector('.sr').textContent, p.hasAttribute('data-done')]; })")
+        self.assertEqual(people, [["Ana: done reviewing", True], ["Ben: still reviewing", False]])
+
+    def test_the_theme_starts_dark_and_the_readers_choice_is_kept(self):
+        def scheme():
+            return self.page("[document.documentElement.dataset.theme, getComputedStyle(document.documentElement).colorScheme,"
+                             " getComputedStyle(document.body).backgroundColor]")
+        dark = scheme()
+        self.assertEqual(dark[:2], ["dark", "dark"])
+        self.assertTrue(self.page("document.querySelector('#theme input[value=dark]').checked"))
+        self.page("document.querySelector('#theme input[value=light]').click(); true")
+        light = scheme()
+        self.assertEqual(light[:2], ["light", "light"])
+        self.assertNotEqual(light[2], dark[2])
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("block('us-1') !== null")
+        self.assertEqual(scheme(), light)
+        self.assertTrue(self.page("document.querySelector('#theme input[value=light]').checked"))
+        self.page("document.querySelector('#theme input[value=system]').click(); true")
+        self.theme("light")   # "System" follows the reader's system setting
+        self.assertEqual(scheme()[2], light[2])
+        self.theme("dark")
+        self.assertEqual(scheme()[2], dark[2])
+
+    def test_the_page_reads_in_the_bundled_atkinson_hyperlegible_next_font(self):
+        self.assertTrue(self.page("getComputedStyle(document.body).fontFamily.replace(/[\"']/g, '')"
+                                  ".indexOf('Atkinson Hyperlegible Next') === 0"))
+        loaded = self.page("document.fonts.load('1rem \"Atkinson Hyperlegible Next\"', 'Review').then(function (f) {"
+                           " return f.length > 0 && f[0].status === 'loaded'; })")
+        self.assertTrue(loaded)
+
+    def test_both_rails_become_drawers_on_narrow_screens(self):
+        def seen():
+            return self.page("['outline', 'rail'].map(function (id) { var n = document.getElementById(id);"
+                             " return [n.checkVisibility(), n.matches(':popover-open')]; })")
+        self.size(1440)
+        self.assertEqual(seen(), [[True, False], [True, False]])
+        self.assertFalse(self.page("document.getElementById('open-rail').checkVisibility()"))
+        self.size(1000)
+        self.wait("!document.getElementById('rail').checkVisibility()")
+        self.assertEqual(seen(), [[True, False], [False, False]])
+        self.page("document.getElementById('open-rail').click(); true")
+        self.assertEqual(seen()[1], [True, True])
+        self.page("document.getElementById('rail').hidePopover(); true")
+        self.page(f"{self.marker('us-1')}.click(); true")   # a marker opens the drawer too
+        self.wait("document.getElementById('rail').matches(':popover-open') && !!document.querySelector('#composer textarea')")
+        self.page("document.getElementById('rail').hidePopover(); true")
+        self.size(390, 844)
+        self.wait("!document.getElementById('outline').checkVisibility()")
+        self.page("document.querySelector('#bar [popovertarget=outline]').click(); true")
+        self.assertEqual(seen()[0], [True, True])
 
 if __name__ == "__main__":
     unittest.main()
