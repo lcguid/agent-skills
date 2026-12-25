@@ -162,9 +162,18 @@ class ReviewPage(unittest.TestCase):
         return ("Array.from(document.querySelectorAll('button')).find(function (b) {"
                 " return b.textContent.trim() === 'Submit round to Claude'; })")
 
+    def submit_dialog(self):
+        return "document.getElementById('submit-dialog')"
+
+    # "Submit round to Claude" opens a dialog that shows what Claude receives; its Submit sends the round.
+    def submit_round(self):
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.submit_dialog()}.open")
+        self.page(f"{self.submit_dialog()}.querySelector('button.primary').click(); true")
+
     def test_the_sticky_submit_button_records_a_submit_that_wakes_claude(self):
         self.assertEqual(self.page(f"getComputedStyle({self.submit_button()}.parentElement).position"), "sticky")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         shown = self.wait("document.body.textContent.indexOf('Submitted. Claude is working on the next round.') >= 0"
                           " && document.body.textContent")
         self.assertNotIn("Submit round to Claude", shown)
@@ -240,7 +249,7 @@ class ReviewPage(unittest.TestCase):
         shown = self.page("block('q-1').textContent")
         for want in ["Question one?", "Decide carefully", "The problem of q-1.", "What you decide in q-1.",
                      "Why q-1 matters.", "Option A", "For example, Option A.", "The weakest point of Option A.",
-                     "User experience", "Correctness", "Risk", "Cost"]:
+                     "Easy to use", "Gets it right", "Safe to do", "Cheap to build"]:
             self.assertIn(want, shown)
         recommended = self.page("Array.from(block('q-1').querySelectorAll('.option.recommended'))"
                                 ".map(function (n) { return n.textContent; })")
@@ -359,7 +368,7 @@ class ReviewPage(unittest.TestCase):
         self.wait("ownText('q-1').indexOf('The leader picked: Option B') >= 0")
 
     def test_after_a_submit_the_page_says_so_and_takes_no_more_comments(self):
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         shown = self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}")
         self.assertNotIn("Close comments", shown)
         self.wait("!marker('us-1')")
@@ -369,7 +378,7 @@ class ReviewPage(unittest.TestCase):
                   f" return l.textContent.trim() === {json.dumps(label)}; }}).querySelector('input').click(); true")
 
     def test_the_leader_keeps_comments_closed_and_the_round_blind_and_the_next_round_starts_so(self):
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}.indexOf('In the next round:') >= 0")
         self.tick_in_bar("Keep comments closed")
         self.wait("!!document.querySelector('#bar .next-round input:checked')")
@@ -530,7 +539,7 @@ class ReviewPage(unittest.TestCase):
         self.press_in_final("Save")
         shown = self.wait(f"{self.preview()}.indexOf('Phones first.') === 0 && {self.preview()}")
         self.assertEqual(shown, "Phones first.\n\nPoints added from the left-out list:\n- Ben: keep the column order.")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual(event["input"], shown)
@@ -544,22 +553,25 @@ class ReviewPage(unittest.TestCase):
         self.comment_from("Ana", "us-1", "Phones too?")
         self.draft({"summary": "Nothing yet."})
         self.wait(f"{self.final_text()}.indexOf('Ana: Phones too?') >= 0")
-        self.page(f"{self.submit_button()}.click(); true")
-        shown = self.wait(f"{self.bar_text()}.indexOf('left-out point') >= 0 && {self.bar_text()}")
-        self.assertNotIn("Submitted.", shown)
+        self.submit_round()
+        self.wait(f"{self.submit_dialog()}.textContent.indexOf('left-out point') >= 0")
+        self.assertTrue(self.page(f"{self.submit_dialog()}.open"))
+        self.assertNotIn("Submitted.", self.page(self.bar_text()))
+        self.page(f"{self.submit_dialog()}.querySelector('button:not(.primary)').click(); true")
         self.press_in_final("Dismiss")
         self.wait(f"{self.final_text()}.indexOf('Dismissed') >= 0")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
 
-    def test_unsaved_text_is_saved_and_shown_in_the_preview_before_it_can_be_submitted(self):
+    def test_unsaved_text_is_saved_and_shown_in_the_submit_dialog_before_it_is_submitted(self):
         self.draft({"summary": "Draft text."})
         self.wait("document.querySelector('#final textarea').value === 'Draft text.'")
         self.page("document.querySelector('#final textarea').value = 'My last words.'; true")
         self.page(f"{self.submit_button()}.click(); true")
-        self.wait(f"{self.preview()} === 'My last words.' && {self.bar_text()}.indexOf('Read the preview') >= 0")
+        self.wait(f"{self.submit_dialog()}.open && {self.submit_dialog()}.querySelector('.preview').textContent === 'My last words.'"
+                  f" && {self.preview()} === 'My last words.'")
         self.assertNotIn("Submitted.", self.page(self.bar_text()))
-        self.page(f"{self.submit_button()}.click(); true")
+        self.page(f"{self.submit_dialog()}.querySelector('button.primary').click(); true")
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         self.assertEqual(json.loads(self.wait_command("--after", "0").stdout)["input"], "My last words.")
 
@@ -1150,8 +1162,8 @@ class ReviewPage(unittest.TestCase):
         for want in ["CSV export", "Round 2", "Comments are open.", "1 of 3 decided", "Next open question",
                      "Submit round to Claude"]:
             self.assertIn(want, bar)
-        self.assertEqual(self.page("[document.querySelector('#bar progress').value, document.querySelector('#bar progress').max]"),
-                         [1, 3])
+        self.assertEqual(self.page("['aria-valuenow', 'aria-valuemax'].map(function (a) {"
+                                   " return document.querySelector('#bar [role=progressbar]').getAttribute(a); })"), ["1", "3"])
         people = self.wait("document.querySelectorAll('#reviewers li[data-done]').length === 1 && Array.from("
                            "document.querySelectorAll('#reviewers li')).map(function (p) {"
                            " return [p.querySelector('.sr').textContent, p.hasAttribute('data-done')]; })")
