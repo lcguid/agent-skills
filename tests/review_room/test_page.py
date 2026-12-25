@@ -1179,7 +1179,8 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(scheme()[2], dark[2])
 
     def test_the_page_reads_in_the_bundled_atkinson_hyperlegible_next_font(self):
-        self.assertTrue(self.page("getComputedStyle(document.body).fontFamily.indexOf('Atkinson Hyperlegible Next') === 0"))
+        self.assertTrue(self.page("getComputedStyle(document.body).fontFamily.replace(/[\"']/g, '')"
+                                  ".indexOf('Atkinson Hyperlegible Next') === 0"))
         loaded = self.page("document.fonts.load('1rem \"Atkinson Hyperlegible Next\"', 'Review').then(function (f) {"
                            " return f.length > 0 && f[0].status === 'loaded'; })")
         self.assertTrue(loaded)
