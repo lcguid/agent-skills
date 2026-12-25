@@ -77,7 +77,7 @@ def ready_problem(payload):
 # The diagram roles (see diagrams.ROLES) that show where a step is, and the legend that names them. The page's
 # styles give each role its colour, so the legend and the colours change together, here and in page.css.
 DONE, CURRENT, LATER = "service", "accent", "box"
-LEGEND = "Green: done. Red: the current step. Grey: still to come."
+LEGEND = "Green: done. Blue, with a thick border: the current step. Grey: still to come."
 
 
 # The hand-drawn flow: one row of boxes, left to right, on a grid. See references/diagrams.md for the style.

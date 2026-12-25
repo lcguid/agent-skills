@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -162,9 +163,18 @@ class ReviewPage(unittest.TestCase):
         return ("Array.from(document.querySelectorAll('button')).find(function (b) {"
                 " return b.textContent.trim() === 'Submit round to Claude'; })")
 
+    def submit_dialog(self):
+        return "document.getElementById('submit-dialog')"
+
+    # "Submit round to Claude" opens a dialog that shows what Claude receives; its Submit sends the round.
+    def submit_round(self):
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.submit_dialog()}.open")
+        self.page(f"{self.submit_dialog()}.querySelector('button.primary').click(); true")
+
     def test_the_sticky_submit_button_records_a_submit_that_wakes_claude(self):
         self.assertEqual(self.page(f"getComputedStyle({self.submit_button()}.parentElement).position"), "sticky")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         shown = self.wait("document.body.textContent.indexOf('Submitted. Claude is working on the next round.') >= 0"
                           " && document.body.textContent")
         self.assertNotIn("Submit round to Claude", shown)
@@ -240,7 +250,7 @@ class ReviewPage(unittest.TestCase):
         shown = self.page("block('q-1').textContent")
         for want in ["Question one?", "Decide carefully", "The problem of q-1.", "What you decide in q-1.",
                      "Why q-1 matters.", "Option A", "For example, Option A.", "The weakest point of Option A.",
-                     "User experience", "Correctness", "Risk", "Cost"]:
+                     "Easy to use", "Gets it right", "Safe to do", "Cheap to build"]:
             self.assertIn(want, shown)
         recommended = self.page("Array.from(block('q-1').querySelectorAll('.option.recommended'))"
                                 ".map(function (n) { return n.textContent; })")
@@ -359,7 +369,7 @@ class ReviewPage(unittest.TestCase):
         self.wait("ownText('q-1').indexOf('The leader picked: Option B') >= 0")
 
     def test_after_a_submit_the_page_says_so_and_takes_no_more_comments(self):
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         shown = self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}")
         self.assertNotIn("Close comments", shown)
         self.wait("!marker('us-1')")
@@ -369,7 +379,7 @@ class ReviewPage(unittest.TestCase):
                   f" return l.textContent.trim() === {json.dumps(label)}; }}).querySelector('input').click(); true")
 
     def test_the_leader_keeps_comments_closed_and_the_round_blind_and_the_next_round_starts_so(self):
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}.indexOf('In the next round:') >= 0")
         self.tick_in_bar("Keep comments closed")
         self.wait("!!document.querySelector('#bar .next-round input:checked')")
@@ -530,7 +540,7 @@ class ReviewPage(unittest.TestCase):
         self.press_in_final("Save")
         shown = self.wait(f"{self.preview()}.indexOf('Phones first.') === 0 && {self.preview()}")
         self.assertEqual(shown, "Phones first.\n\nPoints added from the left-out list:\n- Ben: keep the column order.")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual(event["input"], shown)
@@ -544,22 +554,25 @@ class ReviewPage(unittest.TestCase):
         self.comment_from("Ana", "us-1", "Phones too?")
         self.draft({"summary": "Nothing yet."})
         self.wait(f"{self.final_text()}.indexOf('Ana: Phones too?') >= 0")
-        self.page(f"{self.submit_button()}.click(); true")
-        shown = self.wait(f"{self.bar_text()}.indexOf('left-out point') >= 0 && {self.bar_text()}")
-        self.assertNotIn("Submitted.", shown)
+        self.submit_round()
+        self.wait(f"{self.submit_dialog()}.textContent.indexOf('left-out point') >= 0")
+        self.assertTrue(self.page(f"{self.submit_dialog()}.open"))
+        self.assertNotIn("Submitted.", self.page(self.bar_text()))
+        self.page(f"{self.submit_dialog()}.querySelector('button:not(.primary)').click(); true")
         self.press_in_final("Dismiss")
         self.wait(f"{self.final_text()}.indexOf('Dismissed') >= 0")
-        self.page(f"{self.submit_button()}.click(); true")
+        self.submit_round()
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
 
-    def test_unsaved_text_is_saved_and_shown_in_the_preview_before_it_can_be_submitted(self):
+    def test_unsaved_text_is_saved_and_shown_in_the_submit_dialog_before_it_is_submitted(self):
         self.draft({"summary": "Draft text."})
         self.wait("document.querySelector('#final textarea').value === 'Draft text.'")
         self.page("document.querySelector('#final textarea').value = 'My last words.'; true")
         self.page(f"{self.submit_button()}.click(); true")
-        self.wait(f"{self.preview()} === 'My last words.' && {self.bar_text()}.indexOf('Read the preview') >= 0")
+        self.wait(f"{self.submit_dialog()}.open && {self.submit_dialog()}.querySelector('.preview').textContent === 'My last words.'"
+                  f" && {self.preview()} === 'My last words.'")
         self.assertNotIn("Submitted.", self.page(self.bar_text()))
-        self.page(f"{self.submit_button()}.click(); true")
+        self.page(f"{self.submit_dialog()}.querySelector('button.primary').click(); true")
         self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
         self.assertEqual(json.loads(self.wait_command("--after", "0").stdout)["input"], "My last words.")
 
@@ -1150,8 +1163,8 @@ class ReviewPage(unittest.TestCase):
         for want in ["CSV export", "Round 2", "Comments are open.", "1 of 3 decided", "Next open question",
                      "Submit round to Claude"]:
             self.assertIn(want, bar)
-        self.assertEqual(self.page("[document.querySelector('#bar progress').value, document.querySelector('#bar progress').max]"),
-                         [1, 3])
+        self.assertEqual(self.page("['aria-valuenow', 'aria-valuemax'].map(function (a) {"
+                                   " return document.querySelector('#bar [role=progressbar]').getAttribute(a); })"), ["1", "3"])
         people = self.wait("document.querySelectorAll('#reviewers li[data-done]').length === 1 && Array.from("
                            "document.querySelectorAll('#reviewers li')).map(function (p) {"
                            " return [p.querySelector('.sr').textContent, p.hasAttribute('data-done')]; })")
@@ -1205,6 +1218,272 @@ class ReviewPage(unittest.TestCase):
         self.wait("!document.getElementById('outline').checkVisibility()")
         self.page("document.querySelector('#bar [popovertarget=outline]').click(); true")
         self.assertEqual(seen()[0], [True, True])
+
+    # Decision cards: lettered options, rating bars that explain themselves, shortcomings, and a note.
+
+    @staticmethod
+    def decision(question_id="q-tz"):
+        return {"id": question_id, "type": "question", "title": "Which time zone ends the month?",
+                "problem": "The stores are in three time zones.", "decide": "Which clock decides the month.",
+                "why": "Finance reconciles totals per month.", "importance": "Decide carefully",
+                "recommended": "local", "options": [
+                    {"id": "local", "label": "Store's local time", "example": "The 23:30 order counts in its own month.",
+                     "weakness": "Head office sums three cut-off times.",
+                     "ratings": {"user_experience": {"score": 5, "why": "each store sees its own month"},
+                                 "correctness": {"score": 4, "why": "head office sums three cut-offs"},
+                                 "risk": {"score": 4, "why": "easy to change later"},
+                                 "cost": {"score": 3, "why": "needs each store's time zone"}}},
+                    {"id": "utc", "label": "UTC", "example": "Every order uses UTC.",
+                     "weakness": "Nobody thinks in UTC.",   # number-only ratings, as rounds had them before
+                     "ratings": {"user_experience": 2, "correctness": 5, "risk": 3, "cost": 5}}]}
+
+    def decision_round(self, *extra, token=None):
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
+            {"id": "tz-intro", "type": "paragraph", "text": "Stores are in three time zones."},
+            self.decision(), *extra]}]})
+        self.browser.open(f"{self.base}/?t={token or self.leader}")
+        self.wait("block('q-tz') !== null && !!block('q-tz').querySelector('.rating')")
+
+    @staticmethod
+    def option_of(option_id, question_id="q-tz"):
+        return f"block('{question_id}').querySelector('.option[data-option=\"{option_id}\"]')"
+
+    # The colour a token resolves to now, as the page computes it.
+    TOKEN = ("function token(name) { var p = document.createElement('span'); p.style.color = 'var(' + name + ')';"
+             " document.body.appendChild(p); var c = getComputedStyle(p).color; p.remove(); return c; }")
+
+    def test_a_decision_card_letters_its_options_outlines_the_recommended_one_and_turns_green_when_decided(self):
+        self.decision_round()
+        self.assertEqual(self.page("Array.from(block('q-tz').querySelectorAll('.letter')).map(function (n) {"
+                                   " return n.textContent; })"), ["A", "B"])
+        self.assertEqual(self.page("Array.from(block('q-tz').querySelectorAll('.option.recommended')).map(function (n) {"
+                                   " return n.dataset.option; })"), ["local"])
+        self.assertIn("Recommended", self.page(f"{self.option_of('local')}.textContent"))
+        border = f"getComputedStyle({self.option_of('local')}).borderTopColor"
+        self.assertNotEqual(self.page(border), self.page(f"getComputedStyle({self.option_of('utc')}).borderTopColor"))
+        self.assertEqual(self.page("block('q-tz').querySelector('.chip.state').textContent"), "Open")
+        card = "getComputedStyle(block('q-tz').querySelector(':scope > .body')).borderTopColor"
+        open_colour = self.page(card)
+        self.page(f"{self.option_of('utc')}.querySelector('.o-ex').click(); true")   # a click anywhere on an option picks it
+        self.wait("block('q-tz').querySelector('.chip.state').textContent === 'Decided: B'")
+        self.assertNotEqual(self.page(card), open_colour)   # the card turns green
+        self.assertTrue(self.page(f"{self.option_of('utc')}.hasAttribute('data-picked')"))
+
+    def rating_rows(self, option_id):
+        return self.page(f"Array.from({self.option_of(option_id)}.querySelectorAll('.rating')).map(function (r) {{"
+                         " return [r.querySelector('.r-label').textContent, r.querySelectorAll('.r-bar i.on').length,"
+                         " r.querySelectorAll('.r-bar i').length, r.querySelector('.r-num').textContent,"
+                         " r.querySelector('.r-word').textContent]; })")
+
+    def test_each_rating_is_a_five_segment_bar_with_its_label_number_and_anchor_word(self):
+        self.decision_round()
+        self.assertEqual(self.rating_rows("local"), [["Easy to use", 5, 5, "5", "effortless"],
+                                                     ["Gets it right", 4, 5, "4", "right, with a small gap"],
+                                                     ["Safe to do", 4, 5, "4", "low risk"],
+                                                     ["Cheap to build", 3, 5, "3", "moderate"]])
+        self.assertEqual(self.rating_rows("utc"), [["Easy to use", 2, 5, "2", "awkward"],   # a number-only rating
+                                                   ["Gets it right", 5, 5, "5", "no known gaps"],
+                                                   ["Safe to do", 3, 5, "3", "some risk, can be undone"],
+                                                   ["Cheap to build", 5, 5, "5", "almost free"]])
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            colours = self.page(f"(function () {{ {self.TOKEN} var bar = {self.option_of('local')}.querySelector('.r-bar');"
+                                " return Array.from(bar.querySelectorAll('i')).map(function (seg, i) {"
+                                " return [getComputedStyle(seg).backgroundColor, token('--r' + (i + 1))]; }); })()")
+            self.assertEqual([c[0] for c in colours], [c[1] for c in colours], scheme)   # each segment has its level's colour
+            self.assertEqual(len({c[1] for c in colours}), 5, scheme)
+            empty = self.page(f"getComputedStyle({self.option_of('local')}.querySelectorAll('.rating')[3]"
+                              ".querySelectorAll('.r-bar i')[4]).backgroundColor")
+            self.assertNotIn(empty, [c[1] for c in colours], scheme)   # an empty segment has no level colour
+        # The reason is not inline: it waits in the closed detail.
+        self.assertTrue(self.page(f"Array.from({self.option_of('local')}.querySelectorAll('.r-detail')).every("
+                                  "function (d) { return !d.checkVisibility(); })"))
+
+    def test_a_click_on_a_rating_shows_what_its_scale_measures_what_the_score_means_and_the_reason(self):
+        self.decision_round()
+        rating = f"{self.option_of('local')}.querySelectorAll('.rating')[1]"
+        button = f"{rating}.querySelector('button.r-btn')"
+        self.assertEqual(self.page(f"[{button}.getAttribute('aria-expanded'), {button}.tabIndex >= 0]"), ["false", True])
+        detail = self.page(f"document.getElementById({button}.getAttribute('aria-controls')) === {rating}.querySelector('.r-detail')")
+        self.assertTrue(detail)
+        self.page(f"{button}.click(); true")
+        shown = self.wait(f"{button}.getAttribute('aria-expanded') === 'true' && {rating}.querySelector('.r-detail').checkVisibility()"
+                          f" && {rating}.querySelector('.r-detail').textContent")
+        self.assertIn("Gets it right: How fully and reliably the option does the right thing", shown)
+        self.assertIn("1 often wrong · 2 misses important cases · 3 right with known gaps · 4 right, with a small gap · "
+                      "5 no known gaps", shown)
+        self.assertIn("4 of 5: right, with a small gap. Why: head office sums three cut-offs.", shown)
+        self.assertEqual(self.answers(), [])   # a click on a rating does not pick its option
+        self.page(f"{button}.click(); true")
+        self.wait(f"{button}.getAttribute('aria-expanded') === 'false' && !{rating}.querySelector('.r-detail').checkVisibility()")
+        old = f"{self.option_of('utc')}.querySelectorAll('.rating')[0]"
+        self.page(f"{old}.querySelector('button').click(); true")
+        shown = self.wait(f"{old}.querySelector('.r-detail').checkVisibility() && {old}.querySelector('.r-detail').textContent")
+        self.assertIn("Easy to use: How easy and pleasant", shown)
+        self.assertIn("2 of 5: awkward", shown)
+
+    def shortcomings(self, option_id):
+        return self.page(f"(function () {{ var s = {self.option_of(option_id)}.querySelector('.short');"
+                         " return [s.tagName, s.querySelector('.short-head').textContent,"
+                         " Array.from(s.querySelectorAll('li')).map(function (li) { return li.textContent; }),"
+                         " s.checkVisibility(), s.querySelectorAll('details, summary').length]; })()")
+
+    def test_each_option_shows_its_shortcomings_the_weakest_point_first_then_each_rating_of_three_or_less(self):
+        self.decision_round()
+        self.assertEqual(self.shortcomings("local"),
+                         ["DIV", "Shortcomings · 2", ["Weakest point: Head office sums three cut-off times.",
+                                                     "Cheap to build 3/5: needs each store's time zone"], True, 0])
+        self.assertEqual(self.shortcomings("utc"),
+                         ["DIV", "Shortcomings · 3", ["Weakest point: Nobody thinks in UTC.",
+                                                     "Easy to use 2/5: awkward",
+                                                     "Safe to do 3/5: some risk, can be undone"], True, 0])
+
+    def answers_when(self, ready):
+        """The (option, note) of each answer, once ready() is true for them, or as they are after 5 s."""
+        for _ in range(50):
+            got = [(a["option"], a.get("note")) for a in self.answers()]
+            if ready(got):
+                break
+            time.sleep(0.1)
+        return got
+
+    def test_the_leader_adds_a_note_to_the_pick_and_an_invited_person_has_no_note_box(self):
+        self.decision_round()
+        note = "block('q-tz').querySelector('.d-foot textarea')"
+        self.page(f"{note}.value = 'Ask finance first.'; true")
+        self.pick_on_page("q-tz", "local")
+        self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
+        self.assertEqual(self.answers_when(lambda a: a), [("local", "Ask finance first.")])
+        self.page(f"{note}.value = 'Finance agreed.'; {note}.dispatchEvent(new Event('change', {{bubbles: true}})); true")
+        self.assertEqual(self.answers_when(lambda a: a and a[0][1] == "Finance agreed."), [("local", "Finance agreed.")])
+        self.assertEqual(self.page(f"{note}.value"), "Finance agreed.")   # a poll keeps the note in its box
+        self.open_as_invited()
+        self.wait("block('q-tz') !== null")
+        self.assertIsNone(self.page(note))
+
+    # The keys: J/K, N, C, 1-9 and Ctrl/Cmd+Enter. None fires while the reader types in a text box.
+
+    def key(self, name, ctrl=False):
+        self.page("(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown',"
+                  f" {{key: {json.dumps(name)}, ctrlKey: {json.dumps(ctrl)}, bubbles: true, cancelable: true}})); true")
+
+    def focused_block(self):
+        return self.page("(function () { var n = document.activeElement.closest('[data-block]'); return n && n.dataset.block; })()")
+
+    def test_j_and_k_move_between_items_n_goes_to_the_next_open_question_and_c_comments_on_the_item(self):
+        self.decision_round({"id": "tz-after", "type": "paragraph", "text": "After the question."})
+        self.key("j")
+        self.assertEqual(self.focused_block(), "tz-intro")
+        self.key("j")
+        self.assertEqual(self.focused_block(), "q-tz")
+        self.key("j")
+        self.assertEqual(self.focused_block(), "tz-after")
+        self.key("k")
+        self.assertEqual(self.focused_block(), "q-tz")
+        self.key("k")
+        self.key("n")
+        self.assertEqual(self.focused_block(), "q-tz")
+        self.key("k")
+        self.key("c")
+        self.wait("!document.getElementById('composer').hidden && document.activeElement === document.querySelector('#composer textarea')")
+        self.assertIn("Stores are in three", self.page("document.querySelector('#composer .hint').textContent"))
+
+    def test_number_keys_pick_an_option_of_the_card_in_focus_and_no_key_fires_in_a_text_box(self):
+        self.decision_round()
+        self.key("n")
+        self.key("2")
+        self.wait("block('q-tz').querySelector('.chip.state').textContent === 'Decided: B'")
+        self.assertEqual([a["option"] for a in self.answers()], ["utc"])
+        self.key("9")   # no ninth option: nothing changes
+        self.page("block('q-tz').querySelector('.d-foot textarea').focus(); true")
+        for name in ["1", "j", "n", "c"]:
+            self.key(name)
+        self.assertEqual(self.page("document.activeElement.tagName"), "TEXTAREA")
+        self.assertTrue(self.page("document.getElementById('composer').hidden"))
+        self.key("Enter", ctrl=True)
+        self.assertFalse(self.page(f"{self.submit_dialog()}.open"))
+        self.assertEqual([a["option"] for a in self.answers()], ["utc"])
+
+    def test_ctrl_enter_opens_the_submit_dialog_and_the_rail_lists_the_keys_this_reader_has(self):
+        self.size(1440)
+        self.decision_round()
+        self.key("Enter", ctrl=True)
+        self.wait(f"{self.submit_dialog()}.open")
+        self.page(f"{self.submit_dialog()}.close(); true")
+        keys = "Array.from(document.querySelectorAll('#keys li')).map(function (li) { return li.textContent; })"
+        self.assertEqual(self.page(keys), ["J next item", "K previous item", "N next open question",
+                                           "C comment on the item", "1–9 pick an option", "Ctrl+Enter submit the round"])
+        self.open_as_invited()
+        self.wait("block('q-tz') !== null")
+        self.assertEqual(self.page(keys), ["J next item", "K previous item", "N next open question",
+                                           "C comment on the item", "1–9 vote for an option"])
+
+    # The submit dialog: exactly what Claude receives, and a warning about questions without a pick.
+
+    def test_the_submit_dialog_lists_the_picks_and_the_final_input_and_warns_about_open_questions(self):
+        self.decision_round(self.question("q-2", "Question two?"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-tz", "option": "utc", "note": "Ask finance."})
+        self.draft({"summary": "Phones first."})
+        self.wait("ownText('q-tz').indexOf('Your pick: UTC') >= 0"
+                  " && document.querySelector('#final textarea').value === 'Phones first.'")
+        self.page(f"{self.submit_button()}.click(); true")
+        shown = self.wait(f"{self.submit_dialog()}.open && {self.submit_dialog()}.textContent")
+        self.assertIn("Which time zone ends the month? → B, UTC", shown)
+        self.assertIn("Ask finance.", shown)
+        self.assertEqual(self.page(f"{self.submit_dialog()}.querySelector('.preview').textContent"), "Phones first.")
+        warning = self.page(f"{self.submit_dialog()}.querySelector('.warn').textContent")
+        self.assertIn("1 question has no pick", warning)
+        self.assertIn("Question two?", warning)
+        self.page(f"{self.submit_dialog()}.querySelector('button:not(.primary)').click(); true")
+        self.wait(f"!{self.submit_dialog()}.open")
+        self.assertFalse(self.state()["submitted"])   # "Keep reviewing" sends nothing
+        self.submit_round()
+        self.wait(f"{self.bar_text()}.indexOf('Submitted.') >= 0")
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["input"]), ("submit", "Phones first."))
+
+    def test_the_submit_dialog_without_open_questions_has_no_warning(self):
+        self.decision_round()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-tz", "option": "local"})
+        self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
+        self.page(f"{self.submit_button()}.click(); true")
+        shown = self.wait(f"{self.submit_dialog()}.open && {self.submit_dialog()}.textContent")
+        self.assertIn("Every question has a pick.", shown)
+        self.assertIsNone(self.page(f"{self.submit_dialog()}.querySelector('.warn')"))
+
+    # The progress meter and the Workflow diagram's current step, in both themes.
+
+    def test_the_progress_meter_reads_correctly_at_none_some_and_all_decided_in_both_themes(self):
+        self.size(1440)
+        self.decision_round(self.question("q-2", "Question two?"))
+        def meter():
+            return self.page(f"(function () {{ {self.TOKEN} var m = document.querySelector('#bar [role=progressbar]'),"
+                             " f = m.querySelector('.fill'), t = m.getBoundingClientRect().width;"
+                             " return [Math.round(f.getBoundingClientRect().width / t * 100) + '%', m.getAttribute('aria-label'),"
+                             " getComputedStyle(m).backgroundColor === token('--line-strong'),"
+                             " getComputedStyle(f).backgroundColor === token('--done')]; })()")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            self.size(1440)
+            self.wait("document.querySelector('#bar [role=progressbar]').checkVisibility()")
+            self.assertEqual(meter(), ["0%", "Questions decided", True, True], scheme)
+        self.pick_on_page("q-tz", "local")
+        self.wait("document.getElementById('progress').textContent.indexOf('1 of 2 decided') >= 0")
+        self.assertEqual(meter()[0], "50%")
+        self.pick_on_page("q-2", "a")
+        self.wait("document.getElementById('progress').textContent.indexOf('2 of 2 decided') >= 0")
+        self.assertEqual(meter()[0], "100%")
+
+    def test_the_workflow_diagram_marks_the_current_step_in_the_accent_colour_not_red(self):
+        self.set_step("build")
+        self.wait("!!document.querySelector('#workflow-tab svg rect.accent')")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            stroke = self.page(f"(function () {{ {self.TOKEN} var r = document.querySelector('#workflow-tab svg rect.accent');"
+                               " var s = getComputedStyle(r).stroke;"
+                               " return [s === token('--accent'), s === token('--risk')]; })()")
+            self.assertEqual(stroke, [True, False], scheme)
+
 
 if __name__ == "__main__":
     unittest.main()
