@@ -1223,10 +1223,10 @@
     var error = el('p', 'error submit-part');
     error.setAttribute('role', 'alert');
     line.appendChild(error);
-    function submitted() {
+    function showSubmitted() {
       line.insertBefore(el('p', 'done submit-part', 'Submitted. Claude is working on the next round.'), error);
     }
-    if (state.submitted) return submitted();
+    if (state.submitted) return showSubmitted();
     var submit = el('button', 'primary submit-part', 'Submit round to Claude');
     submit.type = 'button';
     submit.id = 'submit-round';
@@ -1238,7 +1238,7 @@
       saved
         .then(function () { return can.read_final ? api('/api/final') : null; })
         .then(function (final) {
-          openSubmitDialog(state, final, function () { submit.remove(); submitted(); });
+          openSubmitDialog(state, final, function () { submit.remove(); showSubmitted(); });
         })
         .catch(function (err) { error.textContent = err.message; })
         .then(function () { submit.disabled = false; });
