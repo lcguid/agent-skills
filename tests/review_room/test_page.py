@@ -353,6 +353,34 @@ class ReviewPage(unittest.TestCase):
         self.assertNotIn("Close comments", shown)
         self.wait("!own('us-1').some(function (n) { return n.textContent === 'Comment'; })")
 
+    def tick_in_bar(self, label):
+        self.page("Array.from(document.querySelectorAll('#bar label')).find(function (l) {"
+                  f" return l.textContent.trim() === {json.dumps(label)}; }}).querySelector('input').click(); true")
+
+    def test_the_leader_keeps_comments_closed_and_the_round_blind_and_the_next_round_starts_so(self):
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.bar_text()}.indexOf('Round 1 is submitted.') >= 0 && {self.bar_text()}.indexOf('In the next round:') >= 0")
+        self.tick_in_bar("Keep comments closed")
+        self.wait("!!document.querySelector('#bar .next-round input:checked')")
+        self.tick_in_bar("Keep the round blind")
+        self.wait("document.querySelectorAll('#bar .next-round input:checked').length === 2")
+        self.assertEqual(self.state()["next_round"], {"comments": "closed", "blind": True})
+        self.publish(ROUND)
+        self.open_as_invited()
+        shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
+        self.assertIn("This round is blind.", shown)
+        self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
+        self.assertFalse(self.page("own('us-1').some(function (n) { return n.textContent === 'Comment'; })"))
+
+    def test_without_a_choice_the_next_round_opens_and_an_invited_page_has_no_choice(self):
+        self.assertFalse(self.page("document.querySelector('#bar .next-round input:checked') !== null"))
+        self.assertEqual(self.page("document.querySelectorAll('#bar .next-round input').length"), 2)
+        self.open_as_invited()
+        self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
+        self.publish(ROUND)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"{self.bar_text()}.indexOf('Comments are open.') >= 0")
+
     # Votes, "I'm done reviewing", and the leader's activity panel.
 
     def invite_link(self, name):
@@ -787,6 +815,30 @@ class ReviewPage(unittest.TestCase):
         self.wait("document.querySelector('#workflow-tab svg rect.accent').parentNode.textContent === 'Build'")
         self.page("document.getElementById('tab-review').click(); true")
         self.wait("!document.getElementById('review-tab').hidden && document.getElementById('workflow-tab').hidden")
+
+    def test_the_workflow_tab_draws_a_hand_drawn_svg_that_reads_in_the_light_and_the_dark_theme(self):
+        self.set_step("spec")
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("!!document.querySelector('#workflow-tab svg rect.accent') && "
+                  "document.querySelector('#workflow-tab svg rect.accent').parentNode.textContent === 'Spec issue'")
+        shown = self.page("(function () { var svg = document.querySelector('#workflow-tab .drawing svg');"
+                          " return [svg.querySelector('title').textContent, svg.textContent.indexOf('You are here') >= 0,"
+                          " svg.querySelectorAll('rect.service').length, svg.querySelectorAll('rect.box').length,"
+                          " svg.getBoundingClientRect().width > 0]; })()")
+        self.assertEqual(shown, ["The workflow. The current step is Spec issue.", True, 1, 3, True])
+
+        def colours():
+            return self.page("(function () { var svg = document.querySelector('#workflow-tab .drawing svg');"
+                             " function c(sel, p) { return getComputedStyle(svg.querySelector(sel))[p]; }"
+                             " return [c('rect.accent', 'fill'), c('rect.service', 'fill'), c('rect.box', 'fill'),"
+                             " c('text', 'fill')]; })()")
+        self.theme("light")
+        light = colours()
+        self.theme("dark")
+        dark = colours()
+        for before, after in zip(light, dark):
+            self.assertNotEqual(before, after)
+        self.assertEqual(len(set(light[:3])), 3)   # done, current and later each have their own colour
 
     # The ticket tracker on the Workflow tab.
 

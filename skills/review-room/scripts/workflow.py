@@ -6,6 +6,7 @@ step; the leader asks Claude to prepare the next step; Claude says which command
 page never runs a command: the commands of the flow are user-only, so the page shows them with Copy.
 """
 import collections
+from xml.sax.saxutils import escape
 
 import diagrams
 
@@ -79,22 +80,46 @@ DONE, CURRENT, LATER = "service", "accent", "box"
 LEGEND = "Green: done. Red: the current step. Grey: still to come."
 
 
-def flow_source(step):
-    """The flow as a Mermaid flowchart, which the diagrams module draws as SVG like any diagram on the page.
+# The hand-drawn flow: one row of boxes, left to right, on a grid. See references/diagrams.md for the style.
+BOX_W, BOX_H, GAP, MARGIN, TOP = 120, 48, 40, 10, 30
+ARROW = ('<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" '
+         'orient="auto"><path class="arrowhead" d="M0 0L10 5L0 10z"/></marker></defs>')
 
-    The flow is a fixed chain of five boxes that the server writes, not a drawing from a round, so it uses
-    the Mermaid layout and needs no hand-drawn SVG. The steps before the current one are done.
+
+def flow_svg(step):
+    """The flow as a hand-drawn SVG, which the diagrams module checks and draws like any diagram on the page.
+
+    Each step is a box with the class of its role: the steps before the current one are done, the current
+    step is the accent, and "You are here" stands under it. The page gives each role its colours, in the
+    light and the dark theme.
     """
     here = STEP_IDS.index(step)
-    roles = [DONE if i < here else CURRENT if i == here else LATER for i in range(len(STEPS))]
-    boxes = [f"{s.id}[{s.name}]:::{role}" for s, role in zip(STEPS, roles)]
-    return "flowchart LR\n  " + " --> ".join(boxes)
+    width = 2 * MARGIN + len(STEPS) * BOX_W + (len(STEPS) - 1) * GAP
+    middle = TOP + BOX_H // 2
+    parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {TOP + BOX_H + 40}">',
+             f"<title>{escape(f'The workflow. The current step is {name(step)}.')}</title>", ARROW]
+    for i, s in enumerate(STEPS):
+        x = MARGIN + i * (BOX_W + GAP)
+        centre = x + BOX_W // 2
+        role = DONE if i < here else CURRENT if i == here else LATER
+        parts.append(f'<text class="small muted" x="{centre}" y="{TOP - 12}" text-anchor="middle" '
+                     f'dominant-baseline="central">Step {i + 1}</text>')
+        parts.append(f'<g><rect class="{role}" x="{x}" y="{TOP}" width="{BOX_W}" height="{BOX_H}" rx="6"/>'
+                     f'<text x="{centre}" y="{middle}" text-anchor="middle" dominant-baseline="central">'
+                     f'{escape(s.name)}</text></g>')
+        if i == here:
+            parts.append(f'<text class="small strong" x="{centre}" y="{TOP + BOX_H + 20}" text-anchor="middle" '
+                         'dominant-baseline="central">You are here</text>')
+        if i + 1 < len(STEPS):
+            parts.append(f'<line class="line" x1="{x + BOX_W}" y1="{middle}" x2="{x + BOX_W + GAP}" y2="{middle}" '
+                         'marker-end="url(#arrow)"/>')
+    return "".join(parts) + "</svg>"
 
 
 def view(workflow):
     """What every reader of the page receives: the steps, where the work is, and the drawing of the flow."""
     step = workflow["step"]
-    drawing, _ = diagrams.drawing({"mermaid": flow_source(step)}, "wf-")
+    drawing, _ = diagrams.drawing({"svg": flow_svg(step)}, "wf-")
     following = next_step(step)
     return {"steps": [s._asdict() for s in STEPS],
             "step": step, "name": name(step), "next": following, "next_name": following and name(following),

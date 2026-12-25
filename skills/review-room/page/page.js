@@ -474,21 +474,27 @@
   function renderRoundState(state) {
     var slot = document.getElementById('round-state');
     if (!slot || !state.round) return;
-    var key = [state.comments, state.blind, state.submitted, state.finished].join();
+    var key = [state.comments, state.blind, state.submitted, state.finished, JSON.stringify(state.next_round)].join();
     if (slot.firstChild && key === shownRoundState) return;
     shownRoundState = key;
     slot.textContent = '';
+    var choiceSlot = document.getElementById('next-round');
+    if (choiceSlot) choiceSlot.textContent = '';
     if (state.finished) {
       slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody comments, votes or picks now.'));
       return;
     }
-    var said = state.submitted ? 'Round ' + state.round + ' is submitted. Comments open again in the next round.'
+    var said = state.submitted ? 'Round ' + state.round + ' is submitted. Claude answers it in the next round.'
       : state.comments === 'closed' ? 'Comments are closed. Only the leader writes.' : 'Comments are open.';
     if (state.blind) said += ' This round is blind. Each invited person sees only their own comments.';
     slot.appendChild(el('p', null, said));
-    if (state.submitted) return;
     var error = el('p', 'error');
     error.setAttribute('role', 'alert');
+    if (state.submitted) {
+      if (can.keep_state && state.next_round && choiceSlot) renderNextRoundChoice(choiceSlot, state, error);
+      slot.appendChild(error);
+      return;
+    }
     function button(label, change) {
       var b = el('button', null, label);
       b.type = 'button';
@@ -513,7 +519,42 @@
       if (state.blind) button('End blind', { blind: false });
       else button('Make this round blind', { blind: true });
     }
+    if (can.keep_state && state.next_round && choiceSlot) renderNextRoundChoice(choiceSlot, state, error);
     slot.appendChild(error);
+  }
+
+  // The leader's choice for the next round. Without it, the next round starts open and not blind.
+  function renderNextRoundChoice(slot, state, error) {
+    var box = el('fieldset', 'next-round');
+    box.appendChild(el('legend', null, 'In the next round:'));
+    function choice(name, label, checked, change) {
+      var line = el('label');
+      var input = el('input');
+      input.type = 'checkbox';
+      input.name = name;
+      input.checked = checked;
+      input.addEventListener('change', function () {
+        input.disabled = true;
+        var payload = change(input.checked);
+        payload.round = state.round;
+        api('/api/round/next', payload)
+          .then(function (now) {
+            error.textContent = '';
+            state.next_round = now.next_round;
+            renderRoundState(state);
+            var again = slot.querySelector('input[name="' + name + '"]');   // keep the focus where it was
+            if (again) again.focus();
+          })
+          .catch(function (err) { error.textContent = err.message; input.checked = !input.checked; input.disabled = false; });
+      });
+      line.appendChild(input);
+      line.appendChild(document.createTextNode(' ' + label));
+      box.appendChild(line);
+    }
+    choice('keep-closed', 'Keep comments closed', state.next_round.comments === 'closed',
+      function (on) { return { comments: on ? 'closed' : 'open' }; });
+    choice('keep-blind', 'Keep the round blind', state.next_round.blind, function (on) { return { blind: on }; });
+    slot.appendChild(box);
   }
 
   // The leader's final input: the text box that Claude's draft fills, the points the text left out,
@@ -654,6 +695,9 @@
     roundState.id = 'round-state';
     roundState.setAttribute('role', 'status');
     bar.appendChild(roundState);
+    var choice = el('div', 'notice');   // outside the status region: it holds controls, not news
+    choice.id = 'next-round';
+    bar.appendChild(choice);
     renderRoundState(state);
     var doneMark = el('div', 'notice');
     doneMark.id = 'done-mark';
