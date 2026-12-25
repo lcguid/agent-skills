@@ -14,7 +14,10 @@ This version publishes rounds of plain-English sections, paragraphs, list items,
 The page is a review workspace:
 
 - The top bar shows the topic, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
-- The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey).
+- The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey). Under the list are the keys the reader can use.
+- A question card is a decision card. Its options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor word, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick.
+- The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
+- "Submit round to Claude" opens a dialog. It shows exactly what you receive: the picks with their notes, and the final input. It warns about each question without a pick. Its Submit button sends the round.
 - In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments, and it is blue when a comment is new to the reader. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
 - The right rail holds the threads, in document order. The leader also has the tabs Activity and Chat with Claude. People write comments and replies in the rail, and they post at once.
 - A block that is new in the round has a blue line at its left and a "New" mark.
@@ -134,16 +137,24 @@ Put each open question in the section it affects, as a `question` block. Every f
  "options": [
    {"id": "csv", "label": "CSV", "example": "orders.csv opens in Excel and in a script.",
     "weakness": "It has no types: a date is only text.",
-    "ratings": {"user_experience": 4, "correctness": 3, "risk": 4, "cost": 5}},
+    "ratings": {"user_experience": {"score": 4, "why": "opens in Excel and in a script"},
+                "correctness": {"score": 3, "why": "dates become plain text"},
+                "risk": {"score": 4, "why": "easy to change later"},
+                "cost": {"score": 5, "why": "a few lines of code"}}},
    {"id": "xlsx", "label": "Excel workbook", "example": "orders.xlsx keeps dates as dates.",
     "weakness": "A script needs an extra library to read it.",
-    "ratings": {"user_experience": 4, "correctness": 5, "risk": 3, "cost": 2}}
+    "ratings": {"user_experience": {"score": 4, "why": "dates stay dates"},
+                "correctness": {"score": 5, "why": "keeps types and formats"},
+                "risk": {"score": 3, "why": "scripts need a new library"},
+                "cost": {"score": 2, "why": "a library to add and keep up to date"}}}
  ]}
 ```
 
 - `title` is the question itself. `problem` states the problem, `decide` says what the leader decides, and `why` says why it matters.
 - Give at least two `options`. Each has a unique `id`, a `label`, an `example`, its weakest point (`weakness`), and `ratings`.
-- `ratings` has exactly `user_experience`, `correctness`, `risk` and `cost`. Each is a whole number from 1 to 5, and 5 is best. For risk, 5 is the least risk; for cost, 5 is the lowest cost.
+- `ratings` has exactly `user_experience`, `correctness`, `risk` and `cost`. Each is `{"score": n, "why": "reason"}`: a whole number from 1 to 5, where 5 is best, and a reason. The page names the scales so that each name says what 5 means: "Easy to use", "Gets it right", "Safe to do" (5 is the least risk) and "Cheap to build" (5 is the lowest cost).
+- Rate against the anchor words. `page/scales.js` (next to this file, under `page/`) is the one place that says what each scale measures and what each score means on it, for example "Gets it right": 1 often wrong, 2 misses important cases, 3 right with known gaps, 4 right, with a small gap, 5 no known gaps. Read it before you rate, and pick the score whose words fit.
+- Give a reason for every rating. Write it in plain English, in fewer than about 8 words, for example "dates become plain text". The page shows it when the leader clicks the rating, and lists each rating of 3 or less, with its reason, under "Shortcomings". The server also takes a plain number without a reason, as older rounds had it.
 - `recommended` is the `id` of the option you recommend. The page marks it "Recommended".
 - `importance` is one of `Skim`, `Check`, `Decide carefully` or `Your call`. Use `Decide carefully` for a decision that is hard to undo.
 - Keep the same question `id` in later rounds while the question is open. The leader's pick stays with that `id`.
@@ -230,7 +241,7 @@ The leader picks an option on each question card. A new pick replaces the old on
 python3 "$RR" answers --review "$REVIEW"
 ```
 
-It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
+It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick, and a `note` when the leader wrote one, for example `"note": "Ask finance first."`. Read the note as part of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
 Invited people vote for one option on each question card. A vote is advice: the leader's pick decides. The leader does not vote and does not mark done; the leader picks. Each person has one vote per card; a new vote replaces the old one. Read the votes:
 
@@ -282,7 +293,7 @@ python3 "$RR" final --review "$REVIEW"
 
 It prints `{"round": 2, "started": true, "summary": "...", "text": "...", "covers": [...], "left_out": [...], "open": 1, "preview": "...", "submitted": false}`. Each left-out point has an `id` (for example `l1`), its `text`, its `comments`, and its `state`: `open`, `added` or `dismissed`. `preview` is exactly the text you receive: the leader's text, then each added point under "Points added from the left-out list:".
 
-If the leader's box holds text that is not saved, the first click on "Submit round to Claude" saves it and shows it in the preview; the second click submits. The submit is refused while a left-out point is `open`. At the submit, the server runs the left-out check again: a comment written after the draft becomes a new open point, and the leader decides it before the submit goes through. After the submit, each comment of the round has a `status`: `included` (the summary covers it, or the leader added its point) or `not_included`.
+"Submit round to Claude" first saves text in the leader's box that is not saved yet. Then it opens the submit dialog, which shows the picks and the preview; the round goes only when the leader clicks Submit in the dialog. The submit is refused while a left-out point is `open`. At the submit, the server runs the left-out check again: a comment written after the draft becomes a new open point, and the leader decides it before the submit goes through. After the submit, each comment of the round has a `status`: `included` (the summary covers it, or the leader added its point) or `not_included`.
 
 If the leader submits without a final input, nothing is checked, and the comments get no status.
 
@@ -463,5 +474,7 @@ Finish only when the leader asks, for example "finish the review" in the termina
 ## Credits
 
 Some ideas of this skill come from [jasonku09/grill-with-ui](https://github.com/jasonku09/grill-with-ui) (MIT licence): question cards with options, importance levels, ratings of each option, and resuming a review where it stopped. This skill reuses the ideas, not the code.
+
+The design of the page follows two sets of rules, as ideas, not code: [leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (MIT licence) for its taste rules (no eyebrow or uppercase labels, few badges, controls next to their results, one main action), and [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) (Apache License 2.0) for its platform rules (text scale, rem sizes, `light-dark()`, `@layer`, `:has()`, `<dialog>` and popovers).
 
 The page reads in [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next) (copyright The Atkinson Hyperlegible Next Project Authors), bundled in `page/fonts/` under the SIL Open Font License 1.1 (`page/fonts/OFL.txt`).
