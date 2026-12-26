@@ -1559,7 +1559,8 @@ class ReviewPage(unittest.TestCase):
                           f" {self.thread('us-1')}.compareDocumentPosition(e) === Node.DOCUMENT_POSITION_FOLLOWING]; }})()")
         self.assertEqual(shown, ["DETAILS", False, "Earlier comments · 2", True, 2, False, True])
         self.page(f"{earlier}.querySelector('summary').click(); true")
-        self.wait(f"{earlier}.open && {earlier}.querySelector('.said').checkVisibility()")
+        self.wait(f"{earlier}.open")
+        self.wait(f"{earlier}.querySelector('.said').getBoundingClientRect().height > 0")
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "And phones?"})   # the rail redraws
         self.wait("document.querySelectorAll('#rail .thread[data-for=\"us-1\"]').length === 2")
         self.assertTrue(self.page(f"{earlier}.open"))   # a redraw keeps it open
