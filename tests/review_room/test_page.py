@@ -1484,6 +1484,100 @@ class ReviewPage(unittest.TestCase):
                                " return [s === token('--accent'), s === token('--risk')]; })()")
             self.assertEqual(stroke, [True, False], scheme)
 
+    # Refinements from using the page (#47): grey zero counts, a smaller rail, a colour per importance,
+    # earlier comments folded, and a red role for diagrams.
+
+    def count_colour(self, name):
+        return self.page(f"(function () {{ {self.TOKEN} var c = getComputedStyle("
+                         f"document.querySelector('#filters [data-filter={name}] .count'));"
+                         " return [c.color === token('--faint'), c.color === token('--open'),"
+                         " c.backgroundColor === token('--open-soft')]; })()")
+
+    def test_a_zero_count_is_grey_and_needs_you_is_amber_only_when_something_needs_the_reader(self):
+        self.open_questions_round(answered=["q-1", "q-2", "q-3"])
+        self.assertEqual(self.page("document.querySelector('#filters [data-filter=needs] .count').textContent"), "0")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            self.assertEqual(self.count_colour("needs"), [True, False, False], scheme)
+        ana = self.invite_link("Ana").split("?t=")[1]
+        self.post(f"/api/comments?t={ana}", {"block": "note", "text": "Is this note needed?"})   # an unread comment
+        self.wait("document.querySelector('#filters [data-filter=needs] .count').textContent === '1'")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            self.assertEqual(self.count_colour("needs"), [False, True, True], scheme)
+            self.assertEqual(self.count_colour("all")[1:], [False, False], scheme)   # a count that is not "needs" stays grey
+
+    def test_the_rail_text_is_one_step_smaller_than_the_document_and_follows_the_readers_text_size(self):
+        self.size(1440)
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait(f"!!{self.thread('us-1')}")
+        sizes = ("[parseFloat(getComputedStyle(block('us-1').querySelector('.say')).fontSize),"
+                 f" parseFloat(getComputedStyle({self.thread('us-1')}.querySelector('.said')).fontSize)]")
+        self.assertEqual(self.page(sizes), [17, 15])   # 1.0625rem and .9375rem at 16 px
+        self.page("document.documentElement.style.fontSize = '20px'; true")
+        self.assertEqual(self.page(sizes), [21.25, 18.75])
+
+    def test_each_importance_has_its_own_colour_and_none_is_red(self):
+        def card(question_id, importance):
+            return dict(self.question(question_id, f"Question {question_id}?"), importance=importance)
+        self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
+            card("q-skim", "Skim"), card("q-check", "Check"), card("q-care", "Decide carefully"), card("q-call", "Your call")]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("block('q-call') !== null")
+        chip = ("(function (id) {{ {token} var c = getComputedStyle(block(id).querySelector('.chip.imp'));"
+                " return [c.color, c.backgroundColor, c.boxShadow, token('--risk'), token('--risk-soft')]; }})")
+        chip = chip.format(token=self.TOKEN)
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            tokens = self.page(f"(function () {{ {self.TOKEN} return ['--muted', '--line', '--accent', '--accent-soft',"
+                               " '--open', '--open-soft', '--ink'].map(token); })()")
+            muted, line, accent, accent_soft, amber, amber_soft, ink = tokens
+            skim, check, care, call = (self.page(f"{chip}('{q}')") for q in ("q-skim", "q-check", "q-care", "q-call"))
+            self.assertEqual(skim[:2], [muted, line], scheme)
+            self.assertEqual(check[:2], [accent, accent_soft], scheme)
+            self.assertEqual(care[:2], [amber, amber_soft], scheme)
+            self.assertEqual(call[:2], [ink, "rgba(0, 0, 0, 0)"], scheme)
+            self.assertIn(ink, call[2], scheme)   # "Your call" is outlined in ink
+            for shown in (skim, check, care, call):
+                self.assertNotIn(shown[3], shown[:2], scheme)   # red means risk only
+                self.assertNotEqual(shown[1], shown[4], scheme)
+
+    def test_comments_on_items_that_left_the_document_fold_at_the_end_of_the_rail_with_a_count(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-2", "text": "Is this story still needed?"})
+        self.post(f"/api/comments?t={self.leader}", {"block": "stories-intro", "text": "Shorter, please."})
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.publish({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
+                                  "blocks": [ROUND["blocks"][0]["blocks"][1]]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.size(1440)   # each new tab has its own size; at 1440 the rail is in the page, not a closed drawer
+        earlier = "document.getElementById('earlier')"
+        self.wait(f"!{earlier}.hidden && {earlier}.textContent.indexOf('Shorter, please.') >= 0")
+        shown = self.page(f"(function () {{ var e = {earlier}, panel = document.getElementById('threads');"
+                          " var said = Array.from(e.querySelectorAll('.said'));"
+                          " return [e.tagName, e.open, e.querySelector('summary').textContent.trim(),"
+                          " panel.lastElementChild === e, said.length, said.some(function (s) { return s.checkVisibility(); }),"
+                          f" {self.thread('us-1')}.compareDocumentPosition(e) === Node.DOCUMENT_POSITION_FOLLOWING]; }})()")
+        self.assertEqual(shown, ["DETAILS", False, "Earlier comments · 2", True, 2, False, True])
+        self.page(f"{earlier}.querySelector('summary').click(); true")
+        self.wait(f"{earlier}.open")
+        self.wait(f"{earlier}.querySelector('.said').getBoundingClientRect().height > 0")
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "And phones?"})   # the rail redraws
+        self.wait("document.querySelectorAll('#rail .thread[data-for=\"us-1\"]').length === 2")
+        self.assertTrue(self.page(f"{earlier}.open"))   # a redraw keeps it open
+
+    def test_a_risk_box_in_a_diagram_is_red_in_both_themes(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+               '<rect class="risk" x="10" y="40" width="100" height="40" rx="6"/></svg>')
+        self.publish({"blocks": [{"id": "design", "type": "section", "title": "Design", "blocks": [
+            {"id": "d-risk", "type": "diagram", "title": "What fails", "svg": svg}]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("!!block('d-risk') && !!block('d-risk').querySelector('rect.risk')")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            shown = self.page(f"(function () {{ {self.TOKEN} var r = getComputedStyle(block('d-risk').querySelector('rect.risk'));"
+                              " return [r.stroke === token('--risk'), r.fill === token('--risk-soft')]; })()")
+            self.assertEqual(shown, [True, True], scheme)
+
 
 if __name__ == "__main__":
     unittest.main()

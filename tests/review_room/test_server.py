@@ -1757,6 +1757,19 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("accent", [t["attrs"].get("class") for t in tags])
         self.assertIn("line dashed", [t["attrs"].get("class") for t in tags])
 
+    def test_a_risk_role_is_accepted_in_a_hand_drawn_svg_and_in_mermaid(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+               '<rect class="risk" x="10" y="40" width="100" height="40" rx="6"/>'
+               '<text x="60" y="60" text-anchor="middle">Time-out</text></svg>')
+        mermaid = "flowchart LR\n  job[Export job] --> late[Time-out]:::risk\n  class job risk"
+        status, body = self.publish_diagrams(self.diagram(svg=svg), self.diagram("d-mm", mermaid=mermaid))
+        self.assertEqual(status, 201, body)
+        svg_tags, _ = self.flat(self.drawn("d-flow"))
+        self.assertIn("risk", [t["attrs"].get("class") for t in svg_tags])
+        mm_tags, _ = self.flat(self.drawn("d-mm"))
+        self.assertEqual([t["attrs"]["class"] for t in mm_tags if t["tag"] == "rect" and t["attrs"].get("class") != "paper"],
+                         ["risk", "risk"])
+
     def test_mermaid_that_the_page_cannot_draw_is_refused_with_the_line_that_fails(self):
         for source, said in [("sequenceDiagram\nA->>B: hi", "flowchart"),
                              ("flowchart TD\nsubgraph One\nA --> B\nend", "subgraph"),
