@@ -65,6 +65,8 @@
     --d-external-bg: var(--surface-2);
     --d-accent: var(--accent);   /* "the one thing to see", for example the current step: ink blue, not the red of risk */
     --d-accent-bg: var(--accent-soft);
+    --d-risk: var(--risk);       /* what can fail or hurt, for example "today's red" */
+    --d-risk-bg: var(--risk-soft);
     --d-box: var(--muted);
     --d-box-bg: var(--surface);
   }
@@ -123,7 +125,8 @@
     color: var(--ink); background: var(--surface);
   }
   .outline { display: block; padding: 1rem .75rem 2rem; border-right: 1px solid var(--line); }
-  .rail { display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); }
+  /* The rail reads one step smaller than the document (1.0625rem), still in rem. */
+  .rail { display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); font-size: .9375rem; }
   .centre { min-width: 0; padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 4rem; }
   #doc, .final { max-width: 52rem; margin-inline: auto; }
   .workflow-tab { max-width: 53.75rem; margin: 0 auto; padding: 1.5rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
@@ -164,6 +167,7 @@
     border-radius: 999px; font-size: .75rem; font-weight: 700; font-variant-numeric: tabular-nums;
     background: var(--surface-2); color: var(--muted);
     &:empty { display: none; }
+    &[data-zero] { color: var(--faint); }
   }
 
   /* The top bar */
@@ -230,7 +234,7 @@
       padding: 0 .625rem; border: 0; border-radius: 8px; background: none; color: var(--muted); text-align: left;
       &:hover { background: var(--surface-2); color: var(--ink); }
       &[aria-pressed=true] { background: var(--accent-soft); color: var(--ink); font-weight: 700; }
-      &[data-filter=needs] .count { background: var(--open-soft); color: var(--open); }
+      &[data-filter=needs] .count:not([data-zero]) { background: var(--open-soft); color: var(--open); }
     }
   }
   .toc {
@@ -341,7 +345,12 @@
   .chip {
     display: inline-flex; align-items: center; padding: 0 .5rem; border-radius: 999px; font-size: .75rem; font-weight: 700; line-height: 1.6;
     &.state { background: var(--open-soft); color: var(--open); }
-    &.imp { background: var(--risk-soft); color: var(--risk); }
+    /* Importance: Skim is grey, Check ink blue, Decide carefully amber, and Your call outlined in ink.
+       Red is not used here: red means risk. */
+    &.imp { background: var(--line); color: var(--muted); }
+    &.imp[data-importance=check] { background: var(--accent-soft); color: var(--accent); }
+    &.imp[data-importance=decide-carefully] { background: var(--open-soft); color: var(--open); }
+    &.imp[data-importance=your-call] { background: none; box-shadow: inset 0 0 0 1px var(--ink); color: var(--ink); }
   }
   .question:has(.option[data-picked]) .chip.state { background: var(--done-soft); color: var(--done); }
   .d-head .mark { margin: 0; }
@@ -512,7 +521,11 @@
   .new-comment { margin: 0 0 .625rem; font-size: .875rem; }
   .unread-dot { width: .5rem; height: .5rem; border-radius: 50%; background: var(--accent); margin-left: auto; flex: none; }
   .reply-form { margin-top: .5rem; }
-  .earlier h2 { font-size: 1rem; margin: 1rem 0 .5rem; }
+  .earlier {
+    margin-top: 1rem; border-top: 1px solid var(--line); padding-top: .5rem;
+    & summary { cursor: pointer; font-size: .875rem; font-weight: 700; color: var(--muted); &:hover { color: var(--ink); } }
+    & .hint { margin: .625rem 0 0; }
+  }
   .comment { border-left: 3px solid var(--line); padding: .25rem 0 .25rem .75rem; margin: .375rem 0; }
   .activity h2, .chat h2 { font-size: 1rem; margin: 0 0 .375rem; }
   .people { list-style: none; margin: 0 0 .75rem; padding: 0; font-size: .875rem; }
@@ -627,6 +640,7 @@
     & .store { fill: var(--d-store-bg); stroke: var(--d-store); }
     & .external { fill: var(--d-external-bg); stroke: var(--d-external); stroke-dasharray: 5 4; }
     & .accent { fill: var(--d-accent-bg); stroke: var(--d-accent); stroke-width: 2.5; }
+    & .risk { fill: var(--d-risk-bg); stroke: var(--d-risk); }
     & .box { fill: var(--d-box-bg); stroke: var(--d-box); }
     & .line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
     & .dashed { stroke-dasharray: 6 4; }

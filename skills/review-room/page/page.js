@@ -638,7 +638,9 @@
     node.tabIndex = -1;   // "Next open question" and the keys move the focus here
     var head = el('div', 'd-head');
     head.appendChild(el('span', 'chip state', 'Open'));
-    head.appendChild(el('span', 'chip imp', card.importance));
+    var importance = el('span', 'chip imp', card.importance);
+    importance.dataset.importance = card.importance.toLowerCase().replace(/ /g, '-');   // its colour
+    head.appendChild(importance);
     body.appendChild(head);
     markNew(node, card, head);
     body.appendChild(el('h3', 'say', card.title));
@@ -835,15 +837,16 @@
     document.getElementById('threads-head').textContent = !comments.length
       ? (can.comment ? 'No comments yet. Click + next to an item, or select words in it.' : 'No comments yet.')
       : 'In document order' + (unread ? ' · ' + unread + ' new' : '');
-    var earlier = document.getElementById('earlier');
-    earlier.textContent = '';
+    // Folded at the end of the rail, so they do not push the threads of the document down. The
+    // element stays from one redraw to the next, so it keeps the reader's choice to open it.
+    var earlier = document.getElementById('earlier'), earlierList = document.getElementById('earlier-list');
+    earlierList.textContent = '';
     var left = comments.filter(function (c) { return !inDoc[c.block]; });
     earlier.hidden = left.length === 0;
-    if (!left.length) return;
-    earlier.appendChild(el('h2', null, 'Comments on items that are no longer in the document'));
+    earlier.querySelector('summary').textContent = 'Earlier comments · ' + left.length;
     left.forEach(function (c) {
-      earlier.appendChild(el('p', 'hint', 'On item ' + c.block + ', round ' + c.round));
-      earlier.appendChild(renderComment(c));
+      earlierList.appendChild(el('p', 'hint', 'On item ' + c.block + ', round ' + c.round + ', no longer in the document'));
+      earlierList.appendChild(renderComment(c));
     });
   }
 
@@ -899,7 +902,9 @@
     var counts = { needs: needs, all: units.length,
                    'new': units.filter(function (n) { return isNew(n.dataset.block); }).length };
     Array.prototype.forEach.call(document.querySelectorAll('#filters button'), function (b) {
-      b.querySelector('.count').textContent = String(counts[b.dataset.filter]);
+      var count = b.querySelector('.count');
+      count.textContent = String(counts[b.dataset.filter]);
+      count.toggleAttribute('data-zero', counts[b.dataset.filter] === 0);   // grey: nothing to see
       b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
       if (b.dataset.filter === 'new') b.querySelector('.label').textContent = 'New in round ' + shownRound;
     });
