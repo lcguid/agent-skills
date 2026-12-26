@@ -25,12 +25,12 @@ One topic that Claude's work is reviewed on, with one page and one link for all 
 _Avoid_: Session, room, page (the page shows a review; it is not the review)
 
 **Round**:
-One version of the living document that Claude publishes, which the leader submits back to Claude once.
+One version of the living document that Claude publishes, which the leader submits back to Claude once. When Claude grills on a review page, one grilling round is one round.
 _Avoid_: Iteration, revision, version
 
 **Living document**:
-The document that a review grows round by round, for a design usually a PRD in the `/to-spec` layout.
-_Avoid_: Draft, report
+The document that a review grows round by round, for a design usually a spec draft in the `/to-spec` layout.
+_Avoid_: PRD, draft, report
 
 **Block**:
 One part of a round that people can comment on: a section, a paragraph, an item, a question card or a diagram. It keeps the same id in every round.
@@ -38,11 +38,35 @@ _Avoid_: Node, element, card (a question card is one kind of block)
 
 **Question card**:
 A block that asks the leader one open question, with options, ratings, a recommendation and an importance level.
-_Avoid_: Poll, prompt
+_Avoid_: Decision card, poll, prompt
+
+**Importance**:
+How much attention a question card needs: Skim, Check, Decide carefully (hard to undo) or Your call (a matter of taste).
+_Avoid_: Priority, severity
+
+**Rating**:
+The score from 1 to 5 that one option gets on one scale, with a short reason. 5 is always best.
+_Avoid_: Score (on its own), grade, vote
+
+**Scale**:
+One of the four things every option is rated on: Easy to use, Gets it right, Safe to do and Cheap to build.
+_Avoid_: User experience, correctness, risk, cost (these are only the data keys)
+
+**Anchor**:
+The fixed words that say what one score means on one scale, for example Gets it right 3, "right with known gaps".
+_Avoid_: Label, description
+
+**Weakest point**:
+The one main downside that Claude names for an option.
+_Avoid_: Weakness, con
+
+**Shortcoming**:
+Any downside listed for an option: its weakest point, and each rating of 3 or less with its reason.
+_Avoid_: Weakness, con, risk
 
 **Pick**:
 The leader's choice of one option of a question card. The pick decides.
-_Avoid_: Answer (on its own), vote
+_Avoid_: Answer (on its own: a round is answered by its submit), vote
 
 **Vote**:
 An invited person's choice of one option of a question card. A vote is advice; it never decides.
