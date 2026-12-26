@@ -28,7 +28,8 @@ A diagram is a block inside a section, like a paragraph. People comment on it li
 | `service` | Code that we run | The review server, the page |
 | `store` | Data at rest | `state.json`, `events.log`, a database |
 | `external` | A system outside our control (dashed border) | GitHub, a browser |
-| `accent` | The one thing the reader must see | The step that changed |
+| `accent` | The one thing the reader must see (ink blue) | The step that changed |
+| `risk` | Something that can fail or do harm (red) | A time-out, today's red, a lost write |
 | `box` | Anything neutral | A note, a group |
 
 Other classes:
@@ -40,6 +41,15 @@ Other classes:
 
 **Text uses the page's font.** Do not set `font-family`. Text is 14 px by default. Keep each label short: two to four words. Use `text-anchor="middle"` and `dominant-baseline="central"` to centre a label in a box.
 
+**Keep all text inside the `viewBox`.** The page cuts off anything outside it, so a long label at the right edge loses its last words. A 14 px letter is about 8 px wide. For example, a 30-letter label needs about 240 px. If a label is too long, write it as two `<text>` lines, 18 px apart:
+
+```xml
+<text x="480" y="54" text-anchor="middle">Export job</text>
+<text x="480" y="72" text-anchor="middle" class="muted small">times out after 30 s</text>
+```
+
+Or make the `viewBox` wider, up to 800.
+
 **Size.** Give the `<svg>` a `viewBox`, for example `viewBox="0 0 640 360"`. The page shows it at that size, and shrinks it on a narrow screen. Keep it at most 800 wide.
 
 **Layout.**
@@ -49,6 +59,7 @@ Other classes:
 - Make boxes of the same kind the same size.
 - Use at most about 12 boxes. A larger graph is a Mermaid diagram, or two diagrams.
 - One `accent` per diagram at most.
+- Use `risk` only for risk. Red on this page always means risk; do not use it to make a box stand out.
 
 **What the server allows.**
 

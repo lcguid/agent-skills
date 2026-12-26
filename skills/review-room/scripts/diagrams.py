@@ -36,7 +36,7 @@ ATTRIBUTES = {
 }
 MARKER_ATTRIBUTES = ("marker-start", "marker-mid", "marker-end")
 # The classes a diagram may use. The page's styles give each one its look in both themes.
-ROLES = ("actor", "service", "store", "external", "accent", "box")   # what a box is
+ROLES = ("actor", "service", "store", "external", "accent", "risk", "box")   # what a box is
 CLASSES = set(ROLES) | {"line", "dashed", "thick", "arrowhead", "muted", "strong", "small", "paper"}
 ID = re.compile(r"[A-Za-z][\w-]*\Z")
 # The characters a number, a list of numbers, a path, a transform or a keyword needs. No quote, colon,
