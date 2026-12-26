@@ -1876,7 +1876,7 @@ class ReviewServer(unittest.TestCase):
         flow = self.workflow()
         self.assertEqual([s["id"] for s in flow["steps"]], ["grill", "spec", "tickets", "build", "review"])
         self.assertEqual([s["name"] for s in flow["steps"]],
-                         ["Grill & PRD", "Spec issue", "Tickets", "Build", "Review & merge"])
+                         ["Grill with docs", "Spec issue", "Tickets", "Build", "Review & merge"])
         self.assertEqual((flow["step"], flow["next"], flow["checklist"], flow["preparing"], flow["ready"]),
                          ("grill", "spec", [], False, None))
 
@@ -1978,7 +1978,7 @@ class ReviewServer(unittest.TestCase):
                     and group["children"][0]["tag"] == "rect":
                 words = "".join(c for t in group["children"][1:] for c in t["children"])
                 marked[words] = group["children"][0]["attrs"]["class"]
-        self.assertEqual(marked, {"Grill & PRD": "service", "Spec issue": "service", "Tickets": "accent",
+        self.assertEqual(marked, {"Grill with docs": "service", "Spec issue": "service", "Tickets": "accent",
                                   "Build": "box", "Review & merge": "box"})
         self.assertIn("current step", self.workflow()["legend"])
         self.assertEqual(sum(t["tag"] == "line" for t in tags), 4)
