@@ -1543,13 +1543,13 @@ class ReviewPage(unittest.TestCase):
                 self.assertNotEqual(shown[1], shown[4], scheme)
 
     def test_comments_on_items_that_left_the_document_fold_at_the_end_of_the_rail_with_a_count(self):
-        self.size(1440)
         self.post(f"/api/comments?t={self.leader}", {"block": "us-2", "text": "Is this story still needed?"})
         self.post(f"/api/comments?t={self.leader}", {"block": "stories-intro", "text": "Shorter, please."})
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
         self.publish({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
                                   "blocks": [ROUND["blocks"][0]["blocks"][1]]}]})
         self.browser.open(f"{self.base}/?t={self.leader}")
+        self.size(1440)   # each new tab has its own size; at 1440 the rail is in the page, not a closed drawer
         earlier = "document.getElementById('earlier')"
         self.wait(f"!{earlier}.hidden && {earlier}.textContent.indexOf('Shorter, please.') >= 0")
         shown = self.page(f"(function () {{ var e = {earlier}, panel = document.getElementById('threads');"
