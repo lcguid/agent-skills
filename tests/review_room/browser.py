@@ -32,7 +32,10 @@ class Browser:
             os.dup2(b, 4)
 
         self.process = subprocess.Popen(
+            # Without --disable-background-networking, headless Chrome 159 on Arch sends no scroll
+            # events and does not move on a smooth scroll, so the scroll tests time out.
             [executable, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+             "--disable-background-networking",
              "--remote-debugging-pipe", f"--user-data-dir={self.profile}", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=False, preexec_fn=wire_pipes)
         os.close(to_browser_r)
