@@ -18,8 +18,9 @@ The page is a review workspace:
 - On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick.
 - The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
 - "Submit round to Claude" opens a dialog. It shows exactly what you receive: the picks with their notes, and the final input. It warns about each question without a pick. Its Submit button sends the round.
-- In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments, and it is blue when a comment is new to the reader. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
+- In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments. It is blue when a comment is new to the reader, and sepia when you have answered a thread on that block. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
 - The right rail holds the threads, in document order. The leader also has the tabs Activity and Chat with Claude. People write comments and replies in the rail, and they post at once.
+- A thread looks like a chat. Each message is a bubble: the reader's own messages are on the right, other people's on the left, and yours in sepia. Each thread shows "Waiting for Claude" or "Answered". For example, the leader asks "Which browser?": the thread waits for you until you reply, and it waits again when someone writes after your reply.
 - A block that is new in the round has a blue line at its left and a "New" mark.
 - The page is dark by default. Each browser keeps the reader's choice of Dark, Light or System.
 - On a narrow screen, both rails are drawers.
@@ -226,7 +227,7 @@ The leader and the invited people write comments on the page. Read them all:
 python3 "$RR" comments --review "$REVIEW"
 ```
 
-It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`. After a submit with a final input, it also has a `status`: `included` or `not_included`.
+It prints `{"comments": [...]}`. Each comment has an `id` (for example `c3`), the `block` it is about, an optional `quote` (the words the person selected), the `author` and their `role` (`leader` or `invited`), `by` (the link that wrote it: `leader`, or an invite id such as `i2`), the `round`, the `text`, and its `replies`. After a submit with a final input, it also has a `status`: `included` or `not_included`. Each comment also has a `state`, which the server works out from the messages: `waiting` when the last message is not yours, and `answered` when the last message is your reply. The page shows it as "Waiting for Claude" or "Answered".
 
 Reply to one comment. The reply shows in the comment's thread on the page, with the name Claude, without a reload:
 
