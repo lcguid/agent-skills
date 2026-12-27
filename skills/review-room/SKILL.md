@@ -342,7 +342,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 When the wait command prints a line with `"type": "submit"`:
 
 1. Read the input. If the line has an `input`, that is the leader's final input: answer each of its points. Comments with `"status": "not_included"` are context only, because the leader chose to leave them out. If the line has no `input`, the comments of the submitted round are the input. In both cases, also read the comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. Give the leader's text, comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
-   Reply to each note on a pick with the `notes` and `reply-note` commands (step 6).
+   Reply to each note on a pick with the `notes` and `reply-note` commands (section 6 above).
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows it at once; a reader who is writing sees a bar, and gets the round when the text is sent or cleared.

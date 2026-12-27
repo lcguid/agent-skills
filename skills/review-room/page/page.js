@@ -919,7 +919,7 @@
       var thread = noteThreadOf(card);
       var answers = thread ? thread.replies.filter(function (r) { return r.role === 'claude'; }) : [];
       if (!answers.length) return;
-      var mine = me.role === 'leader';
+      var mine = thread.by === myLink;
       var box = el('div', 'note-reply');
       if (!node.querySelector('.d-foot textarea')) {
         var said = el('p', 'note-said');
@@ -927,16 +927,9 @@
         said.appendChild(el('span', null, thread.text));
         box.appendChild(said);
       }
-      var answer = el('div', 'note-answer message from-claude');
+      var answer = renderMessage(answers[answers.length - 1], 'note-answer message from-claude',
+                                 mine ? 'replied to your note' : 'replied to the leader\'s note');
       answer.setAttribute('role', 'note');
-      var by = el('p', 'by');
-      var mini = el('span', 'mini', 'C');
-      mini.setAttribute('aria-hidden', 'true');
-      by.appendChild(mini);
-      by.appendChild(el('span', 'who', 'Claude'));
-      by.appendChild(el('span', 'when', mine ? ' · replied to your note' : ' · replied to the leader\'s note'));
-      answer.appendChild(by);
-      answer.appendChild(el('p', 'said', answers[answers.length - 1].text));
       var open = el('button', 'link', can.reply ? 'Reply' : 'Open the thread');
       open.type = 'button';
       open.addEventListener('click', function () {
