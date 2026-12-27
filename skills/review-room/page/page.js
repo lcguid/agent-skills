@@ -10,7 +10,7 @@
   var comments = [];       // the comments this reader receives, as the server sent them last
   var activeBlock = '';    // the block whose threads the rail shows open, and the document highlights
   var activeThread = '';   // the open thread, or '' for every thread of the active block
-  var composing = null;    // the new comment the rail is writing: { block, quote }, or null
+  var composing = null;    // the new comment or ask the rail is writing: { block, quote, ask }, or null
   var replyDrafts = {};    // comment id -> the reply text that is not sent yet
   var seen = {};           // comment id -> how many of its messages this browser has shown
   var seenKey = '';
@@ -232,7 +232,8 @@
     if (first) first.querySelector('.t-anchor').focus({ preventScroll: true });
   }
 
-  // The new comment, written in the rail. It posts at once; everyone who may read it sees it on the next poll.
+  // The new comment, or the leader's ask to Claude, written in the rail. It posts at once; everyone who may
+  // read it sees it on the next poll. An ask also wakes Claude.
   function buildComposer() {
     var form = document.getElementById('composer');
     form.textContent = '';
@@ -240,9 +241,7 @@
     var quote = el('blockquote', 'quote');
     var box = el('textarea');
     box.required = true;
-    box.setAttribute('aria-label', 'Your comment');
-    box.placeholder = 'Write a comment. It posts at once.';
-    var post = el('button', 'primary', 'Post comment');
+    var post = el('button', 'primary');
     post.type = 'submit';
     var cancel = el('button', null, 'Cancel');
     cancel.type = 'button';
@@ -260,7 +259,7 @@
       if (sent.quote) payload.quote = sent.quote;
       post.disabled = true;
       error.textContent = '';
-      api('/api/comments', payload)
+      api(sent.ask ? '/api/asks' : '/api/comments', payload)
         .then(function (saved) {
           if (composing === sent) closeComposer();
           seen[saved.id] = 1;   // the reader's own comment is not new to them
@@ -269,15 +268,19 @@
         .catch(function (err) { error.textContent = err.message; })
         .then(function () { post.disabled = false; });
     });
-    return { form: form, where: where, quote: quote, box: box, error: error };
+    return { form: form, where: where, quote: quote, box: box, post: post, error: error };
   }
 
   var composer = null;
 
-  function openComposer(blockId, quote) {
+  function openComposer(blockId, quote, ask) {
     if (!composer) composer = buildComposer();
-    composing = { block: blockId, quote: quote || '' };
-    composer.where.textContent = 'New comment on ' + anchorName(blockId);
+    composing = { block: blockId, quote: quote || '', ask: !!ask };
+    composer.where.textContent = (ask ? 'Ask Claude about ' : 'New comment on ') + anchorName(blockId);
+    composer.box.setAttribute('aria-label', ask ? 'Your question to Claude' : 'Your comment');
+    composer.box.placeholder = ask ? 'Ask Claude. Claude answers under the ' + (KIND[blocksById[blockId].type] || 'item') + '.'
+      : 'Write a comment. It posts at once.';
+    composer.post.textContent = ask ? 'Ask Claude' : 'Post comment';
     composer.quote.textContent = quote || '';
     composer.quote.hidden = !quote;
     composer.error.textContent = '';
@@ -327,6 +330,54 @@
       add.addEventListener('click', function () { openComposer(id, quote); quote = ''; });
       gut.appendChild(add);
     }
+    if (can.ask) {
+      var ask = el('button', 'marker ask', 'Ask');
+      ask.type = 'button';
+      ask.setAttribute('aria-label', 'Ask Claude about this ' + kind);
+      var asked = '';
+      ask.addEventListener('mousedown', function () { asked = selectedQuote(node); });
+      ask.addEventListener('click', function () { openComposer(id, asked, true); asked = ''; });
+      gut.appendChild(ask);
+    }
+  }
+
+  // Under a block: the latest ask about it, in a sepia "Claude explains" box with the ask above
+  // Claude's clarification. Earlier asks are only counted; the count opens the thread.
+  function drawExplains(node) {
+    var at = node.querySelector(':scope > .sec-head') || node;
+    var old = at.querySelector(':scope > .explains');
+    if (old) old.remove();
+    var id = node.dataset.block;
+    var asks = commentsOn(id).filter(function (c) { return c.kind === 'ask'; });
+    if (!asks.length) return;
+    var ask = asks[asks.length - 1];
+    var answers = ask.replies.filter(function (r) { return r.kind === 'clarification'; });
+    var box = el('div', 'explains');
+    box.setAttribute('role', 'note');
+    var q = el('p', 'q', (ask.by === myLink ? 'You' : ask.author) + ' asked' +
+      (ask.quote ? ' about \u201c' + ask.quote + '\u201d' : '') + ': ');
+    q.appendChild(el('b', null, ask.text));
+    box.appendChild(q);
+    if (answers.length) {
+      var who = el('p', 'who');
+      var mini = el('span', 'mini', 'C');
+      mini.setAttribute('aria-hidden', 'true');
+      who.appendChild(mini);
+      who.appendChild(document.createTextNode('Claude explains'));
+      box.appendChild(who);
+      box.appendChild(el('p', 'a', answers[answers.length - 1].text));
+    } else {
+      box.appendChild(el('p', 'waiting', 'Waiting for Claude'));
+    }
+    if (asks.length > 1) {
+      var earlier = el('button', 'link earlier-asks', (asks.length - 1) + ' earlier');
+      earlier.type = 'button';
+      earlier.setAttribute('aria-label', (asks.length - 1) + ' earlier ' + (asks.length > 2 ? 'asks' : 'ask') +
+        ' about this ' + (KIND[blocksById[id] && blocksById[id].type] || 'item') + ': open the thread');
+      earlier.addEventListener('click', function () { showThreads(id); });
+      box.appendChild(earlier);
+    }
+    at.appendChild(box);
   }
 
   // Where a thread is: the section, and the first words of the block.
@@ -760,13 +811,15 @@
     mini.setAttribute('aria-hidden', 'true');
     by.appendChild(mini);
     by.appendChild(el('span', 'who', m.author));
-    by.appendChild(el('span', 'when', ' · ' + (kind ? kind + ', ' : '') + 'round ' + m.round));
+    var label = kind || MESSAGE_KIND[m.kind];
+    by.appendChild(el('span', 'when', ' · ' + (label ? label + ', ' : '') + 'round ' + m.round));
     n.appendChild(by);
     n.appendChild(el('p', 'said', m.text));
     return n;
   }
 
   var STATUS = { included: 'In the final input', not_included: 'Not included' };
+  var MESSAGE_KIND = { ask: 'asked Claude', clarification: 'clarification' };
 
   // A message of a thread is a chat bubble: the reader's own on the right, everyone else's on the
   // left, and Claude's in sepia.
@@ -893,6 +946,7 @@
   function drawConversations() {
     Array.prototype.forEach.call(document.querySelectorAll('#doc [data-block]'), function (node) {
       drawMarker(node);
+      drawExplains(node);
       node.toggleAttribute('data-active', node.dataset.block === activeBlock && !!activeBlock);
     });
     drawThreads();
@@ -1566,7 +1620,8 @@
 
   function activityLine(e) {
     var said = e.type === 'vote' ? ' voted for ' + optionLabel(e.block, e.option) + ' on '
-      : e.type === 'reply' ? ' replied on ' : ' commented on ';
+      : e.type === 'reply' ? ' replied on ' : e.type === 'ask' ? ' asked Claude about '
+      : e.type === 'clarification' ? ' clarified ' : ' commented on ';
     var line = e.author + said + blockName(e.block);
     var when = clock(e.at) + (e.round !== shownRound ? ' · round ' + e.round : '');
     var entry = el(blocksById[e.block] ? 'button' : 'p', 'entry');
@@ -2057,9 +2112,10 @@
     sectionOf = {};
     var doc = document.getElementById('doc');
     doc.textContent = '';
+    doc.classList.toggle('can-ask', !!can.ask);
     if (state.changes.length) doc.appendChild(renderChanges(state));
     state.blocks.forEach(function (b) { if (b.type === 'section') doc.appendChild(renderSection(b)); });
-    if (composing && (!can.comment || !blocksById[composing.block])) closeComposer();
+    if (composing && (!(composing.ask ? can.ask : can.comment) || !blocksById[composing.block])) closeComposer();
     if (activeBlock && !blocksById[activeBlock]) activeBlock = activeThread = '';
     document.getElementById('sel-pop').hidden = true;
     renderBar(state);

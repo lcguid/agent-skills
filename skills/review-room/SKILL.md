@@ -9,7 +9,7 @@ description: Use when a grilling, spec or design-review session starts (offer a 
 
 A review page shows Claude's work — a living document such as a spec draft, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a "Next open question" button in the top bar visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in the comment's thread. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The left rail of every page shows the current step of the mattpocock-skills flow (Grill with docs → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a "Next open question" button in the top bar visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in the comment's thread. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can ask Claude about any block with its Ask button; the ask wakes the Claude session, and Claude's clarification shows under the block in a sepia "Claude explains" box. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The left rail of every page shows the current step of the mattpocock-skills flow (Grill with docs → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
 
 The page is a review workspace:
 
@@ -20,7 +20,8 @@ The page is a review workspace:
 - On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick. After the submit, your reply to the note shows under it on the card, in sepia, and the note and your reply become a thread.
 - The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
 - "Submit round to Claude" opens a dialog. It shows exactly what you receive: the picks with their notes, and the final input. It warns about each question without a pick. Its Submit button sends the round.
-- In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments. It is blue when a comment is new to the reader, and sepia when you have answered a thread on that block. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
+- In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments. It is blue when a comment is new to the reader, and sepia when you have answered a thread on that block. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button. For the leader, each block also shows "Ask" on hover or focus.
+- Under a block that the leader asked about, a sepia "Claude explains" box shows the latest ask and your clarification, or "Waiting for Claude". Earlier asks on that block are only counted ("2 earlier"); the count opens the thread.
 - The right rail holds the threads, in document order. The leader also has the tabs Activity and Chat with Claude. People write comments and replies in the rail, and they post at once.
 - A thread looks like a chat. Each message is a bubble: the reader's own messages are on the right, other people's on the left, and yours in sepia. Each thread shows "Waiting for Claude" or "Answered". For example, the leader asks "Which browser?": the thread waits for you until you reply, and it waits again when someone writes after your reply.
 - A block that is new in the round has a blue line at its left and a "New" mark.
@@ -79,7 +80,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -240,6 +241,7 @@ python3 "$RR" reply --review "$REVIEW" --comment c3 --text "Yes. The export keep
 - Answer the question in the comment. Do not change the document in a reply; a change to the document goes in the next round.
 - You cannot reply while comments are closed or after the leader submits. Answer those points in the next round.
 - Claude replies to comments but does not start them.
+- A comment with `"kind": "ask"` is the leader's ask. Answer it with the `clarify` command (step 9a), not with `reply`; the server refuses a reply to an ask.
 - Comments stay on their block in later rounds. Each one shows the round it was written in. If a later round drops a block, its comments move to a list at the end of the Threads tab.
 
 The leader picks an option on each question card. A new pick replaces the old one. Read the picks:
@@ -283,7 +285,7 @@ python3 "$RR" activity --review "$REVIEW"
 
 It prints `{"round": 2, "activity": [...], "people": [...]}`.
 
-- `activity` lists each comment, reply and vote, newest first. Each line has the `type` (`comment`, `reply` or `vote`), the `author`, the `block` it is about, the `round`, the time `at`, and the `text` (comments and replies) or the `option` (votes).
+- `activity` lists each comment, reply and vote, newest first. Each line has the `type` (`comment`, `reply`, `vote`, `ask` or `clarification`), the `author`, the `block` it is about, the `round`, the time `at`, and the `text` (comments and replies) or the `option` (votes).
 - `people` lists the leader and each invited person whose link works. `done` is true when the person marked "I'm done reviewing" for the latest round. `present` is true when their page is open now (it told the server so in the last 10 seconds).
 - When the leader asks "Is everybody done?", read `people` and name the people who are not done yet.
 
@@ -323,7 +325,7 @@ If the leader submits without a final input, nothing is checked, and the comment
 
 ### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. A chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -332,7 +334,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -347,6 +349,30 @@ When the wait command prints a line with `"type": "submit"`:
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows it at once; a reader who is writing sees a bar, and gets the round when the text is sent or cleared.
 5. Start the wait command again, with `--after` set to the `n` of the submit you handled.
+
+### 9a. Clarify an ask
+
+The leader clicks "Ask" on a block and writes a question. When the wait command prints a line with `"type": "ask"`, for example `{"n": 3, "type": "ask", "round": 2, "ask": "c4", "block": "us-1", "quote": null, "text": "Do refunds count in the month they happen?", "at": "..."}`:
+
+1. List the asks that still wait for you. Answer them all, oldest first:
+
+   ```bash
+   python3 "$RR" clarify --review "$REVIEW"
+   ```
+
+   It prints `{"asks": [...]}`: each ask is a comment with `"kind": "ask"` and `"state": "waiting"`.
+2. Answer one ask. The clarification shows under the block, and in the ask's thread, without a reload:
+
+   ```bash
+   python3 "$RR" clarify --review "$REVIEW" --ask c4 --text "Yes. A refund counts in the month it is paid back. For example, a \$40 refund on 3 May shows as -\$40 in May."
+   ```
+
+3. Start the wait command again, with `--after` set to the `n` of the line you handled.
+
+- A clarification explains the document; it does not change it. Give one concrete example. A change to the document goes in the next round.
+- Asks and clarifications stay out of the final input and the left-out check. If a clarification should count, the leader quotes it in the final input.
+- Only the leader asks. The leader cannot ask after the submit or after the finish. You can still clarify an ask after the submit, but not after the finish. Your clarification wakes nobody.
+- If the leader replies in the thread of an ask, it waits for you again: clarify the same ask again.
 
 ### 10. Answer a chat message, and propose a change
 

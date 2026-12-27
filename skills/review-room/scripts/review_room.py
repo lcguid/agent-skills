@@ -84,11 +84,14 @@ PERMISSIONS = {
     "estimate_tickets": ({"claude"}, "Only Claude sets when a ticket should be done."),
     "set_status": ({"claude"}, "Only Claude says that it waits for the leader, or what it is doing."),
     "finish": ({"claude"}, "Only Claude finishes a review, when the leader asks. It writes the spec issue."),
+    "ask": ({"leader"}, "Only the leader asks Claude about a block. You can read the asks and Claude's clarifications."),
+    "clarify": ({"claude"}, "Only Claude clarifies an ask."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
-ROUND_WRITES = {"comment", "reply", "pick", "vote", "done"}
+# An ask is the leader's, so closed comments do not stop it; a submitted round and a finished review do.
+ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
@@ -466,9 +469,14 @@ def log_activity(state, kind, record, **fields):
                                              "round": record["round"], **fields, "at": record["at"]})
 
 
+def is_ask(comment):
+    return comment.get("kind") == "ask"
+
+
 def round_comments(state, number):
-    """The comments written in this round. The left-out check and the comment statuses look at these."""
-    return [c for c in state.get("comments", []) if c["round"] == number]
+    """The comments written in this round. The left-out check and the comment statuses look at these.
+    An ask and its clarifications are not among them: they stay out of the final input."""
+    return [c for c in state.get("comments", []) if c["round"] == number and not is_ask(c)]
 
 
 def stale_round(state, number, after_submit=False):
@@ -906,6 +914,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.set_next_round_state(person, payload)
         if url.path == "/api/comments":
             return self.add_comment(person, payload)
+        if url.path == "/api/asks":
+            return self.add_comment(person, payload, "ask")
         if url.path == "/api/answers":
             return self.pick(person, payload)
         if url.path == "/api/votes":
@@ -952,6 +962,9 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
+        match = re.fullmatch(r"/api/asks/([^/]+)/clarify", url.path)
+        if match:
+            return self.clarify(person, unquote(match.group(1)), payload)
         match = re.fullmatch(r"/api/invites/([^/]+)/revoke", url.path)
         if match:
             return self.revoke(person, unquote(match.group(1)))
@@ -1458,13 +1471,16 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
         return self.send(200, json.dumps({"round": number, "done": done}), "application/json")
 
-    def add_comment(self, person, payload):
-        """A new conversation on one block of the latest round, or on a quoted selection of it."""
+    def add_comment(self, person, payload, action="comment"):
+        """A new conversation on one block of the latest round, or on a quoted selection of it.
+
+        With action "ask", it is the leader's ask to Claude: a line in the event log wakes Claude at once.
+        """
         problem = text_problem(payload.get("text"))
         selection = payload.get("quote")
         with LOCK:
             state = load(self.review)
-            if not self.allowed(person, "comment", state):
+            if not self.allowed(person, action, state):
                 return None
             if problem:
                 return self.send(400, problem)
@@ -1481,9 +1497,15 @@ class Handler(BaseHTTPRequestHandler):
                        "author": person["name"], "by": link_id(person),
                        "role": person["role"], "round": latest["number"],
                        "text": payload["text"].strip(), "replies": [], "at": now()}
+            if action == "ask":
+                comment["kind"] = "ask"
             comments.append(comment)
-            log_activity(state, "comment", comment, block=block["id"], comment=comment["id"], text=comment["text"])
+            log_activity(state, action, comment, block=block["id"], comment=comment["id"], text=comment["text"])
             save(self.review, state)
+            if action == "ask":
+                append_event(self.review, {"type": "ask", "round": comment["round"], "ask": comment["id"],
+                                           "block": comment["block"], "quote": comment["quote"],
+                                           "text": comment["text"]})
         return self.send(201, json.dumps(comment), "application/json")
 
     def add_reply(self, person, comment_id, payload):
@@ -1499,9 +1521,33 @@ class Handler(BaseHTTPRequestHandler):
             if comment_id not in {c["id"] for c in visible_comments(state, person)}:
                 return self.send(404, f"There is no comment {comment_id!r}.")
             comment = next(c for c in state["comments"] if c["id"] == comment_id)
+            if is_ask(comment) and person["role"] == "claude":
+                return self.send(400, f"{comment_id} is an ask. Answer it with the clarify command.")
             reply = new_reply(state, person, payload["text"])
             comment["replies"].append(reply)
             log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
+            save(self.review, state)
+        return self.send(201, json.dumps(reply), "application/json")
+
+    def clarify(self, person, ask_id, payload):
+        """Claude answers the leader's ask with a clarification: a reply in the ask's thread. It wakes nobody.
+        It is still taken after a submit, so an answer is not lost; a finished review takes none."""
+        if not self.allowed(person, "clarify"):
+            return None
+        problem = text_problem(payload.get("text"))
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
+            ask = next((c for c in state.get("comments", []) if c["id"] == ask_id and is_ask(c)), None)
+            if ask is None:
+                return self.send(404, f"There is no ask {ask_id!r}.")
+            reply = {**new_reply(state, person, payload["text"]), "kind": "clarification"}
+            ask["replies"].append(reply)
+            log_activity(state, "clarification", reply, block=ask["block"], comment=ask["id"], text=reply["text"])
             save(self.review, state)
         return self.send(201, json.dumps(reply), "application/json")
 
@@ -1659,6 +1705,18 @@ def cmd_notes(args):
 
 def cmd_reply_note(args):
     call(args.review, "claude", "/api/notes/replies", {"question": args.question, "text": args.text})
+
+
+def cmd_clarify(args):
+    """Without --ask: print the asks that wait for a clarification. With --ask and --text: post one."""
+    if (args.ask is None) != (args.text is None):
+        sys.exit("Give --ask and --text together, for example: --ask c4 --text \"Yes. ...\"")
+    if args.ask is not None:
+        return call(args.review, "claude", f"/api/asks/{quote(args.ask, safe='')}/clarify", {"text": args.text})
+    comments = json.loads(request(args.review, "claude", "/api/comments"))["comments"]
+    waiting = [c for c in comments if is_ask(c) and c["state"] == "waiting"]
+    print(json.dumps({"asks": waiting}, ensure_ascii=False))
+    return None
 
 
 def cmd_draft(args):
@@ -1891,6 +1949,12 @@ def main(argv=None):
     p.add_argument("--question", required=True, help="the question card of the note, for example q-format")
     p.add_argument("--text", required=True)
     p.set_defaults(func=cmd_reply_note)
+    p = sub.add_parser("clarify", help="list the leader's asks that wait for you, or answer one with a "
+                                       "clarification (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--ask", help="the ask to answer: its comment id, for example c4")
+    p.add_argument("--text", help="your clarification; it shows under the block the leader asked about")
+    p.set_defaults(func=cmd_clarify)
     p = sub.add_parser("draft", help="write the summary draft and the left-out list of the final input "
                                      "(Claude's command)")
     p.add_argument("--review", required=True)
@@ -1951,7 +2015,7 @@ def main(argv=None):
     p.add_argument("--title", required=True, help="the title of the spec issue")
     p.add_argument("--body-file", required=True, help="Markdown file: the spec, in the /to-spec layout")
     p.set_defaults(func=cmd_finish)
-    p = sub.add_parser("wait", help="wait for the leader's next submit, chat message or \"Prepare the next "
+    p = sub.add_parser("wait", help="wait for the leader's next submit, ask, chat message or \"Prepare the next "
                                     "step\" and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")

@@ -1915,5 +1915,79 @@ class ReviewPage(unittest.TestCase):
         self.wait("ownText('us-1').indexOf('phone') >= 0")
         self.assertEqual(self.page(f"{self.half_typed()}.value"), "Half a thought")
 
+    # Asks and clarifications: Ask on a block wakes Claude, and the clarification shows under the block.
+
+    EXPLAINS = "own('{0}').find(function (n) {{ return n.classList.contains('explains'); }})"
+
+    def explains(self, block_id):
+        return self.EXPLAINS.format(block_id)
+
+    def asks(self):
+        return [c for c in self.comments() if c.get("kind") == "ask"]
+
+    def test_the_leader_asks_about_an_item_and_claudes_clarification_shows_under_it_with_the_ask_above(self):
+        self.size(1440)
+        self.page("press('us-1', 'Ask')")
+        self.wait("!document.getElementById('composer').hidden")
+        self.assertEqual(self.page("document.querySelector('#composer button[type=submit]').textContent"), "Ask Claude")
+        self.page("document.querySelector('#composer textarea').value = 'Do refunds count in the month they happen?';"
+                  " document.querySelector('#composer button[type=submit]').click(); true")
+        box = self.explains("us-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
+        self.assertIn("You asked: Do refunds count in the month they happen?", self.page(f"{box}.textContent"))
+        [ask] = self.asks()
+        self.assertEqual((ask["block"], ask["text"]), ("us-1", "Do refunds count in the month they happen?"))
+        run("clarify", "--review", self.review, "--ask", ask["id"], "--text",
+            "Yes. A refund counts in the month it is paid back.", env=self.env)
+        self.wait(f"{box}.textContent.indexOf('A refund counts') >= 0")   # without a reload
+        shown = self.page(f"(function () {{ var b = {box}; return [b.getAttribute('role'),"
+                          " Array.from(b.children).map(function (n) { return n.textContent; })]; })()")
+        self.assertEqual(shown, ["note", ["You asked: Do refunds count in the month they happen?", "CClaude explains",
+                                          "Yes. A refund counts in the month it is paid back."]])
+        self.assertIn("A refund counts", self.page("threadText('us-1')"))   # and in the thread
+        self.assertNotIn("A refund counts", self.page("ownText('us-2') + ownText('stories')"))
+
+    def test_the_clarification_box_is_sepia_and_sits_under_the_text_of_its_block(self):
+        self.post(f"/api/asks?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        run("clarify", "--review", self.review, "--ask", self.asks()[0]["id"], "--text", "Any.", env=self.env)
+        box = self.explains("us-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Any.') >= 0")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            shown = self.page(f"(function () {{ {self.TOKEN} var b = {box}, s = getComputedStyle(b);"
+                              " var say = block('us-1').querySelector('.say').getBoundingClientRect();"
+                              " return [s.backgroundColor === token('--claude-soft'), s.borderLeftColor === token('--claude'),"
+                              " b.getBoundingClientRect().top >= say.bottom]; })()")
+            self.assertEqual(shown, [True, True, True], scheme)
+
+    def test_only_the_latest_clarification_shows_in_place_and_earlier_ones_are_counted_and_open_the_thread(self):
+        self.size(1440)
+        for text in ["Which browser?", "And phones?", "And tablets?"]:
+            self.post(f"/api/asks?t={self.leader}", {"block": "us-1", "text": text})
+        for ask, text in zip(self.asks(), ["Any current browser.", "Yes, phones too.", "Tablets as well."]):
+            run("clarify", "--review", self.review, "--ask", ask["id"], "--text", text, env=self.env)
+        box = self.explains("us-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Tablets as well.') >= 0")
+        text = self.page(f"{box}.textContent")
+        self.assertIn("You asked: And tablets?", text)
+        self.assertNotIn("Any current browser.", text)
+        self.assertEqual(self.page(f"{box}.querySelector('button').textContent"), "2 earlier")
+        self.page(f"{box}.querySelector('button').click(); true")
+        self.wait(f"{self.thread('us-1')}.hasAttribute('data-active')")
+        self.assertIn("Any current browser.", self.page("threadText('us-1')"))
+
+    def test_an_invited_person_sees_the_clarification_but_has_no_ask_button(self):
+        self.post(f"/api/asks?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        run("clarify", "--review", self.review, "--ask", self.asks()[0]["id"], "--text", "Any.", env=self.env)
+        self.browser.open(self.invite_link("Ana"))
+        box = self.explains("us-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Any.') >= 0")
+        self.assertIn("Leader asked: Which browser?", self.page(f"{box}.textContent"))
+        self.assertEqual(self.page("document.querySelectorAll('#doc .marker.ask').length"), 0)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("!!block('us-1')")
+        self.assertGreater(self.page("document.querySelectorAll('#doc .marker.ask').length"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
