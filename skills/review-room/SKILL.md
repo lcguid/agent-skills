@@ -17,7 +17,7 @@ The page is a review workspace:
 - The top bar also shows your status on every tab: "Waiting for you" in amber, with the reason and an optional link, or "Claude is working" with what you do. You set it with the `status` command (step 15).
 - When you publish a round, an open page shows it at once, without a click. If the reader is writing (a text box has the focus, or holds text that is not sent), a bar says that round N is there, and the round comes when the text is sent or cleared. The scroll position and the open thread stay.
 - The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey). Under the list are the keys the reader can use.
-- On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick.
+- On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick. After the submit, your reply to the note shows under it on the card, in sepia, and the note and your reply become a thread.
 - The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
 - "Submit round to Claude" opens a dialog. It shows exactly what you receive: the picks with their notes, and the final input. It warns about each question without a pick. Its Submit button sends the round.
 - In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments. It is blue when a comment is new to the reader, and sepia when you have answered a thread on that block. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button.
@@ -250,6 +250,23 @@ python3 "$RR" answers --review "$REVIEW"
 
 It prints `{"answers": [...]}`: the picks for the question cards of the latest round. Each answer has the `question` id, the `option` id the leader picked, the `author` and the `round` of the pick, and a `note` when the leader wrote one, for example `"note": "Ask finance first."`. Read the note as part of the pick. A card without an answer is still open. If a round removes the option that the leader picked, that card is open again.
 
+**Reply to each note on a pick after the submit.** A note often holds a condition or a question, for example "B, but only for Toronto?". Never ignore it. List the notes of the submitted round:
+
+```bash
+python3 "$RR" notes --review "$REVIEW"
+```
+
+It prints `{"round": 3, "notes": [...]}`: the latest submitted round, and each note on a pick of that round. Each note has the `question` id, the `option` id, the `author`, the `note`, and `thread`: `null` until you reply, then the id of its thread (for example `c7`). Reply to each note once:
+
+```bash
+python3 "$RR" reply-note --review "$REVIEW" --question q-zone --text "That is a third option: Toronto time for head office only. I add it as option C in round 4."
+```
+
+- The note and your reply become a thread on the question card. The page shows your reply under the note, in sepia, and the thread in the rail.
+- A reply to a note wakes nobody. Write it while you prepare the next round, so the leader reads it with that round.
+- Only you reply to a note, and only once. The leader can reply back in its thread; answer that with the `reply` command, like any comment.
+- The thread keeps the round of the note, so it is not part of the next round's final input or left-out check.
+
 Invited people vote for one option on each question card. A vote is advice: the leader's pick decides. The leader does not vote and does not mark done; the leader picks. Each person has one vote per card; a new vote replaces the old one. Read the votes:
 
 ```bash
@@ -325,6 +342,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 When the wait command prints a line with `"type": "submit"`:
 
 1. Read the input. If the line has an `input`, that is the leader's final input: answer each of its points. Comments with `"status": "not_included"` are context only, because the leader chose to leave them out. If the line has no `input`, the comments of the submitted round are the input. In both cases, also read the comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. Give the leader's text, comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
+   Reply to each note on a pick with the `notes` and `reply-note` commands (section 6 above).
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
 4. Tell the user that round N+1 is on the page. A page that is still open shows it at once; a reader who is writing sees a bar, and gets the round when the text is sent or cleared.

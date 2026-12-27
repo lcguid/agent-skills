@@ -42,6 +42,7 @@
   var finalParts = null;   // the parts of the leader's final-input panel, made once per page render
   var picks = {};          // question id -> the option id the leader picked
   var notes = {};          // question id -> the leader's note with that pick
+  var pickRounds = {};     // question id -> the round of that pick, so a card finds the thread of its note
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
@@ -451,7 +452,7 @@
     });
     node.querySelector('.chip.state').textContent = option ? 'Decided: ' + letterOf(card, option) : 'Open';
     node.querySelector('.pick').textContent = !option ? 'No option picked yet.'
-      : (can.pick ? 'Your pick: ' : 'The leader picked: ') + option.label;
+      : (me.role === 'leader' ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }
 
   // The leader picks an option, with the note in the card's note box. A failed pick puts the old one back.
@@ -752,14 +753,14 @@
     return s;
   }
 
-  function renderMessage(m, cls) {
+  function renderMessage(m, cls, kind) {
     var n = el('div', cls);
     var by = el('p', 'by');
     var mini = el('span', 'mini', m.role === 'claude' ? 'C' : initials(m.author));
     mini.setAttribute('aria-hidden', 'true');
     by.appendChild(mini);
     by.appendChild(el('span', 'who', m.author));
-    by.appendChild(el('span', 'when', ' · round ' + m.round));
+    by.appendChild(el('span', 'when', ' · ' + (kind ? kind + ', ' : '') + 'round ' + m.round));
     n.appendChild(by);
     n.appendChild(el('p', 'said', m.text));
     return n;
@@ -777,7 +778,7 @@
   function renderComment(c) {
     var card = el('article', 'comment');
     if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
-    card.appendChild(renderMessage(c, 'message' + bubbleClass(c)));
+    card.appendChild(renderMessage(c, 'message' + bubbleClass(c), c.note ? 'note on the pick' : ''));
     if (STATUS[c.status]) card.appendChild(el('p', 'status ' + c.status, STATUS[c.status]));
     c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply' + bubbleClass(r))); });
     return card;
@@ -825,6 +826,13 @@
     return form;
   }
 
+  // Where a note's thread is: the section of its card, and whose note it is.
+  function noteAnchor(c) {
+    var section = blocksById[sectionOf[c.block]];
+    return (section ? (section.title || section.id) + ' · ' : '') +
+      (c.by === myLink ? 'your note on the pick' : 'the leader\'s note on the pick');
+  }
+
   // One thread in the rail: where it is, the comment, its replies, and the reply box.
   function threadOf(c) {
     var t = el('article', 'thread');
@@ -833,7 +841,7 @@
     if (c.block === activeBlock && (!activeThread || activeThread === c.id)) t.dataset.active = '';
     var head = el('button', 't-anchor');
     head.type = 'button';
-    head.appendChild(el('span', 'where', anchorName(c.block)));
+    head.appendChild(el('span', 'where', c.note ? noteAnchor(c) : anchorName(c.block)));
     if (THREAD_STATE[c.state]) head.appendChild(stateChip(c));
     if (unreadIn(c)) {
       head.appendChild(el('span', 'unread-dot'));
@@ -888,7 +896,54 @@
       node.toggleAttribute('data-active', node.dataset.block === activeBlock && !!activeBlock);
     });
     drawThreads();
+    drawNoteReplies();
     drawNavigation();
+  }
+
+  // The thread that the leader's note on the current pick of a card became, once Claude replied to it.
+  function noteThreadOf(card) {
+    if (!notes[card.id]) return null;
+    return comments.filter(function (c) {
+      return c.note && c.block === card.id && c.note.round === pickRounds[card.id];
+    })[0] || null;
+  }
+
+  // Claude's reply to the note on a pick, under the note on the card, in sepia. A card without a note
+  // box (a submitted round, or a reader who does not pick) shows the note itself first.
+  function drawNoteReplies() {
+    questions.forEach(function (card) {
+      var node = document.getElementById('b-' + card.id);
+      if (!node) return;
+      var old = node.querySelector('.note-reply');
+      if (old) old.remove();
+      var thread = noteThreadOf(card);
+      var answers = thread ? thread.replies.filter(function (r) { return r.role === 'claude'; }) : [];
+      if (!answers.length) return;
+      var mine = thread.by === myLink;
+      var box = el('div', 'note-reply');
+      if (!node.querySelector('.d-foot textarea')) {
+        var said = el('p', 'note-said');
+        said.appendChild(el('span', 'note-label', mine ? 'Your note' : 'The leader\'s note'));
+        said.appendChild(el('span', null, thread.text));
+        box.appendChild(said);
+      }
+      var answer = renderMessage(answers[answers.length - 1], 'note-answer message from-claude',
+                                 mine ? 'replied to your note' : 'replied to the leader\'s note');
+      answer.setAttribute('role', 'note');
+      var open = el('button', 'link', can.reply ? 'Reply' : 'Open the thread');
+      open.type = 'button';
+      open.addEventListener('click', function () {
+        openRail('threads');
+        activate(card.id, thread.id, false);
+        var t = document.querySelector('#thread-list .thread[data-thread="' + CSS.escape(thread.id) + '"]');
+        revealInRail(t);
+        var reply = t && t.querySelector('textarea');
+        if (reply) reply.focus({ preventScroll: true });
+      });
+      answer.appendChild(open);
+      box.appendChild(answer);
+      node.querySelector('.d-foot').appendChild(box);
+    });
   }
 
   function refreshComments() {
@@ -1439,6 +1494,18 @@
     return box;
   }
 
+  // Keep the leader's picks as the server sent them: the option, the note and the round of each pick.
+  function takeAnswers(answers) {
+    picks = {};
+    notes = {};
+    pickRounds = {};
+    answers.forEach(function (a) {
+      picks[a.question] = a.option;
+      notes[a.question] = a.note || '';
+      pickRounds[a.question] = a.round;
+    });
+  }
+
   // The leader's picks. Other open pages follow a new pick without a reload.
   function refreshAnswers() {
     return api('/api/answers').then(function (data) {
@@ -1446,9 +1513,7 @@
       if (text === lastAnswers) return;
       lastAnswers = text;
       var before = notes;
-      picks = {};
-      notes = {};
-      data.answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
+      takeAnswers(data.answers);
       keep(function () {
         questions.forEach(function (card) {
           var node = document.getElementById('b-' + card.id);
@@ -1460,6 +1525,7 @@
           var box = node.querySelector('.d-foot textarea');
           if (box && box.value === (before[card.id] || '')) box.value = notes[card.id] || '';
         });
+        drawNoteReplies();
         renderNext();
         drawNavigation();
       });
@@ -2155,7 +2221,7 @@
   Promise.all([api('/api/state'), api('/api/answers')])
     .then(function (both) {
       lastAnswers = JSON.stringify(both[1].answers);
-      both[1].answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
+      takeAnswers(both[1].answers);
       render(both[0]);
     })
     .then(function () { sayOpen().catch(function () {}); })

@@ -72,6 +72,10 @@ _Avoid_: Weakness, con, risk
 The leader's choice of one option of a question card. The pick decides.
 _Avoid_: Answer (on its own: a round is answered by its submit), vote
 
+**Note** (on a pick):
+The leader's optional text with a pick, for example "B, but only for Toronto?". After the submit, Claude replies to each note of the round, and the note and the reply become a thread on the question card.
+_Avoid_: Comment (a note goes with a pick, not with a block)
+
 **Vote**:
 An invited person's choice of one option of a question card. A vote is advice; it never decides.
 _Avoid_: Pick, rating

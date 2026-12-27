@@ -1198,6 +1198,82 @@ class ReviewPage(unittest.TestCase):
                           " document.body.appendChild(p); var c = getComputedStyle(p).color; p.remove(); return c; })()")
         self.assertEqual(self.page(f"getComputedStyle({self.marker('us-1')}).borderTopColor"), sepia)
 
+    # Notes on picks: after the submit, Claude replies under the leader's note, and the note becomes a thread.
+
+    def note_round(self, note="Option A, but only for Toronto?"):
+        """A round with one card (round 2: setUp published round 1), the leader's pick with a note, and the submit."""
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
+            self.question("q-1", "Which time zone ends the month?")]}]})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "a", "note": note})
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+
+    def reply_note(self, text="That is a third option. I add it as option C."):
+        run("reply-note", "--review", self.review, "--question", "q-1", "--text", text, env=self.env)
+
+    def note_reply(self):
+        return "block('q-1').querySelector('.note-reply')"
+
+    def test_claudes_reply_to_a_note_shows_under_the_note_without_a_reload(self):
+        self.note_round()
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("block('q-1') !== null")
+        self.assertIsNone(self.page(self.note_reply()))
+        self.assertIn("Your pick: Option A", self.page("ownText('q-1')"))   # the leader's own, also after the submit
+        self.reply_note()
+        shown = self.wait(f"!!{self.note_reply()} && {self.note_reply()}.textContent")
+        # The submitted round has no note box, so the card shows the note, then Claude's reply under it, in sepia.
+        order = ["Your note", "Option A, but only for Toronto?", "Claude", "replied to your note",
+                 "That is a third option. I add it as option C."]
+        places = [shown.find(want) for want in order]
+        self.assertNotIn(-1, places, shown)
+        self.assertEqual(places, sorted(places), shown)
+        sepia = self.page("(function () { var p = document.createElement('span'); p.style.color = 'var(--claude)';"
+                          " document.body.appendChild(p); var c = getComputedStyle(p).color; p.remove(); return c; })()")
+        self.assertEqual(self.page(f"getComputedStyle({self.note_reply()}.querySelector('.note-answer')).borderLeftColor"), sepia)
+
+    def test_the_note_and_claudes_reply_are_a_thread_in_the_rail_and_the_leader_replies_back(self):
+        self.size(1440)
+        self.note_round()
+        self.reply_note()
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
+            self.question("q-1", "Which time zone ends the month?")]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.size(1440)
+        self.wait(f"!!{self.thread('q-1')} && document.getElementById('rail').checkVisibility()")
+        self.assertIn("your note on the pick", self.page(f"{self.thread('q-1')}.querySelector('.t-anchor').textContent"))
+        self.assertEqual(self.bubbles("q-1"), [["Option A, but only for Toronto?", "mine", "right"],
+                                               ["That is a third option. I add it as option C.", "claude", "left"]])
+        self.assertIn("replied to your note", self.page(f"{self.note_reply()}.textContent"))
+        # "Reply" under the note opens its thread, where the leader replies back.
+        self.page(f"{self.note_reply()}.querySelector('button').click(); true")
+        self.wait(f"{self.thread('q-1')}.hasAttribute('data-active') && !!{self.thread('q-1')}.querySelector('textarea')")
+        self.page(f"{self.thread('q-1')}.querySelector('textarea').value = 'Yes, add it.';"
+                  f" {self.thread('q-1')}.querySelector('.reply-form button[type=submit]').click(); true")
+        self.wait(f"{self.thread('q-1')}.querySelector('.thread-state').textContent === 'Waiting for Claude'")
+        [thread] = self.comments()
+        self.assertEqual([r["text"] for r in thread["replies"]],
+                         ["That is a third option. I add it as option C.", "Yes, add it."])
+
+    def test_an_invited_person_reads_the_leaders_note_and_claudes_reply_on_the_card(self):
+        self.note_round()
+        self.reply_note()
+        self.open_as_invited()
+        shown = self.wait(f"!!{self.note_reply()} && {self.note_reply()}.textContent")
+        for want in ["replied to the leader's note", "Option A, but only for Toronto?",
+                     "That is a third option. I add it as option C."]:
+            self.assertIn(want, shown)
+
+    def test_a_new_note_in_the_next_round_leaves_the_old_reply_in_the_rail_only(self):
+        self.note_round()
+        self.reply_note()
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
+            self.question("q-1", "Which time zone ends the month?")]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"!!{self.note_reply()}")
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "b", "note": "A new thought."})
+        self.wait(f"!{self.note_reply()}")
+        self.assertIsNotNone(self.page(self.thread("q-1")))
+
     def test_the_filters_count_what_needs_the_reader_and_dim_the_rest(self):
         self.open_questions_round(answered=["q-2"])
 

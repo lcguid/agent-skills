@@ -60,6 +60,7 @@ PERMISSIONS = {
     "publish": ({"leader"}, "Only the leader can publish a round."),
     "comment": ({"leader", "invited"}, "Claude replies to comments but does not start them."),
     "reply": ({"leader", "claude", "invited"}, "You cannot reply to this comment."),
+    "reply_note": ({"claude"}, "Only Claude replies to a note on a pick. Reply in the note's thread."),
     "pick": ({"leader"}, "Only the leader picks an option."),
     "submit": ({"leader"}, "Only the leader can submit a round to Claude."),
     "invite": ({"leader"}, "Only the leader can make, list or revoke invite links."),
@@ -484,6 +485,27 @@ def stale_round(state, number, after_submit=False):
     return None
 
 
+def submitted_round(state):
+    """The latest round that the leader submitted, or None. Its notes are the ones Claude replies to."""
+    return next((r for r in reversed(state["rounds"]) if r.get("submitted")), None)
+
+
+def note_thread(state, round_number, question):
+    """The thread that a note of this round on this question card became, or None before Claude replies."""
+    return next((c for c in state.get("comments", []) if c["block"] == question
+                 and (c.get("note") or {}).get("round") == round_number), None)
+
+
+def notes_view(state):
+    """The notes on the picks of the submitted round, each with the id of its thread once Claude replied."""
+    round_ = submitted_round(state)
+    if round_ is None:
+        return {"round": None, "notes": []}
+    return {"round": round_["number"],
+            "notes": [dict(n, thread=(note_thread(state, round_["number"], n["question"]) or {}).get("id"))
+                      for n in round_.get("notes", [])]}
+
+
 def round_number(payload):
     """The "round" number a request names, or None when it is missing or not a whole number."""
     number = payload.get("round")
@@ -794,6 +816,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps({"answers": current_answers(state)}), "application/json")
+        if url.path == "/api/notes":
+            with LOCK:
+                notes = notes_view(load(self.review))
+            return self.send(200, json.dumps(notes), "application/json")
         if url.path == "/api/votes":
             with LOCK:
                 votes = visible_votes(load(self.review), person)
@@ -884,6 +910,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.pick(person, payload)
         if url.path == "/api/votes":
             return self.vote(person, payload)
+        if url.path == "/api/notes/replies":
+            return self.reply_note(person, payload)
         if url.path == "/api/done":
             return self.mark_done(person, payload)
         if url.path == "/api/presence":
@@ -966,6 +994,11 @@ class Handler(BaseHTTPRequestHandler):
                 event["input"] = final_input(final)
                 give_statuses(state, latest)
             latest["submitted"] = True
+            # The notes of this round's picks, kept with the round: Claude replies to them after the
+            # submit, and a new pick in the next round must not change what Claude replies to.
+            latest["notes"] = [{"question": a["question"], "option": a["option"], "author": a["author"],
+                                "note": a["note"]}
+                               for a in current_answers(state) if a["round"] == latest["number"] and a.get("note")]
             save(self.review, state)
             event = append_event(self.review, event)
         return self.send(201, json.dumps(event), "application/json")
@@ -1466,13 +1499,54 @@ class Handler(BaseHTTPRequestHandler):
             if comment_id not in {c["id"] for c in visible_comments(state, person)}:
                 return self.send(404, f"There is no comment {comment_id!r}.")
             comment = next(c for c in state["comments"] if c["id"] == comment_id)
-            reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
-                     "round": latest_round(state)["number"],
-                     "text": payload["text"].strip(), "at": now()}
+            reply = new_reply(state, person, payload["text"])
             comment["replies"].append(reply)
             log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
             save(self.review, state)
         return self.send(201, json.dumps(reply), "application/json")
+
+
+    def reply_note(self, person, payload):
+        """Claude replies to the leader's note on a pick of the submitted round. The note and the reply
+        become a thread on the question card, so the leader can reply back. It wakes nobody: the
+        leader reads it with the next round."""
+        if not self.allowed(person, "reply_note"):
+            return None
+        problem = text_problem(payload.get("text"))
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
+            round_ = submitted_round(state)
+            if round_ is None:
+                return self.send(409, "No round is submitted yet. You reply to the notes on picks after the submit.")
+            note = next((n for n in round_.get("notes", []) if n["question"] == payload.get("question")), None)
+            if note is None:
+                return self.send(404, f"Round {round_['number']} has no note on a pick of question "
+                                      f"{payload.get('question')!r}.")
+            thread = note_thread(state, round_["number"], note["question"])
+            if thread is not None:
+                return self.send(409, f"You already replied to this note. Reply in its thread {thread['id']} "
+                                      "with the reply command.")
+            comments = state.setdefault("comments", [])
+            reply = new_reply(state, person, payload["text"])
+            comment = {"id": f"c{len(comments) + 1}", "block": note["question"], "quote": None,
+                       "author": note["author"], "by": "leader", "role": "leader", "round": round_["number"],
+                       "text": note["note"], "note": {"option": note["option"], "round": round_["number"]},
+                       "replies": [reply], "at": reply["at"]}
+            comments.append(comment)
+            log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
+            save(self.review, state)
+        return self.send(201, json.dumps(comment), "application/json")
+
+
+def new_reply(state, person, text):
+    """One message in a thread, from this person, in the latest round."""
+    return {"author": person["name"], "by": link_id(person), "role": person["role"],
+            "round": latest_round(state)["number"], "text": text.strip(), "at": now()}
 
 
 def server_url(review):
@@ -1577,6 +1651,14 @@ def cmd_activity(args):
 
 def cmd_reply(args):
     call(args.review, "claude", f"/api/comments/{quote(args.comment, safe='')}/replies", {"text": args.text})
+
+
+def cmd_notes(args):
+    call(args.review, "claude", "/api/notes")
+
+
+def cmd_reply_note(args):
+    call(args.review, "claude", "/api/notes/replies", {"question": args.question, "text": args.text})
 
 
 def cmd_draft(args):
@@ -1799,6 +1881,16 @@ def main(argv=None):
     p.add_argument("--comment", required=True, help="the comment id, for example c3")
     p.add_argument("--text", required=True)
     p.set_defaults(func=cmd_reply)
+    p = sub.add_parser("notes", help="print the leader's notes on the picks of the submitted round as JSON "
+                                     "(Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_notes)
+    p = sub.add_parser("reply-note", help="reply to the leader's note on a pick of the submitted round; the note "
+                                          "and the reply become a thread on the card (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--question", required=True, help="the question card of the note, for example q-format")
+    p.add_argument("--text", required=True)
+    p.set_defaults(func=cmd_reply_note)
     p = sub.add_parser("draft", help="write the summary draft and the left-out list of the final input "
                                      "(Claude's command)")
     p.add_argument("--review", required=True)
