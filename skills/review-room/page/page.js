@@ -452,7 +452,7 @@
     });
     node.querySelector('.chip.state').textContent = option ? 'Decided: ' + letterOf(card, option) : 'Open';
     node.querySelector('.pick').textContent = !option ? 'No option picked yet.'
-      : (can.pick ? 'Your pick: ' : 'The leader picked: ') + option.label;
+      : (me.role === 'leader' ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }
 
   // The leader picks an option, with the note in the card's note box. A failed pick puts the old one back.

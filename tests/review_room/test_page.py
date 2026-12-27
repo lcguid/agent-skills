@@ -1218,6 +1218,7 @@ class ReviewPage(unittest.TestCase):
         self.browser.open(f"{self.base}/?t={self.leader}")
         self.wait("block('q-1') !== null")
         self.assertIsNone(self.page(self.note_reply()))
+        self.assertIn("Your pick: Option A", self.page("ownText('q-1')"))   # the leader's own, also after the submit
         self.reply_note()
         shown = self.wait(f"!!{self.note_reply()} && {self.note_reply()}.textContent")
         # The submitted round has no note box, so the card shows the note, then Claude's reply under it, in sepia.
