@@ -451,6 +451,20 @@
   }
   .pick { margin: 0; font-weight: 700; color: var(--muted); }
   .question:has(.option[data-picked]) .pick { color: var(--done); }
+  /* The leader's note on a pick, and Claude's reply to it in sepia, indented under the note. */
+  .note-reply {
+    flex: 1 1 100%; display: grid; gap: .375rem;
+    & .note-said {
+      margin: 0; padding: .5rem .75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2);
+      white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    & .note-label { display: block; font-size: .75rem; font-weight: 700; color: var(--muted); }
+    & .note-answer {
+      margin: 0 0 0 1.25rem; padding: .5rem .75rem; border-radius: 8px;
+      border-left: 3px solid var(--claude); background: var(--claude-soft);
+    }
+    & button.link { font-size: .875rem; }
+  }
 
   /* The submit dialog: what Claude receives */
   .submit-dialog {
