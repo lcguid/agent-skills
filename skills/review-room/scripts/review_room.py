@@ -460,8 +460,7 @@ def current_answers(state):
 
 def chosen_option(round_, payload):
     """The question card and option that a pick or a vote names in this round, or (None, why it is not usable)."""
-    card = next((b for b in walk(round_["blocks"])
-                 if b["id"] == payload.get("question") and b["type"] == "question"), None)
+    card = question_card(round_, payload.get("question"))
     if card is None:
         return None, f"There is no question {payload.get('question')!r} in round {round_['number']}."
     if payload.get("option") not in [o["id"] for o in card["options"]]:
