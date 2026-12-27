@@ -258,6 +258,29 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("Option B", recommended[0])
         self.assertIn("Recommended", recommended[0])
 
+    def test_a_context_first_card_shows_context_then_the_question_then_what_the_pick_changes(self):
+        new = {k: v for k, v in self.question("q-new", "Which clock ends the month?").items()
+               if k not in ("problem", "decide", "why")}
+        new.update(context="The month total shows in the finance file. Today each store uses its own clock. "
+                           "For example, a sale at 23:30 in Vancouver counts in the next month in Toronto.",
+                   changes="Which sales count in each month, and the totals finance reads.")
+        self.publish({"blocks": [{"id": "s", "type": "section", "title": "Cards", "blocks": [
+            new, self.question("q-old", "An old card?")]}]})
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("block('q-old') !== null")
+        shown = self.page("block('q-new').textContent")
+        order = ["Context", "a sale at 23:30 in Vancouver", "Which clock ends the month?",
+                 "What your pick changes", "the totals finance reads.", "Option A"]
+        places = [shown.find(want) for want in order]
+        self.assertNotIn(-1, places, shown)
+        self.assertEqual(places, sorted(places), shown)
+        self.assertEqual(self.page("block('q-new').querySelector('h3').textContent"), "Which clock ends the month?")
+        old = self.page("block('q-old').textContent")
+        for want in ["Problem", "The problem of q-old.", "You decide", "Why it matters", "Why q-old matters."]:
+            self.assertIn(want, old)
+        for never in ["Context", "What your pick changes"]:
+            self.assertNotIn(never, old)
+
     def test_the_leaders_pick_is_stored_and_shown_and_a_new_pick_replaces_it(self):
         self.open_questions_round()
         self.pick_on_page("q-1", "a")
