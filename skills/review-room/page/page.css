@@ -377,6 +377,35 @@
       &::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--open); }
     }
   }
+  /* Mockups under a card: each screenshot is a plain image with Open live under it. Three options sit
+     side by side when the card is wide enough, and stack on a phone. */
+  .pictures { container: pictures / inline-size; }
+  .mockup-row { display: grid; gap: .75rem; margin-top: .375rem; }
+  @container pictures (inline-size >= 32rem) { .mockup-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
+  .mockup {
+    display: grid; align-content: start; gap: .375rem; min-width: 0; padding: .5rem;
+    border: 1px solid var(--claude-line); border-radius: 8px; background: var(--surface);
+    & .mockup-title { font-weight: 700; font-size: .9375rem; }
+    & .shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); }
+    & .caption { color: var(--muted); font-size: .875rem; }
+    & button { justify-self: start; padding: .125rem .625rem; font-size: .875rem; }
+  }
+  .picture.waiting-for {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem;
+    & .q { flex: 1 1 100%; }
+    & .dismiss { margin-left: auto; padding: .125rem .625rem; font-size: .875rem; }
+  }
+  /* Open live: the mockup in its locked frame, as large as the screen allows. */
+  .live-dialog {
+    width: min(90rem, calc(100vw - 2rem)); height: calc(100dvh - 2rem); padding: .75rem 1rem 1rem;
+    border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--ink);
+    box-shadow: 0 1rem 3rem var(--shade);
+    &[open] { display: flex; flex-direction: column; gap: .375rem; }
+    &::backdrop { background: var(--shade); }
+    & .live-head { display: flex; align-items: center; gap: .75rem; & h2 { margin: 0; font-size: 1.125rem; flex: 1; min-width: 0; } }
+    & .hint { margin: 0; }
+    & iframe { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  }
   /* A filter dims what it does not show, so the place of each item stays the same. */
   #doc[data-filter=needs] .unit:not([data-needs]), #doc[data-filter=new] .unit:not(.new, .updated) { opacity: .4; }
   .sel-pop { position: fixed; z-index: 30; box-shadow: 0 .5rem 1.5rem var(--shade); }

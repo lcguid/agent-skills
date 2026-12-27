@@ -806,13 +806,36 @@
         var choice = SHOW_ME.filter(function (c) { return c[0] === r.choice; })[0];
         line.appendChild(el('p', 'q', (r.by === myLink ? 'You' : r.author) + ' asked for ' + (choice ? choice[2] : r.choice) + '.'));
         line.appendChild(el('p', 'waiting', 'Waiting for Claude'));
+        if (can.dismiss_show_me) line.appendChild(dismissButton(r));
         box.appendChild(line);
       });
       node.insertBefore(box, node.querySelector(':scope > .explains'));
     });
   }
 
-  // One of Claude's diagrams of a card: sepia, so it never reads as the document.
+  // The leader dismisses a Show me request that still waits, for example a mockup no longer needed.
+  function dismissButton(r) {
+    var b = el('button', 'ghost dismiss', 'Dismiss');
+    b.type = 'button';
+    b.setAttribute('aria-label', 'Dismiss this request');
+    b.addEventListener('click', function () {
+      b.disabled = true;
+      api('/api/show-me/' + encodeURIComponent(r.id) + '/dismiss', {})
+        .then(refreshPictures)
+        .catch(function (err) { b.disabled = false; b.title = err.message; });
+    });
+    return b;
+  }
+
+  // What the line above a picture says: who made it, and whether it answers a request.
+  function pictureLine(p) {
+    if (p.kind !== 'mockups') return p.request ? 'Claude shows it as a diagram' : 'Claude added a diagram';
+    var n = p.mockups.length;
+    if (p.request) return n === 3 ? 'Claude shows three mockup options' : 'Claude shows it as a mockup';
+    return n === 1 ? 'Claude added a mockup' : 'Claude added ' + n + ' mockups';
+  }
+
+  // One of Claude's pictures of a card, a diagram or mockups: sepia, so it never reads as the document.
   function renderPicture(p) {
     var fig = el('figure', 'picture');
     var who = el('p', 'who');
@@ -821,12 +844,67 @@
     var mini = el('span', 'mini', 'C');
     mini.setAttribute('aria-hidden', 'true');
     who.appendChild(mini);
-    who.appendChild(document.createTextNode(p.request ? 'Claude shows it as a diagram' : 'Claude added a diagram'));
+    who.appendChild(document.createTextNode(pictureLine(p)));
     fig.appendChild(who);
+    if (p.kind === 'mockups') {
+      fig.classList.add('mockups');
+      var row = el('div', 'mockup-row');
+      p.mockups.forEach(function (m) { row.appendChild(renderMockup(m)); });
+      fig.appendChild(row);
+      return fig;
+    }
     fig.appendChild(el('p', 'diagram-title', p.title));
     fig.appendChild(drawingOf(p));
     if (p.caption) fig.appendChild(el('figcaption', 'caption', p.caption));
     return fig;
+  }
+
+  // One mockup: its screenshot as a plain image, never the mockup itself, and Open live.
+  // Without a screenshot, Open live is all there is.
+  function renderMockup(m) {
+    var item = el('div', 'mockup');
+    item.appendChild(el('p', 'mockup-title', m.title));
+    if (m.screenshot) {
+      var img = el('img', 'shot');
+      img.src = m.screenshot;
+      img.alt = 'Screenshot of ' + m.title;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      item.appendChild(img);
+    }
+    if (m.caption) item.appendChild(el('p', 'caption', m.caption));
+    var open = el('button', 'ghost', 'Open live');
+    open.type = 'button';
+    open.setAttribute('aria-label', 'Open live: ' + m.title);
+    open.addEventListener('click', function () { openLive(m); });
+    item.appendChild(open);
+    return item;
+  }
+
+  // Open live: the mockup runs only in a locked frame (ADR-0008). sandbox="allow-scripts" without
+  // allow-same-origin gives it an opaque origin, so it cannot read this page, its data or the link in
+  // its address; the server sends the same sandbox as the mockup's own policy. The frame is removed on
+  // close, so a mockup never runs in the background.
+  function openLive(m) {
+    var dialog = document.getElementById('live-dialog');
+    dialog.textContent = '';
+    var head = el('div', 'live-head');
+    head.appendChild(el('h2', null, m.title));
+    var close = el('button', 'close-live', 'Close');
+    close.type = 'button';
+    close.addEventListener('click', function () { dialog.close(); });
+    head.appendChild(close);
+    dialog.appendChild(head);
+    dialog.appendChild(el('p', 'hint', 'A locked frame: the mockup cannot see this page or your link.'));
+    var frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.title = m.title;
+    frame.src = m.live;
+    dialog.appendChild(frame);
+    dialog.onclose = function () { dialog.textContent = ''; };
+    if (!dialog.open) dialog.showModal();
+    close.focus();
   }
 
   function refreshPictures() {
