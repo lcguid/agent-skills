@@ -1771,7 +1771,7 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"{self.thread('us-2')}.hasAttribute('data-active')")
         # The reader reads story 2: it sits a third down the screen, where the page finds the reader's place.
         self.page("document.activeElement.blur();"
-                  " window.scrollBy(0, block('us-2').getBoundingClientRect().top - innerHeight / 3 + 4);"
+                  " var r = block('us-2').getBoundingClientRect(); window.scrollBy(0, (r.top + r.bottom) / 2 - innerHeight / 3);"
                   " window.top0 = block('us-2').getBoundingClientRect().top; true")
         self.publish_round_two()
         self.wait("ownText('us-1').indexOf('phone') >= 0")
