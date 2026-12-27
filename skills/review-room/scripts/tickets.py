@@ -112,7 +112,8 @@ def state_of(node):
 def started_at(node):
     """When the ticket last got the in-progress label, or None."""
     times = [e.get("createdAt") for e in nodes_of(node, "timelineItems")
-             if isinstance(e.get("label"), dict) and e["label"].get("name") == IN_PROGRESS_LABEL and time_ok(e.get("createdAt"))]
+             if isinstance(e.get("label"), dict) and e["label"].get("name") == IN_PROGRESS_LABEL
+             and time_ok(e.get("createdAt"))]
     return max(times, default=None)
 
 
@@ -233,11 +234,11 @@ def utc(text):
         return None
     try:
         at = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
-    except ValueError:
+        if at.tzinfo is None:
+            return None
+        return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (ValueError, OverflowError):   # not a time, or a time that leaves the calendar in UTC
         return None
-    if at.tzinfo is None:
-        return None
-    return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def with_times(ticket, estimates, now):
