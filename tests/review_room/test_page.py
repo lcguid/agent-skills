@@ -775,7 +775,7 @@ class ReviewPage(unittest.TestCase):
                   f" return b.textContent.trim() === {json.dumps(name)}; }}).click(); true")
 
     def test_the_workflow_bar_shows_the_step_and_the_checklist_that_claude_sets(self):
-        self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5: Grill & PRD') >= 0")
+        self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5: Grill with docs') >= 0")
         self.set_step("spec", [{"text": "Every question has an answer.", "done": True},
                                {"text": "The spec names each decision.", "done": False}])
         shown = self.wait(f"{self.workflow_text()}.indexOf('Step 2 of 5: Spec issue') >= 0 && {self.workflow_text()}")
@@ -1159,7 +1159,7 @@ class ReviewPage(unittest.TestCase):
         self.invite_link("Ben")
         self.open_questions_round(answered=["q-2"])
         self.post(f"/api/done?t={ana}", {"round": 2, "done": True})
-        bar = self.wait(f"{self.bar_text()}.indexOf('Step: Grill & PRD') >= 0 && {self.bar_text()}")
+        bar = self.wait(f"{self.bar_text()}.indexOf('Step: Grill with docs') >= 0 && {self.bar_text()}")
         for want in ["CSV export", "Round 2", "Comments are open.", "1 of 3 decided", "Next open question",
                      "Submit round to Claude"]:
             self.assertIn(want, bar)
@@ -1219,7 +1219,7 @@ class ReviewPage(unittest.TestCase):
         self.page("document.querySelector('#bar [popovertarget=outline]').click(); true")
         self.assertEqual(seen()[0], [True, True])
 
-    # Decision cards: lettered options, rating bars that explain themselves, shortcomings, and a note.
+    # Question cards: lettered options, rating bars that explain themselves, shortcomings, and a note.
 
     @staticmethod
     def decision(question_id="q-tz"):

@@ -13,9 +13,9 @@ import diagrams
 # The flow, in order: id, name, the command the leader types to start the step, and what the step does.
 Step = collections.namedtuple("Step", "id name command does")
 STEPS = tuple(Step(*step) for step in (
-    ("grill", "Grill & PRD", "/grill-with-docs",
+    ("grill", "Grill with docs", "/grill-with-docs",
      "Claude asks questions until the design is clear. The review page shows the living document, "
-     "a PRD that grows each round."),
+     "a spec draft that grows each round."),
     ("spec", "Spec issue", "/to-spec",
      "Claude writes the finished document as one spec issue on GitHub, in the same session. "
      "On a review page, Claude does this when the leader finishes the review."),

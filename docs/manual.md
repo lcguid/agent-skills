@@ -275,7 +275,7 @@ If the code has roles, the permission matrix (every role × action × resource, 
 | `init-repo-CI` | procedure | set up a repository |
 | `ship-it` | procedure | work on a ticket or ship it |
 | `commit-history-rewrite` | procedure | clean up history before release automation |
-| `review-room` | procedure | grill, write a PRD or review a design — it offers a review page that your team comments on |
+| `review-room` | procedure | grill, write a spec or review a design — it offers a review page that your team comments on |
 
 You do not call the rule skills by name. Each one has a description that says when it applies, and Claude Code loads it then.
 

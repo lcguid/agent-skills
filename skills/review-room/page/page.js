@@ -632,7 +632,7 @@
     return foot;
   }
 
-  // A decision card: the state and the importance, the question, its context, and the lettered options.
+  // A question card: the state and the importance, the question, its context, and the lettered options.
   function renderQuestion(card) {
     var u = unit('div', card), node = u.node, body = u.body;
     node.tabIndex = -1;   // "Next open question" and the keys move the focus here

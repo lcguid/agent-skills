@@ -330,7 +330,7 @@
   #doc[data-filter=needs] .unit:not([data-needs]), #doc[data-filter=new] .unit:not(.new, .updated) { opacity: .4; }
   .sel-pop { position: fixed; z-index: 30; box-shadow: 0 .5rem 1.5rem var(--shade); }
 
-  /* Decision cards: lettered options, the recommended one outlined, amber while open and green when decided. */
+  /* Question cards: lettered options, the recommended one outlined, amber while open and green when decided. */
   .question {
     & > .body {
       border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface-2); padding: 0; overflow: hidden;
