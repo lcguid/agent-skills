@@ -7,7 +7,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/tests/lib/assert.sh"
 CLI="$REPO_ROOT/skills/review-room/scripts/review_room.py"
 
-BROWSER=$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)
+BROWSER=$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)
 if [[ -z "$BROWSER" ]]; then
   # Locally a missing browser is a skip; in CI it is a failure, or seam 2 would
   # silently never run there.
