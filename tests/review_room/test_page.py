@@ -1991,7 +1991,7 @@ class ReviewPage(unittest.TestCase):
     # Show me: on a question card the leader asks for a picture, and Claude's diagram shows under the card.
 
     PICTURES = "own('{0}').find(function (n) {{ return n.classList.contains('pictures'); }})"
-    SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+    SHOW_ME_SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
            '<rect class="actor" x="10" y="40" width="100" height="40"/><text x="60" y="65">Store</text>'
            '<rect class="store" x="200" y="40" width="100" height="40"/></svg>')
 
@@ -2004,7 +2004,7 @@ class ReviewPage(unittest.TestCase):
     def attach_diagram(self, *target):
         file = os.path.join(self.home, "diagram.json")
         with open(file, "w") as f:
-            json.dump({"title": "Where the month ends", "caption": "Each store closes at midnight.", "svg": self.SVG}, f)
+            json.dump({"title": "Where the month ends", "caption": "Each store closes at midnight.", "svg": self.SHOW_ME_SVG}, f)
         run("show-me", "--review", self.review, *target, "--file", file, env=self.env)
 
     def test_show_me_offers_three_choices_to_the_leader_and_the_request_waits_under_the_card(self):
