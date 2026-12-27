@@ -96,6 +96,14 @@ _Avoid_: Bot, system user
 A round in which each invited person sees only what they wrote, so that their opinions stay independent.
 _Avoid_: Private round, hidden round
 
+**Ask**:
+A question that the leader puts to Claude about one block, or a quoted part of it. It wakes Claude at once, and it stays out of the final input.
+_Avoid_: Question (a question card is a block), comment (a comment waits for the submit), chat message
+
+**Clarification**:
+Claude's answer to an ask. It shows under the block in a sepia "Claude explains" box, with the ask above it, and in the ask's thread. It explains the document; it does not change it.
+_Avoid_: Reply (a reply answers a comment), answer (the leader's pick answers a question card)
+
 **Final input**:
 The one text that the leader edits from Claude's summary of the comments and sends to Claude with a submit.
 _Avoid_: Feedback, summary (the summary is only its start)

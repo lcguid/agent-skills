@@ -2833,6 +2833,161 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("finish", self.state(self.claude)["can"])
         self.assertNotIn("finish", self.state(self.leader)["can"])
 
+    # Asks and clarifications: the leader asks Claude about one block, and Claude answers at once.
+
+    def ask(self, text="Do refunds count in the month they happen?", block="us-1", token=None, **fields):
+        return self.post(f"/api/asks?t={self.leader if token is None else token}", {"block": block, "text": text, **fields})
+
+    def clarify(self, ask_id, text="Yes. A refund counts in the month it is paid back.", token=None):
+        return self.post(f"/api/asks/{ask_id}/clarify?t={self.claude if token is None else token}", {"text": text})
+
+    def clarify_command(self, *args):
+        return json.loads(run("clarify", "--review", self.review, *args, env=self.env))
+
+    def test_the_leader_asks_about_a_block_and_the_ask_is_a_thread_that_waits_for_claude(self):
+        self.publish_stories()
+        status, body = self.ask()
+        self.assertEqual(status, 201, body)
+        [ask] = self.comments(self.leader)
+        self.assertEqual(ask["id"], json.loads(body)["id"])
+        self.assertEqual((ask["kind"], ask["block"], ask["author"], ask["round"], ask["text"], ask["state"]),
+                         ("ask", "us-1", "Leader", 1, "Do refunds count in the month they happen?", "waiting"))
+
+    def test_an_ask_can_quote_a_part_of_its_block_and_a_quote_from_elsewhere_is_rejected(self):
+        self.publish_stories()
+        self.assertEqual(self.ask(quote="read in a browser")[0], 201)
+        self.assertEqual(self.comments(self.leader)[0]["quote"], "read in a browser")
+        status, body = self.ask(quote="not in the story")
+        self.assertEqual(status, 400)
+        self.assertIn("quote", body)
+        self.assertEqual(self.ask(block="us-99")[0], 400)
+        for text in ["", "  ", None]:
+            self.assertEqual(self.ask(text=text)[0], 400)
+        self.assertEqual(len(self.comments(self.leader)), 1)
+
+    def test_an_ask_adds_one_ask_line_to_the_event_log_and_the_wait_command_returns_it(self):
+        self.publish_stories()
+        _, body = self.ask(quote="read in a browser")
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["round"], event["ask"], event["block"], event["quote"], event["text"]),
+                         ("ask", 1, json.loads(body)["id"], "us-1", "read in a browser",
+                          "Do refunds count in the month they happen?"))
+        woke = json.loads(self.wait("--after", "0").stdout)
+        self.assertEqual((woke["type"], woke["ask"]), ("ask", json.loads(body)["id"]))
+
+    def test_claudes_clarify_command_lists_the_waiting_asks_and_posts_a_clarification(self):
+        self.publish_stories()
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "A plain comment."})
+        first = json.loads(self.ask("Which browser?")[1])["id"]
+        second = json.loads(self.ask("And phones?", block="stories")[1])["id"]
+        listed = self.clarify_command()["asks"]
+        self.assertEqual([(a["id"], a["block"], a["text"]) for a in listed],
+                         [(first, "us-1", "Which browser?"), (second, "stories", "And phones?")])
+        posted = self.clarify_command("--ask", first, "--text", "Any current browser.")
+        self.assertEqual((posted["author"], posted["role"], posted["kind"], posted["text"]),
+                         ("Claude", "claude", "clarification", "Any current browser."))
+        self.assertEqual([a["id"] for a in self.clarify_command()["asks"]], [second])
+        asked = next(c for c in self.comments(self.leader) if c["id"] == first)
+        self.assertEqual(asked["state"], "answered")
+        self.assertEqual([(r["kind"], r["text"]) for r in asked["replies"]], [("clarification", "Any current browser.")])
+
+    def test_a_clarification_wakes_nobody(self):
+        self.publish_stories()
+        ask_id = json.loads(self.ask()[1])["id"]
+        self.assertEqual(self.clarify(ask_id)[0], 201)
+        self.assertEqual([e["type"] for e in self.events(self.claude)], ["ask"])
+
+    def test_claude_answers_an_ask_only_with_a_clarification_and_clarifies_only_an_ask(self):
+        self.publish_stories()
+        ask_id = json.loads(self.ask()[1])["id"]
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "A plain comment."})
+        status, said = self.post(f"/api/comments/{ask_id}/replies?t={self.claude}", {"text": "A plain reply."})
+        self.assertEqual(status, 400)
+        self.assertIn("clarify", said)
+        self.assertEqual(self.clarify(json.loads(body)["id"])[0], 404)
+        self.assertEqual(self.clarify("c999")[0], 404)
+        self.assertEqual(self.clarify(ask_id, text=" ")[0], 400)
+        self.assertEqual([c["replies"] for c in self.comments(self.leader)], [[], []])
+
+    def test_the_leader_can_reply_in_the_thread_of_an_ask_and_it_waits_for_claude_again(self):
+        self.publish_stories()
+        ask_id = json.loads(self.ask()[1])["id"]
+        self.clarify(ask_id)
+        self.assertEqual(self.post(f"/api/comments/{ask_id}/replies?t={self.leader}", {"text": "And refunds of tax?"})[0], 201)
+        self.assertEqual(self.comments(self.leader)[0]["state"], "waiting")
+        self.assertEqual(self.clarify(ask_id, "Tax follows the refund.")[0], 201)
+        self.assertEqual(self.comments(self.leader)[0]["state"], "answered")
+
+    def test_only_the_leader_asks_and_only_claude_clarifies(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        for token in [self.claude, ana]:
+            status, body = self.ask(token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only the leader", body)
+        ask_id = json.loads(self.ask()[1])["id"]
+        for token in [self.leader, ana]:
+            status, body = self.clarify(ask_id, token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertEqual(self.comments(self.leader)[0]["replies"], [])
+        self.assertIn("ask", self.state(self.leader)["can"])
+        self.assertNotIn("ask", self.state(ana)["can"])
+        self.assertIn("clarify", self.state(self.claude)["can"])
+        self.assertNotIn("clarify", self.state(self.leader)["can"])
+
+    def test_invited_people_see_the_asks_and_the_clarifications(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        ask_id = json.loads(self.ask()[1])["id"]
+        self.clarify(ask_id)
+        [seen] = self.comments(ana)
+        self.assertEqual((seen["kind"], seen["state"], [r["kind"] for r in seen["replies"]]),
+                         ("ask", "answered", ["clarification"]))
+
+    def test_the_leader_asks_while_comments_are_closed_but_not_after_a_submit_or_a_finish(self):
+        self.publish_stories()
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.ask()[0], 201)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        status, body = self.ask()
+        self.assertEqual(status, 403)
+        self.assertIn("submitted", body)
+        self.assertNotIn("ask", self.state(self.leader)["can"])
+        self.publish_stories()
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.ask()
+        self.assertEqual(status, 403)
+        self.assertIn("finished", body)
+        self.assertEqual([e["type"] for e in self.events(self.claude)], ["ask", "submit"])
+
+    def test_claude_still_clarifies_an_ask_after_the_submit_but_not_after_the_finish(self):
+        self.publish_stories()
+        first = json.loads(self.ask("Which browser?")[1])["id"]
+        second = json.loads(self.ask("And phones?")[1])["id"]
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.clarify(first)[0], 201)
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.clarify(second)
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
+    def test_the_left_out_check_and_the_comment_statuses_skip_asks_and_clarifications(self):
+        self.commented_round()
+        ask_id = json.loads(self.ask()[1])["id"]
+        self.clarify(ask_id)
+        self.assertEqual(self.draft(covers=["c1"])[0], 200)
+        self.assertEqual([p["comments"] for p in self.final()["left_out"]], [["c2"]])
+        status, body = self.draft(covers=["c1", "c2", ask_id])
+        self.assertEqual(status, 400)
+        self.assertIn(ask_id, body)
+        self.decide("l1", "dismissed")
+        self.ask("A late ask, after the draft.")
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+        statuses = {c["id"]: c.get("status") for c in self.comments(self.leader)}
+        self.assertEqual((statuses["c1"], statuses["c2"]), ("included", "not_included"))
+        self.assertEqual([statuses[c["id"]] for c in self.comments(self.leader) if c.get("kind") == "ask"], [None, None])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -2877,6 +3032,8 @@ class ReviewServer(unittest.TestCase):
         "read the tickets": {"leader", "claude", "invited"},
         "set a ticket estimate": {"claude"},
         "set Claude's status": {"claude"},
+        "ask Claude about a block": {"leader"},
+        "clarify an ask": {"claude"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -2902,6 +3059,7 @@ class ReviewServer(unittest.TestCase):
                                self.diagram("d-big", mermaid=self.MERMAID))
         _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "First."})
         cid = json.loads(body)["id"]
+        aid = json.loads(self.ask()[1])["id"]
         invited = self.invite("Invited")
         revoked = self.invite("Revoked")
         self.post(f"/api/invites/i2/revoke?t={self.leader}", {})
@@ -2961,6 +3119,8 @@ class ReviewServer(unittest.TestCase):
                     {"repo": "lcguid/agent-skills", "ticket": 10, "at": "2030-01-01T09:00:00Z"}, token=token),
                 "set Claude's status": lambda: self.set_status({"kind": "working", "text": next(names)}, token=token),
                 "link the spec issue": lambda: self.link_spec(token=token),
+                "ask Claude about a block": lambda: self.ask(token=token),
+                "clarify an ask": lambda: self.clarify(aid, token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
