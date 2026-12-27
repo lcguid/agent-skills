@@ -2453,14 +2453,16 @@ class ReviewServer(unittest.TestCase):
                         self.timed_issue(14, state="CLOSED", prs=[self.pull(65, "MERGED", merged_at="2026-12-27T06:00:00Z")]),
                         self.timed_issue(15, prs=[self.pull(66, "CLOSED")]),
                         self.timed_issue(16, prs=[self.pull(67, repo="evil/../x")]),
-                        self.timed_issue(17, prs=[{**self.pull(68), "number": "68"}]))
+                        self.timed_issue(17, prs=[{**self.pull(68), "number": "68"}]),
+                        self.timed_issue(18, prs=[self.pull(69, decision="CHANGES_REQUESTED")]))
         self.link_spec()
         shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
         self.assertEqual([(t["number"], t["needs_approval"]) for t in shown], [
             (10, {"number": 61, "url": "https://github.com/lcguid/agent-skills/pull/61"}),
             (11, None), (12, None),
             (13, {"number": 64, "url": "https://github.com/lcguid/agent-skills/pull/64"}),
-            (14, None), (15, None), (16, None), (17, None)])
+            (14, None), (15, None), (16, None), (17, None),
+            (18, None)])   # changes requested: the pull request waits for its author, not for the leader
 
     # Claude's status in the top bar: Waiting for you (a reason, an optional link), Working, or none.
 

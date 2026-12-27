@@ -1806,6 +1806,18 @@ class ReviewPage(unittest.TestCase):
         self.wait("ownText('us-1').indexOf('phone') >= 0")
         self.assertEqual(self.page(self.reload_bar()), "")
 
+    def test_a_final_input_emptied_but_not_saved_holds_the_new_round(self):
+        self.wait("!!document.querySelector('#final textarea')")
+        self.page("var box = document.querySelector('#final textarea'); box.value = 'Phones first.';"
+                  " box.dispatchEvent(new Event('input')); true")
+        self.page("Array.from(document.querySelectorAll('#final button')).find(function (b) {"
+                  " return b.textContent === 'Save'; }).click(); true")
+        self.wait("document.querySelector('#final .preview').textContent === 'Phones first.'")
+        self.page("document.querySelector('#final textarea').value = ''; document.activeElement.blur(); true")
+        self.publish_round_two()
+        self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)
+
     def test_show_it_now_brings_the_new_round_and_keeps_the_unsent_comment(self):
         self.page("marker('us-2').click(); true")
         self.wait(f"!!{self.half_typed()}")
