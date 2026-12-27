@@ -6,6 +6,7 @@ step; the leader asks Claude to prepare the next step; Claude says which command
 page never runs a command: the commands of the flow are user-only, so the page shows them with Copy.
 """
 import collections
+import re
 from xml.sax.saxutils import escape
 
 import diagrams
@@ -48,6 +49,40 @@ def name(step):
 
 def one_line(value, limit=MAX_LINE):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and value.strip().isprintable()
+
+
+# Claude's status in the top bar: what Claude waits for from the leader, or what Claude is doing.
+STATUS_KINDS = ("waiting", "working")
+MAX_LINK = 500           # characters in the link of a "Waiting for you" status
+LINK_RE = re.compile(r"https://[^\s/?#]+(?:[/?#]\S*)?")
+
+
+def status_problem(payload):
+    """Why Claude's status is not usable, or None. "kind" null clears the status."""
+    kind = payload.get("kind")
+    if kind is None and "kind" in payload:
+        return None
+    if kind not in STATUS_KINDS:
+        return "\"kind\" must be \"waiting\" (Waiting for you), \"working\", or null to clear the status."
+    if not one_line(payload.get("text")):
+        return f"\"text\" must be one line of text, at most {MAX_LINE} characters: the reason, or what you are doing."
+    if "link" in payload:
+        if kind != "waiting":
+            return "Only a \"waiting\" status has a link: the page where the leader acts."
+        link = payload["link"]
+        if not isinstance(link, str) or len(link) > MAX_LINK or not LINK_RE.fullmatch(link) or not link.isprintable():
+            return f"\"link\" must be one https:// address, at most {MAX_LINK} characters."
+    return None
+
+
+def status(payload, at):
+    """The status as the server keeps it, or None to clear it."""
+    if payload.get("kind") is None:
+        return None
+    kept = {"kind": payload["kind"], "text": payload["text"].strip(), "at": at}
+    if "link" in payload:
+        kept["link"] = payload["link"]
+    return kept
 
 
 def set_problem(payload):

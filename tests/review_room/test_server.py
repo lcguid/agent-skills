@@ -4,6 +4,7 @@ Each test starts a real server on a temporary data folder and talks to it the
 way the page and Claude's commands do. Nothing here reads the data files.
 These are medium tests: they use real processes and loopback HTTP.
 """
+import calendar
 import json
 import os
 import select
@@ -2311,6 +2312,223 @@ class ReviewServer(unittest.TestCase):
         self.assertIn("link_tickets", self.state(self.claude)["can"])
         self.assertNotIn("link_tickets", self.state(self.leader)["can"])
 
+    # Ticket times: when each ticket started and was done (from GitHub), and Claude's estimate.
+
+    @staticmethod
+    def timed_issue(number, state="OPEN", labeled=(), closed_at=None, prs=(), labels=()):
+        """A sub-issue with the times GitHub sends: labeled is a list of (label, time) events."""
+        return {"number": number, "title": f"Ticket {number}", "state": state, "closedAt": closed_at,
+                "repository": {"nameWithOwner": "lcguid/agent-skills"},
+                "labels": {"nodes": [{"name": n} for n in labels]},
+                "timelineItems": {"nodes": [{"createdAt": at, "label": {"name": name}} for name, at in labeled]},
+                "closedByPullRequestsReferences": {"nodes": list(prs)}}
+
+    @staticmethod
+    def pull(number, state="OPEN", draft=False, decision=None, merged_at=None, repo="lcguid/agent-skills"):
+        return {"number": number, "state": state, "isDraft": draft, "reviewDecision": decision,
+                "mergedAt": merged_at, "repository": {"nameWithOwner": repo}}
+
+    def estimate(self, *args):
+        """Claude's estimate command; return the finished process, so a test reads its refusal too."""
+        return subprocess.run([sys.executable, "-I", CLI, "estimate", "--review", self.review, *args],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+
+    def set_estimate(self, payload, token=None):
+        return self.post(f"/api/tickets/estimate?t={self.claude if token is None else token}", payload)
+
+    def test_each_ticket_shows_when_it_started_and_when_it_was_done_as_github_says(self):
+        self.gh_answers(
+            self.timed_issue(10),
+            self.timed_issue(11, labels=["in-progress"], labeled=[("enhancement", "2026-12-27T03:00:00Z"),
+                                                                  ("in-progress", "2026-12-27T04:01:31Z")]),
+            self.timed_issue(12, state="CLOSED", closed_at="2026-12-27T05:04:28Z",
+                             labeled=[("in-progress", "2026-12-27T04:02:05Z")],
+                             prs=[self.pull(60, "CLOSED"), self.pull(62, "MERGED", merged_at="2026-12-27T05:04:26Z")]),
+            self.timed_issue(13, state="CLOSED", closed_at="2026-12-27T06:00:00Z"))
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        self.assertEqual([(t["number"], t["started"], t["done"]) for t in shown],
+                         [(10, None, None), (11, "2026-12-27T04:01:31Z", None),
+                          (12, "2026-12-27T04:02:05Z", "2026-12-27T05:04:26Z"),   # the merge, not the close
+                          (13, None, "2026-12-27T06:00:00Z")])
+        self.assertEqual([t["estimate"] for t in shown], [None] * 4)   # Claude has set none
+
+    def test_the_last_time_a_ticket_got_the_in_progress_label_is_when_it_started(self):
+        self.gh_answers(self.timed_issue(10, labeled=[("in-progress", "2026-12-20T10:00:00Z"),
+                                                      ("in-progress", "2026-12-27T09:30:00Z")]))
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        self.assertEqual(shown[0]["started"], "2026-12-27T09:30:00Z")
+
+    def test_a_time_from_github_that_is_not_a_plain_utc_time_is_dropped(self):
+        self.gh_answers(self.timed_issue(10, state="CLOSED", closed_at="<script>",
+                                         labeled=[("in-progress", "yesterday"), ("in-progress", 5)]),
+                        {**self.timed_issue(11), "timelineItems": "not a list"})
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        self.assertEqual([(t["number"], t["started"], t["done"]) for t in shown], [(10, None, None), (11, None, None)])
+
+    def test_claudes_estimate_command_sets_changes_and_clears_the_estimate_of_one_ticket(self):
+        self.gh_answers(self.timed_issue(10), self.timed_issue(11))
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "9", env=self.env)
+        self.tickets_when(lambda t: t["list"] is not None)
+        out = self.estimate("--ticket", "10", "--at", "2030-01-01T10:00:00+01:00")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        shown = {t["number"]: t for t in json.loads(out.stdout)["list"]}   # it prints the tickets
+        self.assertEqual((shown[10]["estimate"], shown[11]["estimate"]), ("2030-01-01T09:00:00Z", None))
+        ana = self.invite("Ana")
+        self.assertEqual(self.tickets(ana)["list"][0]["estimate"], "2030-01-01T09:00:00Z")   # every reader sees it
+        before = time.time()
+        self.assertEqual(self.estimate("--ticket", "10", "--in", "1h30m").returncode, 0)
+        at = self.tickets()["list"][0]["estimate"]
+        seconds = calendar.timegm(time.strptime(at, "%Y-%m-%dT%H:%M:%SZ")) - before
+        self.assertLess(abs(seconds - 5400), 60)
+        self.assertEqual(self.estimate("--ticket", "10", "--clear").returncode, 0)
+        self.assertIsNone(self.tickets()["list"][0]["estimate"])
+
+    def test_an_estimate_stays_through_each_refresh_and_a_failed_one(self):
+        self.gh_answers(self.timed_issue(10))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] is not None)
+        self.assertEqual(self.set_estimate({"repo": "lcguid/agent-skills", "ticket": 10,
+                                            "at": "2030-01-01T09:00:00Z"})[0], 200)
+        self.gh_fails()
+        shown = self.tickets_when(lambda t: t["error"] is not None)
+        self.assertEqual(shown["list"][0]["estimate"], "2030-01-01T09:00:00Z")
+
+    def test_a_ticket_past_its_estimate_and_not_done_is_late(self):
+        self.gh_answers(self.timed_issue(10), self.timed_issue(11), self.timed_issue(12),
+                        self.timed_issue(13, state="CLOSED", closed_at="2026-12-27T06:00:00Z"))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] is not None)
+        for ticket, at in [(10, "2020-01-01T09:00:00Z"), (11, "2099-01-01T09:00:00Z"), (13, "2020-01-01T09:00:00Z")]:
+            self.assertEqual(self.set_estimate({"repo": "lcguid/agent-skills", "ticket": ticket, "at": at})[0], 200)
+        shown = self.tickets()["list"]
+        self.assertEqual([(t["number"], t["late"]) for t in shown], [(10, True), (11, False), (12, False), (13, False)])
+
+    def test_a_bad_estimate_is_refused_and_changes_nothing(self):
+        self.gh_answers(self.timed_issue(10))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] is not None)
+        good = {"repo": "lcguid/agent-skills", "ticket": 10, "at": "2030-01-01T09:00:00Z"}
+        for change in [{"at": "tomorrow"}, {"at": "2030-01-01T09:00:00"}, {"at": 5}, {"at": ""},
+                       {"ticket": "10"}, {"ticket": 0}, {"ticket": True}, {"repo": "-x/y"}, {"repo": None}]:
+            with self.subTest(change):
+                status, body = self.set_estimate({**good, **change})
+                self.assertEqual(status, 400)
+                self.assertTrue(body)
+        self.assertIsNone(self.tickets()["list"][0]["estimate"])
+        self.assertIn("time", self.set_estimate({**good, "at": "tomorrow"})[1])
+
+    def test_the_estimate_command_needs_a_linked_spec_issue_and_one_time(self):
+        out = self.estimate("--ticket", "10", "--in", "2h")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Link the spec issue", out.stderr)
+        self.link_spec()
+        for args in [("--ticket", "10"), ("--ticket", "10", "--in", "soon"),
+                     ("--ticket", "10", "--in", "2h", "--clear")]:
+            with self.subTest(args):
+                self.assertNotEqual(self.estimate(*args).returncode, 0)
+
+    def test_only_claude_sets_an_estimate(self):
+        self.gh_answers(self.timed_issue(10))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] is not None)
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.set_estimate({"repo": "lcguid/agent-skills", "ticket": 10,
+                                              "at": "2030-01-01T09:00:00Z"}, token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertIsNone(self.tickets()["list"][0]["estimate"])
+        self.assertIn("estimate_tickets", self.state(self.claude)["can"])
+        self.assertNotIn("estimate_tickets", self.state(self.leader)["can"])
+
+    def test_a_ticket_whose_pull_request_waits_for_the_leaders_approval_is_marked(self):
+        self.gh_answers(self.timed_issue(10, prs=[self.pull(61)]),
+                        self.timed_issue(11, prs=[self.pull(62, draft=True)]),
+                        self.timed_issue(12, prs=[self.pull(63, decision="APPROVED")]),
+                        self.timed_issue(13, prs=[self.pull(64, decision="REVIEW_REQUIRED")]),
+                        self.timed_issue(14, state="CLOSED", prs=[self.pull(65, "MERGED", merged_at="2026-12-27T06:00:00Z")]),
+                        self.timed_issue(15, prs=[self.pull(66, "CLOSED")]),
+                        self.timed_issue(16, prs=[self.pull(67, repo="evil/../x")]),
+                        self.timed_issue(17, prs=[{**self.pull(68), "number": "68"}]))
+        self.link_spec()
+        shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
+        self.assertEqual([(t["number"], t["needs_approval"]) for t in shown], [
+            (10, {"number": 61, "url": "https://github.com/lcguid/agent-skills/pull/61"}),
+            (11, None), (12, None),
+            (13, {"number": 64, "url": "https://github.com/lcguid/agent-skills/pull/64"}),
+            (14, None), (15, None), (16, None), (17, None)])
+
+    # Claude's status in the top bar: Waiting for you (a reason, an optional link), Working, or none.
+
+    def status_of(self, token=None):
+        return self.workflow(token)["status"]
+
+    def set_status(self, payload, token=None):
+        return self.post(f"/api/status?t={self.claude if token is None else token}", payload)
+
+    def status_command(self, *args):
+        return subprocess.run([sys.executable, "-I", CLI, "status", "--review", self.review, *args],
+                              env=self.env, capture_output=True, text=True, timeout=30)
+
+    def test_a_new_review_has_no_status(self):
+        self.assertIsNone(self.status_of())
+
+    def test_claudes_status_command_sets_waiting_for_you_working_or_nothing_and_every_reader_sees_it(self):
+        out = self.status_command("--waiting", "Approve PR #61", "--link", "https://github.com/lcguid/agent-skills/pull/61")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        printed = json.loads(out.stdout)
+        self.assertEqual((printed["kind"], printed["text"], printed["link"]),
+                         ("waiting", "Approve PR #61", "https://github.com/lcguid/agent-skills/pull/61"))
+        self.assertTrue(printed["at"].endswith("Z"))
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, ana]:
+            self.assertEqual(self.status_of(token), printed)
+        out = self.status_command("--working", "Building #54 and #55")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        shown = self.status_of()
+        self.assertEqual((shown["kind"], shown["text"], "link" in shown), ("working", "Building #54 and #55", False))
+        self.assertEqual(self.status_command("--waiting", "  Type /to-tickets 51  ").returncode, 0)
+        self.assertEqual(self.status_of()["text"], "Type /to-tickets 51")
+        out = self.status_command("--clear")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIsNone(self.status_of())
+        self.assertIsNone(json.loads(self.status_command().stdout))   # without options it prints the status
+
+    def test_a_bad_status_is_refused_and_changes_nothing(self):
+        self.set_status({"kind": "working", "text": "Building #54"})
+        before = self.status_of()
+        for payload in [{"kind": "busy", "text": "x"}, {"kind": "waiting"}, {"kind": "waiting", "text": " "},
+                        {"kind": "waiting", "text": "Two\nlines"}, {"kind": "waiting", "text": "x" * 301},
+                        {"kind": "waiting", "text": "x", "link": "javascript:alert(1)"},
+                        {"kind": "waiting", "text": "x", "link": "http://example.com"},
+                        {"kind": "waiting", "text": "x", "link": "https://exa mple.com"},
+                        {"kind": "waiting", "text": "x", "link": 5},
+                        {"kind": "working", "text": "x", "link": "https://github.com/"}, {}]:
+            with self.subTest(payload):
+                status, body = self.set_status(payload)
+                self.assertEqual(status, 400)
+                self.assertTrue(body)
+        self.assertEqual(self.status_of(), before)
+
+    def test_the_status_still_changes_after_the_review_is_finished(self):
+        self.publish_questions(self.question())
+        self.assertEqual(self.finish_request()[0], 200)
+        self.assertEqual(self.set_status({"kind": "waiting", "text": "Type /to-tickets 42"})[0], 200)
+        self.assertEqual(self.status_of()["text"], "Type /to-tickets 42")
+
+    def test_only_claude_sets_the_status(self):
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.set_status({"kind": "working", "text": "x"}, token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertIsNone(self.status_of())
+        self.assertIn("set_status", self.state(self.claude)["can"])
+        self.assertNotIn("set_status", self.state(self.leader)["can"])
+
     # The end of a review: Claude's finish command writes the spec issue with gh, and the page shows the next step.
 
     SPEC = "## Problem Statement\n\nReports are hard to share.\n\n## User Stories\n\n1. As the leader, I want CSV.\n"
@@ -2521,6 +2739,8 @@ class ReviewServer(unittest.TestCase):
         "prepare the next step": {"leader"},
         "stop waiting for the next step": {"leader"},
         "read the tickets": {"leader", "claude", "invited"},
+        "set a ticket estimate": {"claude"},
+        "set Claude's status": {"claude"},
         "submit": {"leader"},   # a submit is accepted once per round
         "finish the review": {"claude"},   # after the writes above: a finished review takes none of them
         # Last: once linked, the timer refreshes the tickets in the background, so the leader's view
@@ -2596,6 +2816,9 @@ class ReviewServer(unittest.TestCase):
                 "prepare the next step": lambda: self.prepare("spec", token=token),
                 "stop waiting for the next step": lambda: self.post(f"/api/workflow/stop?t={token}", {"step": "spec"}),
                 "read the tickets": lambda: self.get(f"/api/tickets?t={token}"),
+                "set a ticket estimate": lambda: self.set_estimate(
+                    {"repo": "lcguid/agent-skills", "ticket": 10, "at": "2030-01-01T09:00:00Z"}, token=token),
+                "set Claude's status": lambda: self.set_status({"kind": "working", "text": next(names)}, token=token),
                 "link the spec issue": lambda: self.link_spec(token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "finish the review": lambda: self.finish_request(token=token),

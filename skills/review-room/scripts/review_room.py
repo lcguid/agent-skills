@@ -80,6 +80,8 @@ PERMISSIONS = {
     "set_workflow": ({"claude"}, "Only Claude sets the workflow step, its checklist, and the command to type."),
     "prepare_step": ({"leader"}, "Only the leader asks Claude to prepare the next step, or stops waiting for it."),
     "link_tickets": ({"claude"}, "Only Claude links the spec issue whose tickets the Workflow tab lists."),
+    "estimate_tickets": ({"claude"}, "Only Claude sets when a ticket should be done."),
+    "set_status": ({"claude"}, "Only Claude says that it waits for the leader, or what it is doing."),
     "finish": ({"claude"}, "Only Claude finishes a review, when the leader asks. It writes the spec issue."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
@@ -608,10 +610,15 @@ def already_finished(finished):
     return f"This review is already finished. Its result is the spec issue {finished['url']}."
 
 
+def tickets_page(state):
+    """The tickets as every reader sees them, with Claude's estimates and which ones are late now."""
+    return tickets.view(state.get("tickets"), state.get("estimates"), now())
+
+
 def workflow_page(state):
-    """The workflow bar and the Workflow tab: the step, the tickets, and the end of the review."""
-    return {**workflow.view(workflow_of(state)), "tickets": tickets.view(state.get("tickets")),
-            "finished": finished_view(state)}
+    """The workflow bar and the Workflow tab: the step, the tickets, the end of the review, and Claude's status."""
+    return {**workflow.view(workflow_of(state)), "tickets": tickets_page(state),
+            "finished": finished_view(state), "status": state.get("status")}
 
 
 def track_tickets(review, wake):
@@ -822,7 +829,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/tickets":
             with LOCK:
                 state = load(self.review)
-            return self.send(200, json.dumps(tickets.view(state.get("tickets"))), "application/json")
+            return self.send(200, json.dumps(tickets_page(state)), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -900,6 +907,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.step_ready(person, payload)
         if url.path == "/api/tickets":
             return self.link_tickets(person, payload)
+        if url.path == "/api/tickets/estimate":
+            return self.estimate_ticket(person, payload)
+        if url.path == "/api/status":
+            return self.set_status(person, payload)
         if url.path == "/api/finish":
             return self.finish_review(person, payload)
         if url.path == "/api/workflow/stop":
@@ -1089,9 +1100,42 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             state["tickets"] = tickets.link(state.get("tickets"), payload["repo"], payload["spec"])
             save(self.review, state)
-            shown = tickets.view(state["tickets"])
+            shown = tickets_page(state)
         self.wake_tracker.set()
         return self.send(200, json.dumps(shown), "application/json")
+
+    def estimate_ticket(self, person, payload):
+        """Claude sets when a ticket should be done, or clears it with "at": null. It is kept apart from the
+        list that the tracker reads from GitHub, so every refresh keeps it."""
+        if not self.allowed(person, "estimate_tickets"):
+            return None
+        problem = tickets.estimate_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        key = tickets.estimate_key(payload["repo"], payload["ticket"])
+        with LOCK:
+            state = load(self.review)
+            estimates = state.setdefault("estimates", {})
+            if payload.get("at") is None:
+                estimates.pop(key, None)
+            else:
+                estimates[key] = tickets.utc(payload["at"])
+            save(self.review, state)
+            shown = tickets_page(state)
+        return self.send(200, json.dumps(shown), "application/json")
+
+    def set_status(self, person, payload):
+        """Claude's status in the top bar: Waiting for you (a reason and maybe a link), Working, or none."""
+        if not self.allowed(person, "set_status"):
+            return None
+        problem = workflow.status_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            state["status"] = workflow.status(payload, now())
+            save(self.review, state)
+        return self.send(200, json.dumps(state["status"]), "application/json")
 
     def finish_review(self, person, payload):
         """Claude ends the review after it wrote the spec issue: the review keeps the issue, takes no new
@@ -1589,6 +1633,53 @@ def cmd_tickets(args):
     call(args.review, "claude", "/api/tickets")
 
 
+DURATION_RE = re.compile(r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?")
+
+
+def duration_s(text):
+    """Seconds in a duration such as "90m", "2h" or "1d4h"; None when it is not one."""
+    match = DURATION_RE.fullmatch(text.strip())
+    if not match or not any(match.groups()):
+        return None
+    days, hours, minutes = (int(g or 0) for g in match.groups())
+    return ((days * 24 + hours) * 60 + minutes) * 60
+
+
+def cmd_estimate(args):
+    """Set when a ticket of the linked spec issue should be done (--at a time, or --in a duration from now),
+    or clear it; then print the tickets as the page shows them."""
+    linked = json.loads(request(args.review, "claude", "/api/tickets"))
+    if not linked["linked"]:
+        sys.exit("Link the spec issue first, with the tickets command.")
+    at = args.at
+    if args.within is not None:
+        seconds = duration_s(args.within)
+        if seconds is None:
+            sys.exit("--in must be a duration such as 90m, 2h or 1d4h.")
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+    request(args.review, "claude", "/api/tickets/estimate", {"repo": linked["repo"], "ticket": args.ticket, "at": at})
+    call(args.review, "claude", "/api/tickets")
+
+
+def cmd_status(args):
+    """Set Claude's status in the top bar, or clear it; then print the status (null when there is none)."""
+    if args.waiting is not None:
+        payload = {"kind": "waiting", "text": args.waiting}
+        if args.link:
+            payload["link"] = args.link
+    elif args.working is not None:
+        payload = {"kind": "working", "text": args.working}
+    elif args.clear:
+        payload = {"kind": None}
+    else:
+        payload = None
+    if args.link and args.waiting is None:
+        sys.exit("--link goes with --waiting: the page where the leader acts.")
+    if payload is not None:
+        request(args.review, "claude", "/api/status", payload)
+    print(json.dumps(json.loads(request(args.review, "claude", "/api/workflow"))["status"], ensure_ascii=False))
+
+
 def cmd_finish(args):
     """End the review: write the spec issue with gh, record it on the page, and link its tickets.
 
@@ -1742,6 +1833,25 @@ def main(argv=None):
     p.add_argument("--repo", help="the GitHub repository of the spec issue, as owner/name")
     p.add_argument("--spec", type=int, help="the number of the spec issue, for example 9")
     p.set_defaults(func=cmd_tickets)
+    p = sub.add_parser("estimate", help="set when a ticket should be done, or clear it; print the tickets as "
+                                       "JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--ticket", type=int, required=True, help="the number of the ticket, for example 54")
+    when = p.add_mutually_exclusive_group(required=True)
+    when.add_argument("--at", help="a time with its zone, for example 2026-12-27T15:30:00Z")
+    when.add_argument("--in", dest="within", metavar="DURATION", help="a duration from now: 90m, 2h or 1d4h")
+    when.add_argument("--clear", action="store_true", help="the ticket has no estimate")
+    p.set_defaults(func=cmd_estimate)
+    p = sub.add_parser("status", help="show in the top bar that you wait for the leader, or what you are doing, "
+                                     "or clear it; print the status as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    kind = p.add_mutually_exclusive_group()
+    kind.add_argument("--waiting", metavar="REASON", help="Waiting for you: what the leader must do, for example "
+                                                          "\"Approve PR #61\"")
+    kind.add_argument("--working", metavar="WHAT", help="Working: what you do now, for example \"Building #54\"")
+    kind.add_argument("--clear", action="store_true", help="show no status")
+    p.add_argument("--link", help="with --waiting: the https:// page where the leader acts")
+    p.set_defaults(func=cmd_status)
     p = sub.add_parser("finish", help="end the review: write the spec issue with gh, and show the next step "
                                       "on the page (Claude's command; only when the leader asks)")
     p.add_argument("--review", required=True)

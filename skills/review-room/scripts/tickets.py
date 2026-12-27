@@ -5,6 +5,7 @@ Python 3, standard library only. The server runs fetch() on a timer, off the req
 last good list. Everything `gh` prints is untrusted text: this module keeps only the fields it checks,
 and builds every link itself from the checked repository and number.
 """
+import datetime
 import json
 import re
 import shutil
@@ -20,15 +21,21 @@ IN_PROGRESS_LABEL = "in-progress"   # the label that ship-it puts on a claimed t
 # The state of a ticket, and what the page calls it. The first rule that holds decides (see state_of).
 STATES = {"open": "Open", "in_progress": "In progress", "pr_open": "PR open", "merged": "Merged",
           "closed": "Closed"}
+DONE_STATES = {"merged", "closed"}   # a ticket in one of these states is done
+# A time as GitHub sends it, in UTC. A time in any other form is dropped.
+TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       subIssues(first: %d) {
         nodes {
-          number title state
+          number title state closedAt
           repository { nameWithOwner }
           labels(first: 30) { nodes { name } }
-          closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { state } }
+          timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } }
+          closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+            nodes { number state isDraft reviewDecision mergedAt repository { nameWithOwner } }
+          }
         }
       }
     }
@@ -58,6 +65,14 @@ def issue_url(repo, number):
     return f"https://github.com/{repo}/issues/{number}"
 
 
+def pull_url(repo, number):
+    return f"https://github.com/{repo}/pull/{number}"
+
+
+def time_ok(value):
+    return isinstance(value, str) and TIME_RE.fullmatch(value) is not None
+
+
 def command(repo, spec):
     """The `gh` call as an argument list, never a shell line. The owner and name go as raw strings (-f);
     only the number goes as a typed value (-F)."""
@@ -72,9 +87,15 @@ def clean(text, limit):
     return line[:limit]
 
 
+def nodes_of(node, field):
+    """The objects in a list field of GitHub's answer; anything else counts as none."""
+    box = node.get(field)
+    nodes = box.get("nodes") if isinstance(box, dict) else None
+    return [n for n in nodes if isinstance(n, dict)] if isinstance(nodes, list) else []
+
+
 def state_of(node):
-    states = {pr.get("state") for pr in (node.get("closedByPullRequestsReferences") or {}).get("nodes") or []
-              if isinstance(pr, dict)}
+    states = {pr.get("state") for pr in nodes_of(node, "closedByPullRequestsReferences")}
     labels = {label.get("name") for label in (node.get("labels") or {}).get("nodes") or []
               if isinstance(label, dict)}
     if "MERGED" in states:
@@ -88,6 +109,35 @@ def state_of(node):
     return "open"
 
 
+def started_at(node):
+    """When the ticket last got the in-progress label, or None."""
+    times = [e.get("createdAt") for e in nodes_of(node, "timelineItems")
+             if isinstance(e.get("label"), dict) and e["label"].get("name") == IN_PROGRESS_LABEL and time_ok(e.get("createdAt"))]
+    return max(times, default=None)
+
+
+def done_at(node, state):
+    """When the ticket was done: its pull request merged, or else the issue closed. None while it is not done."""
+    if state == "merged":
+        return max((pr.get("mergedAt") for pr in nodes_of(node, "closedByPullRequestsReferences")
+                    if pr.get("state") == "MERGED" and time_ok(pr.get("mergedAt"))), default=None)
+    if state == "closed" and time_ok(node.get("closedAt")):
+        return node["closedAt"]
+    return None
+
+
+def needs_approval(node, state):
+    """The open pull request that waits for the leader's approval (not a draft, not approved yet), or None."""
+    if state != "pr_open":
+        return None
+    for pr in nodes_of(node, "closedByPullRequestsReferences"):
+        repo = (pr.get("repository") or {}).get("nameWithOwner")
+        if (pr.get("state") == "OPEN" and pr.get("isDraft") is False and pr.get("reviewDecision") != "APPROVED"
+                and spec_ok(pr.get("number")) and repo_ok(repo)):
+            return {"number": pr["number"], "url": pull_url(repo, pr["number"])}
+    return None
+
+
 def ticket(node):
     """One sub-issue as the page shows it, or None if its fields are not what GitHub sends."""
     if not isinstance(node, dict):
@@ -98,7 +148,8 @@ def ticket(node):
         return None
     state = state_of(node)
     return {"number": number, "repo": repo, "title": clean(title, MAX_TITLE), "state": state,
-            "state_name": STATES[state], "url": issue_url(repo, number)}
+            "state_name": STATES[state], "url": issue_url(repo, number), "started": started_at(node),
+            "done": done_at(node, state), "needs_approval": needs_approval(node, state)}
 
 
 def parse(text):
@@ -160,11 +211,48 @@ def record(tracker, result, at):
         tracker.update(error=error, failed=at)
 
 
-def view(tracker):
-    """What every reader of the Workflow tab receives."""
+def estimate_key(repo, number):
+    return f"{repo}#{number}"
+
+
+def estimate_problem(payload):
+    """Why Claude's estimate for a ticket is not usable, or None. "at" is a time with its zone, or null to clear."""
+    if not repo_ok(payload.get("repo")):
+        return "\"repo\" must be the GitHub repository of the ticket, as owner/name."
+    if not spec_ok(payload.get("ticket")):
+        return "\"ticket\" must be the number of the ticket, for example 54."
+    if payload.get("at") is not None and utc(payload["at"]) is None:
+        return ("\"at\" must be a time with its zone, for example \"2026-12-27T15:30:00Z\" or "
+                "\"2026-12-27T16:30:00+01:00\", or null to clear the estimate.")
+    return None
+
+
+def utc(text):
+    """An ISO 8601 time with its zone, as a UTC time in GitHub's form; None when it is not one."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        at = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        return None
+    return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def with_times(ticket, estimates, now):
+    """A ticket with Claude's estimate, and "late" when the estimate is past and the ticket is not done."""
+    estimate = (estimates or {}).get(estimate_key(ticket["repo"], ticket["number"]))
+    late = bool(estimate) and ticket["state"] not in DONE_STATES and estimate < now
+    return {"started": None, "done": None, "needs_approval": None, **ticket, "estimate": estimate, "late": late}
+
+
+def view(tracker, estimates=None, now=""):
+    """What every reader of the Workflow tab receives. now is the time in GitHub's form, for "late"."""
     if not tracker:
         return {"linked": False}
+    shown = tracker["list"] if tracker["list"] is None else [with_times(t, estimates, now) for t in tracker["list"]]
     return {"linked": True, "repo": tracker["repo"], "spec": tracker["spec"],
             "spec_url": issue_url(tracker["repo"], tracker["spec"]),
-            "list": tracker["list"], "updated": tracker["updated"],
+            "list": shown, "updated": tracker["updated"],
             "error": tracker["error"], "failed": tracker["failed"]}
