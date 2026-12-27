@@ -632,6 +632,34 @@ def picture_problem(diagram, picture_id):
     return diagrams.diagram_problem({"id": picture_id, **diagram})
 
 
+def picture_target(state, payload):
+    """The question card and the Show me request (or None) that a picture from Claude names, as
+    (question, request, None); or (None, None, (status, why)) when the picture cannot go there.
+    A picture answers a request on a card of the latest round, or comes unasked with "question"."""
+    question = payload.get("question")
+    request = None
+    if "request" in payload:
+        request = next((r for r in state.get("show_me", []) if r["id"] == payload["request"]), None)
+        if request is None:
+            return None, None, (404, f"There is no Show me request {payload['request']!r}.")
+        if question is not None and question != request["question"]:
+            return None, None, (400, f"Request {request['id']} is on question {request['question']!r}, "
+                                     f"not {question!r}. Give one of them.")
+        question = request["question"]
+    latest = latest_round(state)
+    if question_card(latest, question) is None:
+        return None, None, (400, f"Name a \"request\" or a \"question\": there is no question card "
+                                 f"{question!r} in round {latest['number']}.")
+    if request is not None:
+        if request["choice"] != "diagram":
+            return None, None, (409, f"Request {request['id']} asks for {request['choice']!r} (a mockup), "
+                                     "not a diagram.")
+        if any(p["request"] == request["id"] for p in state.get("pictures", [])):
+            return None, None, (409, f"Request {request['id']} is already answered. Add another diagram "
+                                     "to the card with \"question\".")
+    return question, request, None
+
+
 def chat_view(messages):
     """The chat as the page reads it: a proposed drawing also holds the drawing that the leader sees."""
     return [dict(m, proposal=dict(m["proposal"], blocks=with_drawings(m["proposal"]["blocks"], f"p-{m['id']}-")))
@@ -1625,27 +1653,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, problem)
             pictures = state.setdefault("pictures", [])
             picture_id = f"p{len(pictures) + 1}"
-            question = payload.get("question")
-            request = None
-            if "request" in payload:
-                request = next((r for r in state.get("show_me", []) if r["id"] == payload["request"]), None)
-                if request is None:
-                    return self.send(404, f"There is no Show me request {payload['request']!r}.")
-                if question is not None and question != request["question"]:
-                    return self.send(400, f"Request {request['id']} is on question {request['question']!r}, "
-                                          f"not {question!r}. Give one of them.")
-                question = request["question"]
+            question, request, refused = picture_target(state, payload)
+            if refused:
+                return self.send(*refused)
             latest = latest_round(state)
-            if question_card(latest, question) is None:
-                return self.send(400, f"Name a \"request\" or a \"question\": there is no question card "
-                                      f"{question!r} in round {latest['number']}.")
-            if request is not None:
-                if request["choice"] != "diagram":
-                    return self.send(409, f"Request {request['id']} asks for {request['choice']!r} (a mockup), "
-                                          "not a diagram.")
-                if any(p["request"] == request["id"] for p in pictures):
-                    return self.send(409, f"Request {request['id']} is already answered. Add another diagram "
-                                          "to the card with \"question\".")
             problem = picture_problem(payload.get("diagram"), picture_id)
             if problem:
                 return self.send(400, problem)
