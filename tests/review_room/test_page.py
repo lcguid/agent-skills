@@ -181,15 +181,18 @@ class ReviewPage(unittest.TestCase):
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["round"]), ("submit", 1))
 
-    def test_a_page_opened_before_a_republish_shows_a_reload_bar(self):
-        self.assertFalse(self.page("document.body.textContent.indexOf('Reload') >= 0"))
+    def test_a_page_with_an_unsent_comment_shows_a_reload_bar_after_a_republish(self):
+        self.assertFalse(self.page("document.body.textContent.indexOf('Show it now') >= 0"))
+        self.page("marker('us-2').click(); true")
+        self.wait("!!document.querySelector('#composer textarea')")
+        self.page("document.querySelector('#composer textarea').value = 'Half a thought'; true")
         self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
             {"id": "stories", "type": "section", "title": "User stories", "blocks": [
                 {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."}]}]})
         bar = self.wait("(function () { var b = Array.from(document.querySelectorAll('[role=status]')).find("
                         "function (n) { return n.textContent.indexOf('round 2') >= 0; }); return b && b.textContent; })()")
-        self.assertIn("Reload", bar)
-        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)   # the old round stays until a reload
+        self.assertIn("Show it now", bar)
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)   # the old round stays while the reader writes
 
     def test_after_a_reload_the_next_round_shows_what_changed_and_marks_new_items(self):
         self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
