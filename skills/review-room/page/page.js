@@ -46,8 +46,9 @@
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
   // The names of the text fields of a block, as a question card and a proposed change show them.
-  var FIELD_NAMES = { title: 'Title', text: 'Text', problem: 'The problem', decide: 'What you decide',
-                      why: 'Why it matters' };
+  var FIELD_NAMES = { title: 'Title', text: 'Text', context: 'Context', changes: 'What your pick changes',
+                      problem: 'The problem', decide: 'What you decide', why: 'Why it matters' };
+  var CARD_NAMES = { problem: 'Problem', decide: 'You decide' };   // the shorter names on a card of an older round
   // The rating scales, with what each one measures and the anchor word of each score: scales.js.
   var SCALES = window.REVIEW_ROOM_SCALES || [];
   var LETTERS = 'ABCDEFGHI';   // an option's letter; the number keys 1-9 pick the option with that place
@@ -632,7 +633,17 @@
     return foot;
   }
 
-  // A question card: the state and the importance, the question, its context, and the lettered options.
+  // Named texts of a question card, as a list of a name and its text each.
+  function cardTexts(fields, card, kind) {
+    var list = el('dl', 'context' + (kind ? ' ' + kind : ''));
+    fields.forEach(function (f) {
+      list.appendChild(el('dt', null, CARD_NAMES[f] || FIELD_NAMES[f]));
+      list.appendChild(el('dd', 'say', card[f]));
+    });
+    return list;
+  }
+
+  // A question card: the state and the importance, the question with its texts, and the lettered options.
   function renderQuestion(card) {
     var u = unit('div', card), node = u.node, body = u.body;
     node.tabIndex = -1;   // "Next open question" and the keys move the focus here
@@ -643,13 +654,16 @@
     head.appendChild(importance);
     body.appendChild(head);
     markNew(node, card, head);
-    body.appendChild(el('h3', 'say', card.title));
-    var context = el('dl', 'context');
-    [['problem', 'Problem'], ['decide', 'You decide'], ['why', 'Why it matters']].forEach(function (f) {
-      context.appendChild(el('dt', null, f[1]));
-      context.appendChild(el('dd', 'say', card[f[0]]));
-    });
-    body.appendChild(context);
+    // A card opens with its context, then the question, then what the pick changes. A card of an older
+    // round has no context: it shows the question, then its problem, what you decide and why it matters.
+    if (card.context) {
+      body.appendChild(cardTexts(['context'], card, 'stacked'));
+      body.appendChild(el('h3', 'say', card.title));
+      body.appendChild(cardTexts(['changes'], card, 'stacked'));
+    } else {
+      body.appendChild(el('h3', 'say', card.title));
+      body.appendChild(cardTexts(['problem', 'decide', 'why'], card));
+    }
     var options = el('div', 'options');
     options.setAttribute('role', can.pick ? 'radiogroup' : 'group');
     options.setAttribute('aria-label', 'Options for: ' + card.title);

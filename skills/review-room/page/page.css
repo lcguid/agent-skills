@@ -358,6 +358,8 @@
     display: grid; grid-template-columns: 8rem minmax(0, 1fr); gap: .25rem .75rem; margin: 0; padding: 0 1rem .75rem; font-size: .9375rem;
     & dt { color: var(--muted); }
     & dd { margin: 0; }
+    /* A context-first card: each name sits above its text, so a long context reads at full width. */
+    &.stacked { grid-template-columns: minmax(0, 1fr); gap: .125rem; & dt { font-size: .8125rem; font-weight: 700; } }
   }
   .options {
     display: grid; gap: .5rem; padding: 0 1rem 1rem;

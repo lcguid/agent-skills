@@ -40,6 +40,10 @@ _Avoid_: Node, element, card (a question card is one kind of block)
 A block that asks the leader one open question, with options, ratings, a recommendation and an importance level.
 _Avoid_: Decision card, poll, prompt
 
+**Context** (of a question card):
+The first part of a question card: where the thing shows up, what happens today, and one concrete example. The question follows as the heading, then "What your pick changes". Cards of older rounds have no context; they have Problem, You decide and Why it matters.
+_Avoid_: Background, problem, intro
+
 **Importance**:
 How much attention a question card needs: Skim, Check, Decide carefully (hard to undo) or Your call (a matter of taste).
 _Avoid_: Priority, severity

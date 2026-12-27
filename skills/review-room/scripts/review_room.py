@@ -37,8 +37,13 @@ TICKETS_EVERY_S = float(os.environ.get("REVIEW_ROOM_TICKETS_S") or 60)       # h
 GH_TIMEOUT_S = float(os.environ.get("REVIEW_ROOM_GH_TIMEOUT_S") or tickets.GH_TIMEOUT_S)
 BLOCK_TYPES = {"section"}     # grows as the page learns new kinds of block
 ITEM_TYPES = {"paragraph", "item", "question", "diagram"}   # the blocks a section holds; each is commentable
-QUESTION_TEXTS = ("title", "problem", "decide", "why")   # title: the question itself
-QUOTABLE = ("title", "text", "caption", "problem", "decide", "why")   # the block fields a comment may quote
+# A question card's texts come in one of two shapes. title is the question itself in both. A card opens with
+# its "context" (where the thing shows, what happens today, one example) and says what the pick "changes".
+# Rounds before context-first cards used "problem", "decide" and "why"; the server still takes that shape.
+CONTEXT_SHAPE = ("context", "changes")
+OLDER_SHAPE = ("problem", "decide", "why")
+QUESTION_TEXTS = ("title",) + CONTEXT_SHAPE + OLDER_SHAPE   # every text a card may hold
+QUOTABLE = ("title", "text", "caption") + CONTEXT_SHAPE + OLDER_SHAPE   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5, alone or with a reason; 5 is best
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 DRAWINGS = ("svg", "mermaid")   # the two kinds of drawing a diagram holds; it holds exactly one
@@ -206,12 +211,25 @@ def rating_ok(rating):
     return is_score(rating)
 
 
+def shape_problem(card):
+    """Why the texts of a question card are not usable, or None. A card uses one shape, and every field of it."""
+    where = f"question {card['id']!r}"
+    new, old = ([field for field in shape if field in card] for shape in (CONTEXT_SHAPE, OLDER_SHAPE))
+    if new and old:
+        return (f"The {where} mixes {', '.join(new)} with {', '.join(old)}. Give \"context\" and \"changes\" "
+                f"only; \"problem\", \"decide\" and \"why\" are the shape of older rounds.")
+    for field in ("title",) + (OLDER_SHAPE if old else CONTEXT_SHAPE):
+        if not filled(card.get(field)):
+            return f"The {where} needs a non-empty text \"{field}\"."
+    return None
+
+
 def question_problem(card):
     """Why a question card is not usable, or None. The page shows every field, so each one is required."""
     where = f"question {card['id']!r}"
-    for field in QUESTION_TEXTS:
-        if not filled(card.get(field)):
-            return f"The {where} needs a non-empty text \"{field}\"."
+    problem = shape_problem(card)
+    if problem:
+        return problem
     options = card.get("options")
     if not isinstance(options, list) or len(options) < 2:
         return f"The {where} needs \"options\": a list of at least two options."
@@ -515,6 +533,12 @@ def proposal_problem(proposal, round_):
         for field in fields:
             if field in change and not filled(change[field]):
                 return f"The new \"{field}\" of block {change['id']!r} must be a non-empty text."
+        if known[change["id"]]["type"] == "question":
+            shape = OLDER_SHAPE if any(field in known[change["id"]] for field in OLDER_SHAPE) else CONTEXT_SHAPE
+            other = [field for field in change if field in QUESTION_TEXTS and field not in ("title",) + shape]
+            if other:
+                return (f"Question {change['id']!r} keeps its shape, so a proposal never mixes the two shapes. "
+                        f"It can change title, {', '.join(shape)}, not {', '.join(other)}.")
         kinds = [kind for kind in DRAWINGS if kind in change]
         if len(kinds) > 1:
             return f"The change of block {change['id']!r} gives both an svg and a mermaid drawing. Give one."
