@@ -3151,10 +3151,19 @@ class ReviewServer(unittest.TestCase):
         request = json.loads(self.show_me()[1])["id"]
         self.post(f"/api/submit?t={self.leader}", {"round": 1})
         self.assertEqual(self.attach(request=request)[0], 201)
+        [picture] = self.pictures()["pictures"]
+        self.assertEqual((picture["round"], picture["after_submit"]), (1, True))   # the page shows it as new in round 2
         self.assertEqual(self.finish_request()[0], 200)
         status, body = self.attach(question="q-format")
         self.assertEqual(status, 409)
         self.assertIn("finished", body)
+
+    def test_the_show_me_command_skips_a_request_whose_card_a_later_round_removed(self):
+        self.publish_questions(self.question(), self.question("q-zone", title="Which time zone ends the month?"))
+        self.show_me(question="q-zone")
+        kept = json.loads(self.show_me()[1])["id"]
+        self.publish_questions()   # round 2 has only q-format
+        self.assertEqual([r["id"] for r in self.show_me_command()["requests"]], [kept])
 
     def test_a_diagram_stays_on_its_card_in_the_next_round_with_the_round_it_was_added_in(self):
         self.publish_questions()

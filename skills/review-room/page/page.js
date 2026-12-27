@@ -46,7 +46,7 @@
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
-  var shown = { requests: [], pictures: [] };   // the Show me requests and the pictures on the cards
+  var showMe = { requests: [], pictures: [] };   // the Show me requests and the pictures on the cards
   var lastPictures = '';
   // What "Show me" can ask for: the button on the card, and the words under it while Claude works.
   var SHOW_ME = [['diagram', 'A diagram', 'a diagram'], ['mockup', 'One mockup', 'one mockup'],
@@ -795,8 +795,8 @@
       if (!node) return;
       var old = node.querySelector(':scope > .pictures');
       if (old) old.remove();
-      var pictures = shown.pictures.filter(function (p) { return p.question === card.id && p.round <= shownRound; });
-      var waiting = shown.requests.filter(function (r) { return r.question === card.id && r.state === 'waiting'; });
+      var pictures = showMe.pictures.filter(function (p) { return p.question === card.id && p.round <= shownRound; });
+      var waiting = showMe.requests.filter(function (r) { return r.question === card.id && r.state === 'waiting'; });
       if (!pictures.length && !waiting.length) return;
       var box = el('div', 'pictures');
       pictures.forEach(function (p) { box.appendChild(renderPicture(p)); });
@@ -816,7 +816,8 @@
   function renderPicture(p) {
     var fig = el('figure', 'picture');
     var who = el('p', 'who');
-    if (p.round === shownRound) who.appendChild(el('span', 'mark', 'New'));
+    // New in the round it came in; a picture added after the submit is new in the next round, where it is read.
+    if (p.round === shownRound || (p.after_submit && p.round === shownRound - 1)) who.appendChild(el('span', 'mark', 'New'));
     var mini = el('span', 'mini', 'C');
     mini.setAttribute('aria-hidden', 'true');
     who.appendChild(mini);
@@ -833,7 +834,7 @@
       var text = JSON.stringify(data);
       if (text === lastPictures) return;
       lastPictures = text;
-      shown = data;
+      showMe = data;
       keep(drawPictures);
     });
   }

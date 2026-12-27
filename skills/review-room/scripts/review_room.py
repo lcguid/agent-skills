@@ -1653,7 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
             picture = {"id": picture_id, "question": question, "request": request and request["id"],
                        **{key: value.strip() for key, value in payload["diagram"].items()},
                        "author": person["name"], "by": link_id(person), "role": person["role"],
-                       "round": latest["number"], "at": now()}
+                       "round": latest["number"], "after_submit": bool(latest.get("submitted")), "at": now()}
             pictures.append(picture)
             save(self.review, state)
         return self.send(201, json.dumps(picture), "application/json")
@@ -1832,7 +1832,10 @@ def cmd_show_me(args):
         if args.request or args.question:
             sys.exit("Give --file with --request or --question, for example: --request s1 --file diagram.json")
         requests = json.loads(request(args.review, "claude", "/api/pictures"))["requests"]
-        print(json.dumps({"requests": [r for r in requests if r["state"] == "waiting"]}, ensure_ascii=False))
+        cards = {b["id"] for section in json.loads(request(args.review, "claude", "/api/state"))["blocks"]
+                 for b in section.get("blocks", []) if b["type"] == "question"}
+        print(json.dumps({"requests": [r for r in requests if r["state"] == "waiting" and r["question"] in cards]},
+                         ensure_ascii=False))
         return None
     if (args.request is None) == (args.question is None):
         sys.exit("Give --request (the Show me request you answer) or --question (a card you show unasked), not both.")

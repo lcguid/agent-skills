@@ -2057,6 +2057,15 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
         self.assertIsNone(self.page(f"{box}.querySelector('.mark')"))
 
+    def test_a_diagram_added_after_the_submit_is_new_in_the_next_round(self):
+        self.open_questions_round()
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})   # setUp published round 1
+        self.attach_diagram("--question", "q-2")
+        self.open_questions_round()   # round 3
+        box = self.pictures_of("q-2")
+        self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
+        self.assertEqual(self.page(f"{box}.querySelector('.mark').textContent"), "New")
+
     def test_an_invited_person_sees_the_diagram_but_has_no_show_me_button(self):
         self.open_questions_round()
         self.attach_diagram("--question", "q-1")
