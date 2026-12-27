@@ -295,7 +295,8 @@
   }
 
   // The marker at the right edge of a block: a count of its comments (blue when one is new to this
-  // reader), or a "+" that shows on hover or focus, when the reader may comment.
+  // reader, sepia when Claude has answered a thread there), or a "+" that shows on hover or focus,
+  // when the reader may comment.
   function drawMarker(node) {
     var gut = node.querySelector(':scope > .gut, :scope > .sec-head > .gut');
     if (!gut) return;
@@ -304,12 +305,14 @@
     var list = commentsOn(id);
     if (list.length) {
       var unread = list.reduce(function (n, c) { return n + unreadIn(c); }, 0);
-      var count = el('button', 'marker' + (unread ? ' unread' : ''));
+      var answered = list.some(function (c) { return c.state === 'answered'; });
+      var count = el('button', 'marker' + (unread ? ' unread' : '') + (answered ? ' answered' : ''));
       count.type = 'button';
       count.appendChild(svgIcon(ICON_COMMENT));
       count.appendChild(document.createTextNode(String(list.length)));
+      var also = (unread ? ', ' + unread + ' new' : '') + (answered ? ', Claude answered' : '');
       count.setAttribute('aria-label', list.length + (list.length === 1 ? ' comment' : ' comments') +
-        (unread ? ', ' + unread + ' new,' : '') + ' on this ' + kind);
+        (also ? also + ',' : '') + ' on this ' + kind);
       count.addEventListener('click', function () { showThreads(id); });
       gut.appendChild(count);
     } else if (can.comment) {
@@ -764,16 +767,29 @@
 
   var STATUS = { included: 'In the final input', not_included: 'Not included' };
 
-  function claudeClass(m) { return m.role === 'claude' ? ' from-claude' : ''; }
+  // A message of a thread is a chat bubble: the reader's own on the right, everyone else's on the
+  // left, and Claude's in sepia.
+  function bubbleClass(m) {
+    return (m.by === myLink ? ' mine' : '') + (m.role === 'claude' ? ' from-claude' : '');
+  }
 
   // A comment and its replies, as the rail shows it.
   function renderComment(c) {
     var card = el('article', 'comment');
     if (c.quote) card.appendChild(el('blockquote', 'quote', c.quote));
-    card.appendChild(renderMessage(c, 'message' + claudeClass(c)));
+    card.appendChild(renderMessage(c, 'message' + bubbleClass(c)));
     if (STATUS[c.status]) card.appendChild(el('p', 'status ' + c.status, STATUS[c.status]));
-    c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply' + claudeClass(r))); });
+    c.replies.forEach(function (r) { card.appendChild(renderMessage(r, 'message reply' + bubbleClass(r))); });
     return card;
+  }
+
+  // Whether Claude has replied to the last message of a thread. The server works it out.
+  var THREAD_STATE = { waiting: 'Waiting for Claude', answered: 'Answered' };
+
+  function stateChip(c) {
+    var chip = el('span', 'thread-state', THREAD_STATE[c.state]);
+    chip.dataset.state = c.state;
+    return chip;
   }
 
   // The reply box of a thread. Text that is not sent yet survives every redraw.
@@ -818,6 +834,7 @@
     var head = el('button', 't-anchor');
     head.type = 'button';
     head.appendChild(el('span', 'where', anchorName(c.block)));
+    if (THREAD_STATE[c.state]) head.appendChild(stateChip(c));
     if (unreadIn(c)) {
       head.appendChild(el('span', 'unread-dot'));
       head.appendChild(el('span', 'sr', ' (new)'));

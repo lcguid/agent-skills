@@ -393,6 +393,13 @@ def visible_comments(state, person):
             for c in comments if shown(c)]
 
 
+def with_thread_state(comments):
+    """Each comment with the state of its thread, worked out from the messages and never stored:
+    "answered" when the last message is Claude's, "waiting" (for Claude) when it is anyone else's."""
+    return [dict(c, state="answered" if (c["replies"] or [c])[-1]["role"] == "claude" else "waiting")
+            for c in comments]
+
+
 def blind_filter(state, person):
     """For a role outside SEES_BLIND_ROUNDS: a test that is true for a record (comment, reply or vote)
     this person receives. They receive what they wrote, and what anyone wrote in a round that is not blind."""
@@ -774,7 +781,7 @@ class Handler(BaseHTTPRequestHandler):
                              "application/json")
         if url.path == "/api/comments":
             with LOCK:
-                comments = visible_comments(load(self.review), person)
+                comments = with_thread_state(visible_comments(load(self.review), person))
             return self.send(200, json.dumps({"comments": comments}), "application/json")
         if url.path == "/api/answers":
             with LOCK:

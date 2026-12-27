@@ -1141,6 +1141,60 @@ class ReviewPage(unittest.TestCase):
         self.wait("document.querySelectorAll('#rail .thread[data-for=\"us-1\"]').length === 2")
         self.assertEqual([c["text"] for c in self.comments()], ["Which browser?", "And phones?"])
 
+    # Conversations: threads are chat bubbles, each with its state, and a marker shows Claude's answer.
+
+    def bubbles(self, block_id):
+        """Each message of the block's thread: its text, whose it is, and the side of the thread it sits on."""
+        return self.page(f"Array.from({self.thread(block_id)}.querySelectorAll('.message')).map(function (m) {{"
+                         " var t = m.closest('.thread').getBoundingClientRect(), r = m.getBoundingClientRect();"
+                         " return [m.querySelector('.said').textContent,"
+                         " m.classList.contains('mine') ? 'mine' : m.classList.contains('from-claude') ? 'claude' : 'other',"
+                         " t.right - r.right < r.left - t.left ? 'right' : 'left']; })")
+
+    def test_threads_are_chat_bubbles_with_the_readers_own_messages_on_the_right(self):
+        self.size(1440)
+        self.wait("document.getElementById('rail').checkVisibility()")
+        ana = self.invite_link("Ana")
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        cid = self.comments()[0]["id"]
+        run("reply", "--review", self.review, "--comment", cid, "--text", "Any current browser.", env=self.env)
+        self.post(f"/api/comments/{cid}/replies?t={ana.split('?t=')[1]}", {"text": "Not on my old phone."})
+        self.wait(f"!!{self.thread('us-1')} && {self.thread('us-1')}.querySelectorAll('.message').length === 3")
+        self.assertEqual(self.bubbles("us-1"), [["Which browser?", "mine", "right"],
+                                                ["Any current browser.", "claude", "left"],
+                                                ["Not on my old phone.", "other", "left"]])
+        self.browser.open(ana)   # the same thread, read by Ana: now her message is on the right
+        self.size(1440)   # a new page may not keep the size, and a narrow page hides the rail in a drawer
+        self.wait("document.getElementById('rail').checkVisibility()")
+        self.wait(f"!!{self.thread('us-1')} && {self.thread('us-1')}.querySelectorAll('.message').length === 3")
+        self.assertEqual(self.bubbles("us-1"), [["Which browser?", "other", "left"],
+                                                ["Any current browser.", "claude", "left"],
+                                                ["Not on my old phone.", "mine", "right"]])
+
+    def test_each_thread_shows_waiting_for_claude_until_claude_replies_then_answered(self):
+        chip = f"{self.thread('us-1')}.querySelector('.thread-state')"
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait(f"!!{self.thread('us-1')} && {chip}.textContent === 'Waiting for Claude'")
+        run("reply", "--review", self.review, "--comment", self.comments()[0]["id"],
+            "--text", "Any current browser.", env=self.env)
+        self.wait(f"{chip}.textContent === 'Answered'")   # without a reload
+        self.assertEqual(self.page(f"{chip}.dataset.state"), "answered")
+
+    def test_a_marker_shows_in_sepia_when_claude_has_answered_on_its_block(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-2", "text": "Who is invited?"})
+        self.wait(f"!!{self.thread('us-2')}")
+        self.assertFalse(self.page(f"{self.marker('us-1')}.classList.contains('answered')"))
+        run("reply", "--review", self.review, "--comment", self.comments()[0]["id"],
+            "--text", "Any current browser.", env=self.env)
+        self.wait(f"{self.marker('us-1')}.classList.contains('answered')")
+        self.assertEqual(self.page(f"{self.marker('us-1')}.getAttribute('aria-label')"),
+                         "1 comment, 1 new, Claude answered, on this item")
+        self.assertFalse(self.page(f"{self.marker('us-2')}.classList.contains('answered')"))
+        sepia = self.page("(function () { var p = document.createElement('span'); p.style.color = 'var(--claude)';"
+                          " document.body.appendChild(p); var c = getComputedStyle(p).color; p.remove(); return c; })()")
+        self.assertEqual(self.page(f"getComputedStyle({self.marker('us-1')}).borderTopColor"), sepia)
+
     def test_the_filters_count_what_needs_the_reader_and_dim_the_rest(self):
         self.open_questions_round(answered=["q-2"])
 
@@ -1178,6 +1232,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_the_top_bar_shows_the_round_its_state_the_step_the_progress_and_the_reviewers(self):
         self.size(1440)
+        self.wait("document.getElementById('rail').checkVisibility()")
         ana = self.invite_link("Ana").split("?t=")[1]
         self.invite_link("Ben")
         self.open_questions_round(answered=["q-2"])
