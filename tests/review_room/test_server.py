@@ -653,6 +653,59 @@ class ReviewServer(unittest.TestCase):
                               {"block": "q-format", "quote": "weakest point of excel", "text": "Why?"})
         self.assertEqual(status, 201)
 
+    # Context-first cards: the context, the question as the title, and what the pick changes.
+
+    def context_question(self, question_id="q-format", **fields):
+        card = {k: v for k, v in self.question(question_id).items() if k not in ("problem", "decide", "why")}
+        return dict(card, context="The export shows on the orders page. Today people copy rows by hand. "
+                                  "For example, Ana pastes 200 rows into Excel every Monday.",
+                    changes="The file that every store opens, and the tools that can read it.", **fields)
+
+    def test_a_context_first_card_is_published_with_its_context_and_what_the_pick_changes(self):
+        self.publish_questions(self.context_question())
+        [card] = self.state(self.leader)["blocks"][0]["blocks"]
+        self.assertEqual(card, self.context_question())
+
+    def test_a_context_first_card_that_misses_a_field_is_rejected_and_names_it(self):
+        for field in ["title", "context", "changes"]:
+            card = self.context_question()
+            del card[field]
+            status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+                {"id": "export", "type": "section", "title": "Export", "blocks": [card]}]})
+            self.assertEqual(status, 400, field)
+            self.assertIn(field, body)
+
+    def test_a_card_with_neither_shape_is_rejected_and_names_the_new_fields(self):
+        card = {k: v for k, v in self.context_question().items() if k not in ("context", "changes")}
+        status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+            {"id": "export", "type": "section", "title": "Export", "blocks": [card]}]})
+        self.assertEqual(status, 400)
+        self.assertIn("context", body)
+
+    def test_a_card_that_mixes_the_old_and_the_new_fields_is_rejected(self):
+        mixed = {"context and problem": self.context_question(problem="People use different tools."),
+                 "changes and why": self.context_question(why="Every import depends on it."),
+                 "old card with context": self.question(context="The export shows on the orders page."),
+                 "old card with changes": self.question(changes="The file that every store opens.")}
+        for name, card in mixed.items():
+            status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": [
+                {"id": "export", "type": "section", "title": "Export", "blocks": [card]}]})
+            self.assertEqual(status, 400, name)
+            self.assertIn("mixes", body, name)
+        self.assertEqual(self.state(self.leader)["blocks"], [])
+
+    def test_a_round_can_hold_an_old_card_and_a_context_first_card(self):
+        self.publish_questions(self.question(), self.context_question("q-name"))
+        cards = self.state(self.leader)["blocks"][0]["blocks"]
+        self.assertEqual(cards, [self.question(), self.context_question("q-name")])
+
+    def test_a_comment_can_quote_the_context_and_what_the_pick_changes(self):
+        self.publish_questions(self.context_question())
+        for quote in ["Ana pastes 200 rows", "tools that can read it"]:
+            status, _ = self.post(f"/api/comments?t={self.leader}",
+                                  {"block": "q-format", "quote": quote, "text": "Why?"})
+            self.assertEqual(status, 201, quote)
+
     # Invited people: a secret link per person, made and revoked by Claude's commands for the leader.
 
     def invite(self, name):
@@ -1563,6 +1616,17 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual([c["text"] for c in self.comments(self.leader)], ["Unclear."])
         self.assertEqual([a["option"] for a in self.answers(self.leader)], ["xlsx"])
         self.assertEqual(self.state(self.leader)["round"], 1)
+
+    def test_a_proposal_changes_the_context_of_a_context_first_card_but_never_mixes_the_shapes(self):
+        self.publish_questions(self.question(), self.context_question("q-name"))
+        message = self.propose({"id": "q-name", "context": "Clearer context.", "changes": "Clearer changes."})
+        self.assertEqual(self.apply(message)[0], 200)
+        self.assertEqual((self.block("q-name")["context"], self.block("q-name")["changes"]),
+                         ("Clearer context.", "Clearer changes."))
+        for change in [{"id": "q-name", "problem": "An old field."}, {"id": "q-format", "context": "A new field."}]:
+            status, body = self.say(self.claude, "A change.", {"blocks": [change]})
+            self.assertEqual(status, 400, change)
+            self.assertIn("mixes", body, change)
 
     def test_a_proposal_cannot_change_an_answer_or_a_decision(self):
         self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
