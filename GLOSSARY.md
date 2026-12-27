@@ -104,6 +104,10 @@ _Avoid_: Question (a question card is a block), comment (a comment waits for the
 Claude's answer to an ask. It shows under the block in a sepia "Claude explains" box, with the ask above it, and in the ask's thread. It explains the document; it does not change it.
 _Avoid_: Reply (a reply answers a comment), answer (the leader's pick answers a question card)
 
+**Show me request**:
+The leader's request to Claude to show one question card as a picture: a diagram, one mockup, or three mockup options. Like an ask, it wakes Claude at once. Claude's picture shows under the card, marked New.
+_Avoid_: Picture request, ask (an ask wants words), improve (Improve this diagram redraws a diagram that exists)
+
 **Final input**:
 The one text that the leader edits from Claude's summary of the comments and sends to Claude with a submit.
 _Avoid_: Feedback, summary (the summary is only its start)

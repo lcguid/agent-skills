@@ -9,7 +9,7 @@ description: Use when a grilling, spec or design-review session starts (offer a 
 
 A review page shows Claude's work — a living document such as a spec draft, explanations, questions and diagrams — in a browser, one page per topic, round by round. The page is served from the leader's own machine. Everything goes through the review server's HTTP interface: the page reads from it, and Claude writes to it with the commands below. Claude never edits the review data files directly.
 
-This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a "Next open question" button in the top bar visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in the comment's thread. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can ask Claude about any block with its Ask button; the ask wakes the Claude session, and Claude's clarification shows under the block in a sepia "Claude explains" box. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The left rail of every page shows the current step of the mattpocock-skills flow (Grill with docs → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
+This version publishes rounds of plain-English sections, paragraphs, list items, question cards and diagrams. Diagrams are hand-drawn SVG first; a graph with more than about 15 boxes can be Mermaid, and the leader can ask Claude to improve it. Each question card sits in the section it affects; the leader picks one of its options, and a "Next open question" button in the top bar visits each card that has no answer yet. The leader comments on any block, or on a quoted part of one, and Claude replies in the comment's thread. The leader can invite named people, each with a secret link; they read the page, comment and reply under their own name, vote for an option of a question card, and say "I'm done reviewing". The leader sees the votes as counts with names, and an activity panel: each comment, reply and vote, newest first, who is done, and who has the page open now. The leader can close comments for a round, and make a round blind, so that each invited person sees only their own comments. The leader can also keep comments closed, or keep the round blind, in the next round. Before a submit, Claude drafts the leader's final input: a summary of all comments, and a list of points the summary left out. The leader edits it, adds or dismisses each left-out point, and reads a preview of exactly what Claude receives. When the leader clicks "Submit round to Claude", the Claude session wakes, and Claude publishes the next round on the same page and link. After the submit, each comment shows "In the final input" or "Not included" to everyone. The leader can ask Claude about any block with its Ask button; the ask wakes the Claude session, and Claude's clarification shows under the block in a sepia "Claude explains" box. On a question card, the leader can click "Show me" and ask for a diagram, one mockup or three mockup options; the request wakes the Claude session, and your diagram shows under the card, marked New. The leader can also chat with Claude on the page, for example to ask what a question means. A chat message wakes the Claude session, and Claude answers in the chat. Claude can propose clearer wording; the page changes only when the leader clicks Apply. The left rail of every page shows the current step of the mattpocock-skills flow (Grill with docs → Spec issue → Tickets → Build → Review & merge) and the checklist for the next step. The leader clicks "Prepare the next step"; Claude makes the step ready, and the page shows the exact command to type, with Copy. A Workflow tab explains the flow, with a hand-drawn diagram that marks the current step. When the spec issue exists, the Workflow tab also lists its tickets with their state (open, in progress, PR open, merged, closed). The server reads them from GitHub with `gh` every minute, without a Claude turn. When the leader finishes the review, Claude writes the result as one spec issue that links the page, writes ADRs for the decisions that are hard to undo and the new glossary terms, and the page shows the next command, `/to-tickets <spec issue>`.
 
 The page is a review workspace:
 
@@ -18,6 +18,7 @@ The page is a review workspace:
 - When you publish a round, an open page shows it at once, without a click. If the reader is writing (a text box has the focus, or holds text that is not sent), a bar says that round N is there, and the round comes when the text is sent or cleared. The scroll position and the open thread stay.
 - The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey). Under the list are the keys the reader can use.
 - On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick. After the submit, your reply to the note shows under it on the card, in sepia, and the note and your reply become a thread.
+- For the leader, each question card has "Show me" at the top right. It offers "A diagram", "One mockup" and "Three mockup options". Under the card, a sepia box says "You asked for a diagram. Waiting for Claude" until you answer. Your diagram then shows under the card in a sepia box, marked New in the round you added it.
 - The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
 - "Submit round to Claude" opens a dialog. It shows exactly what you receive: the picks with their notes, and the final input. It warns about each question without a pick. Its Submit button sends the round.
 - In the centre, each section is a card. Each block has a marker at its right edge. The marker shows the number of comments. It is blue when a comment is new to the reader, and sepia when you have answered a thread on that block. A block without comments shows a "+" on hover or focus. Selected words show a "Comment on selection" button. For the leader, each block also shows "Ask" on hover or focus.
@@ -80,7 +81,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, use Show me, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -325,7 +326,7 @@ If the leader submits without a final input, nothing is checked, and the comment
 
 ### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a Show me request, a chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -334,7 +335,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -373,6 +374,39 @@ The leader clicks "Ask" on a block and writes a question. When the wait command 
 - Asks and clarifications stay out of the final input and the left-out check. If a clarification should count, the leader quotes it in the final input.
 - Only the leader asks. The leader cannot ask after the submit or after the finish. You can still clarify an ask after the submit, but not after the finish. Your clarification wakes nobody.
 - If the leader replies in the thread of an ask, it waits for you again: clarify the same ask again.
+
+### 9b. Show a question card as a picture
+
+The leader clicks "Show me" on a question card and chooses a diagram, one mockup or three mockup options. When the wait command prints a line with `"type": "show_me"`, for example `{"n": 4, "type": "show_me", "round": 2, "request": "s1", "question": "q-zone", "choice": "diagram", "at": "..."}`:
+
+1. List the Show me requests that still wait for you. Answer them all, oldest first:
+
+   ```bash
+   python3 "$RR" show-me --review "$REVIEW"
+   ```
+
+   It prints `{"requests": [...]}`. Each request has its `id`, the `question` card, the `choice` (`diagram`, `mockup` or `options`), the `author`, the `round`, and `"state": "waiting"`.
+2. For a `diagram` request, draw one diagram that makes the choice of the card easy to see. For example, for "Which time zone ends the month?", draw one late order and the month it lands in under each option. Follow the style rules in `references/diagrams.md`. Write it to a JSON file: a `title`, an optional `caption`, and one of `svg` or `mermaid`, exactly as in a `diagram` block, but without `id` and `type`:
+
+   ```json
+   {"title": "One order, two clocks", "caption": "Toronto time moves a late Vancouver order into June.",
+    "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 560 170\">...</svg>"}
+   ```
+
+3. Add it to the card. It shows under the card, marked New, without a reload:
+
+   ```bash
+   python3 "$RR" show-me --review "$REVIEW" --request s1 --file diagram.json
+   ```
+
+   It prints the picture, with its `id`, `question`, `request` and `round`.
+4. Start the wait command again, with `--after` set to the `n` of the line you handled.
+
+- The server checks the diagram as it checks a `diagram` block: the same SVG allowlist and the same Mermaid subset. It refuses anything else, and the command prints why.
+- A `diagram` request takes one diagram. To add another diagram to the same card, or a diagram that nobody asked for, use `--question` instead of `--request`, for example `--question q-zone --file diagram.json`.
+- This version cannot publish mockups yet. A `mockup` or `options` request stays waiting: tell the leader in the chat that mockups come later, and offer a diagram.
+- A diagram stays on its card in later rounds; it is marked New only in the round you added it. Everyone on the page sees it, also invited people.
+- Only the leader asks Show me. The leader cannot ask after the submit or after the finish. You can still add a diagram after the submit, but not after the finish. Your diagram wakes nobody.
 
 ### 10. Answer a chat message, and propose a change
 

@@ -1988,6 +1988,86 @@ class ReviewPage(unittest.TestCase):
         self.wait("!!block('us-1')")
         self.assertGreater(self.page("document.querySelectorAll('#doc .marker.ask').length"), 3)
 
+    # Show me: on a question card the leader asks for a picture, and Claude's diagram shows under the card.
+
+    PICTURES = "own('{0}').find(function (n) {{ return n.classList.contains('pictures'); }})"
+    SVG = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120">'
+           '<rect class="actor" x="10" y="40" width="100" height="40"/><text x="60" y="65">Store</text>'
+           '<rect class="store" x="200" y="40" width="100" height="40"/></svg>')
+
+    def pictures_of(self, question_id):
+        return self.PICTURES.format(question_id)
+
+    def show_me_requests(self):
+        return json.loads(run("show-me", "--review", self.review, env=self.env))["requests"]
+
+    def attach_diagram(self, *target):
+        file = os.path.join(self.home, "diagram.json")
+        with open(file, "w") as f:
+            json.dump({"title": "Where the month ends", "caption": "Each store closes at midnight.", "svg": self.SVG}, f)
+        run("show-me", "--review", self.review, *target, "--file", file, env=self.env)
+
+    def test_show_me_offers_three_choices_to_the_leader_and_the_request_waits_under_the_card(self):
+        self.size(1440)
+        self.open_questions_round()
+        self.page("press('q-1', 'Show me')")
+        self.wait("own('q-1').some(function (n) { return n.tagName === 'BUTTON' && n.textContent.trim() === 'A diagram'; })")
+        choices = self.page("own('q-1').filter(function (n) { return n.closest('.show-choices') && n.tagName === 'BUTTON'; })"
+                            ".map(function (n) { return n.textContent.trim(); })")
+        self.assertEqual(choices, ["A diagram", "One mockup", "Three mockup options"])
+        self.page("press('q-1', 'A diagram')")
+        box = self.pictures_of("q-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
+        self.assertIn("You asked for a diagram", self.page(f"{box}.textContent"))
+        self.assertFalse(self.page(f"!!{self.pictures_of('q-2')}"))
+        [request] = self.show_me_requests()
+        self.assertEqual((request["question"], request["choice"]), ("q-1", "diagram"))
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["question"], event["choice"]), ("show_me", "q-1", "diagram"))
+
+    def test_claudes_diagram_shows_under_its_card_marked_new_without_a_reload(self):
+        self.size(1440)
+        self.open_questions_round()
+        self.post(f"/api/show-me?t={self.leader}", {"question": "q-1", "choice": "diagram"})
+        box = self.pictures_of("q-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
+        self.attach_diagram("--request", self.show_me_requests()[0]["id"])
+        self.wait(f"!!{box}.querySelector('.drawing svg')")   # without a reload
+        shown = self.page(f"(function () {{ var b = {box}, card = block('q-1').querySelector(':scope > .body');"
+                          " var svg = b.querySelector('.drawing svg');"
+                          " return [b.querySelector('.mark').textContent, svg.namespaceURI, svg.querySelectorAll('rect').length,"
+                          " svg.getAttribute('aria-label'), b.getBoundingClientRect().top >= card.getBoundingClientRect().bottom,"
+                          " b.textContent.indexOf('Waiting for Claude') >= 0, b.textContent]; })()")
+        self.assertEqual(shown[:6], ["New", "http://www.w3.org/2000/svg", 2, "Where the month ends", True, False])
+        for want in ["Where the month ends", "Each store closes at midnight.", "Store"]:
+            self.assertIn(want, shown[6])
+        self.assertFalse(self.page(f"!!{self.pictures_of('q-2')}"))
+        for scheme in ["dark", "light"]:   # Claude's picture is sepia, so it never reads as the document
+            self.theme(scheme)
+            self.assertTrue(self.page(f"(function () {{ {self.TOKEN} var s = getComputedStyle({box}.querySelector('.picture'));"
+                                      " return s.borderLeftColor === token('--claude'); })()"), scheme)
+
+    def test_a_diagram_added_unasked_shows_under_its_card_and_is_not_new_in_a_later_round(self):
+        self.open_questions_round()
+        self.attach_diagram("--question", "q-3")
+        box = self.pictures_of("q-3")
+        self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
+        self.assertEqual(self.page(f"{box}.querySelector('.mark').textContent"), "New")
+        self.open_questions_round()   # round 2 keeps the card, and the diagram from round 1
+        self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
+        self.assertIsNone(self.page(f"{box}.querySelector('.mark')"))
+
+    def test_an_invited_person_sees_the_diagram_but_has_no_show_me_button(self):
+        self.open_questions_round()
+        self.attach_diagram("--question", "q-1")
+        self.browser.open(self.invite_link("Ana"))
+        box = self.pictures_of("q-1")
+        self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
+        self.assertEqual(self.page("document.querySelectorAll('#doc .show-me').length"), 0)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait("!!block('q-1')")
+        self.assertEqual(self.page("document.querySelectorAll('#doc .show-me').length"), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
