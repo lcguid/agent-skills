@@ -678,6 +678,138 @@ class ReviewServer(unittest.TestCase):
         self.publish_questions(self.question(), self.question("q-name"))
         self.assertEqual([a["question"] for a in self.answers(self.claude)], ["q-format", "q-name"])
 
+    # Notes on picks: after a submit, Claude replies to each note, and the note becomes a thread.
+
+    def submit_a_note(self, note="CSV, but only for Toronto?", option="csv"):
+        """Round 1 with a question card, a pick with a note, and the submit."""
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": option, "note": note})
+        status, body = self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(status, 201, body)
+
+    def notes(self, token=None):
+        status, body = self.get(f"/api/notes?t={self.claude if token is None else token}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def reply_note(self, text="That is a third option.", token=None, **fields):
+        return self.post(f"/api/notes/replies?t={self.claude if token is None else token}",
+                         {"question": "q-format", "text": text, **fields})
+
+    def test_claudes_notes_command_lists_the_notes_of_the_submitted_round(self):
+        self.submit_a_note()
+        listed = json.loads(run("notes", "--review", self.review, env=self.env))
+        self.assertEqual(listed, {"round": 1, "notes": [
+            {"question": "q-format", "option": "csv", "author": "Leader", "note": "CSV, but only for Toronto?",
+             "thread": None}]})
+
+    def test_there_are_no_notes_before_a_submit_and_a_pick_without_a_note_is_not_listed(self):
+        self.publish_questions(self.question(), self.question("q-name"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv", "note": "Why?"})
+        self.assertEqual(self.notes(), {"round": None, "notes": []})
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-name", "option": "csv"})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual([n["question"] for n in self.notes()["notes"]], ["q-format"])
+
+    def test_the_notes_are_those_of_the_submitted_round_even_after_a_new_pick(self):
+        self.submit_a_note()
+        self.publish_questions()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx", "note": "Changed."})
+        self.assertEqual([(n["option"], n["note"]) for n in self.notes()["notes"]],
+                         [("csv", "CSV, but only for Toronto?")])
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+        self.assertEqual(self.notes()["round"], 2)
+        self.assertEqual([(n["option"], n["note"]) for n in self.notes()["notes"]], [("xlsx", "Changed.")])
+
+    def test_a_note_carried_from_an_earlier_round_is_not_listed_again(self):
+        self.submit_a_note()
+        self.publish_questions()
+        self.post(f"/api/submit?t={self.leader}", {"round": 2})
+        self.assertEqual(self.notes(), {"round": 2, "notes": []})
+
+    def test_claudes_reply_to_a_note_makes_the_note_and_the_reply_a_thread_on_the_question_card(self):
+        self.submit_a_note()
+        out = run("reply-note", "--review", self.review, "--question", "q-format",
+                  "--text", "That is a third option. I add it in round 2.", env=self.env)
+        thread = json.loads(out)
+        for token in [self.leader, self.claude]:
+            [c] = self.comments(token)
+            self.assertEqual(c["id"], thread["id"])
+            self.assertEqual((c["block"], c["author"], c["role"], c["by"], c["round"], c["text"]),
+                             ("q-format", "Leader", "leader", "leader", 1, "CSV, but only for Toronto?"))
+            self.assertEqual(c["note"], {"option": "csv", "round": 1})
+            self.assertEqual([(r["author"], r["role"], r["text"]) for r in c["replies"]],
+                             [("Claude", "claude", "That is a third option. I add it in round 2.")])
+            self.assertEqual(c["state"], "answered")
+        self.assertEqual(self.notes()["notes"][0]["thread"], thread["id"])
+
+    def test_a_reply_to_a_note_wakes_nobody(self):
+        self.submit_a_note()
+        before = self.events(self.claude)
+        self.assertEqual(self.reply_note()[0], 201)
+        self.assertEqual(self.events(self.claude), before)
+
+    def test_the_leader_replies_back_in_the_next_round_and_the_thread_waits_for_claude_again(self):
+        self.submit_a_note()
+        cid = json.loads(self.reply_note()[1])["id"]
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.leader}", {"text": "Yes."})[0], 403)
+        self.publish_questions()
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.leader}", {"text": "Yes, add it."})[0], 201)
+        [c] = self.comments(self.leader)
+        self.assertEqual(c["state"], "waiting")
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Done."})[0], 201)
+
+    def test_a_note_thread_stays_out_of_the_next_rounds_left_out_check(self):
+        self.submit_a_note()
+        self.reply_note()
+        self.publish_questions()
+        status, body = self.draft("Nothing new.")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.final()["left_out"], [])
+
+    def test_only_claude_replies_to_a_note(self):
+        self.submit_a_note()
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.reply_note(token=token)
+            self.assertEqual(status, 403, token)
+            self.assertIn("Only Claude", body)
+        for token in ["not-a-token", ""]:
+            self.assertEqual(self.reply_note(token=token)[0], 403)
+        self.assertEqual(self.comments(self.leader), [])
+        self.assertIn("reply_note", self.state(self.claude)["can"])
+        self.assertNotIn("reply_note", self.state(self.leader)["can"])
+
+    def test_claude_replies_to_a_note_once_and_then_in_its_thread(self):
+        self.submit_a_note()
+        cid = json.loads(self.reply_note()[1])["id"]
+        status, body = self.reply_note("Again.")
+        self.assertEqual(status, 409)
+        self.assertIn(cid, body)
+        self.assertEqual(len(self.comments(self.leader)), 1)
+
+    def test_a_reply_to_a_note_that_is_not_there_is_refused_and_changes_nothing(self):
+        self.publish_questions(self.question(), self.question("q-name"))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv", "note": "Why?"})
+        status, body = self.reply_note()
+        self.assertEqual(status, 409)   # no submitted round yet
+        self.assertIn("submit", body)
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-name", "option": "csv"})
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        for question in ["q-name", "q-none", None]:
+            self.assertEqual(self.reply_note(question=question)[0], 404, question)
+        for text in ["", "   ", None, 7]:
+            self.assertEqual(self.reply_note(text=text)[0], 400, text)
+        self.assertEqual(self.comments(self.leader), [])
+
+    def test_a_finished_review_takes_no_reply_to_a_note(self):
+        self.submit_a_note()
+        self.gh_creates_issue()
+        self.assertEqual(self.finish().returncode, 0)
+        status, body = self.reply_note()
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
     def test_a_comment_can_quote_the_problem_of_a_question_card(self):
         self.publish_questions()
         status, _ = self.post(f"/api/comments?t={self.leader}",
