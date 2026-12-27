@@ -40,9 +40,10 @@ ITEM_TYPES = {"paragraph", "item", "question", "diagram"}   # the blocks a secti
 # A question card's texts come in one of two shapes. title is the question itself in both. A card opens with
 # its "context" (where the thing shows, what happens today, one example) and says what the pick "changes".
 # Rounds before context-first cards used "problem", "decide" and "why"; the server still takes that shape.
-CARD_SHAPES = (("context", "changes"), ("problem", "decide", "why"))
-QUESTION_TEXTS = ("title",) + CARD_SHAPES[0] + CARD_SHAPES[1]   # every text a card may hold
-QUOTABLE = ("title", "text", "caption") + CARD_SHAPES[0] + CARD_SHAPES[1]   # the block fields a comment may quote
+CONTEXT_SHAPE = ("context", "changes")
+OLDER_SHAPE = ("problem", "decide", "why")
+QUESTION_TEXTS = ("title",) + CONTEXT_SHAPE + OLDER_SHAPE   # every text a card may hold
+QUOTABLE = ("title", "text", "caption") + CONTEXT_SHAPE + OLDER_SHAPE   # the block fields a comment may quote
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5, alone or with a reason; 5 is best
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 DRAWINGS = ("svg", "mermaid")   # the two kinds of drawing a diagram holds; it holds exactly one
@@ -213,11 +214,11 @@ def rating_ok(rating):
 def shape_problem(card):
     """Why the texts of a question card are not usable, or None. A card uses one shape, and every field of it."""
     where = f"question {card['id']!r}"
-    new, old = ([field for field in shape if field in card] for shape in CARD_SHAPES)
+    new, old = ([field for field in shape if field in card] for shape in (CONTEXT_SHAPE, OLDER_SHAPE))
     if new and old:
         return (f"The {where} mixes {', '.join(new)} with {', '.join(old)}. Give \"context\" and \"changes\" "
                 f"only; \"problem\", \"decide\" and \"why\" are the shape of older rounds.")
-    for field in ("title",) + (CARD_SHAPES[1] if old else CARD_SHAPES[0]):
+    for field in ("title",) + (OLDER_SHAPE if old else CONTEXT_SHAPE):
         if not filled(card.get(field)):
             return f"The {where} needs a non-empty text \"{field}\"."
     return None
@@ -533,9 +534,11 @@ def proposal_problem(proposal, round_):
             if field in change and not filled(change[field]):
                 return f"The new \"{field}\" of block {change['id']!r} must be a non-empty text."
         if known[change["id"]]["type"] == "question":
-            problem = shape_problem(dict(known[change["id"]], **change))
-            if problem:
-                return problem
+            shape = OLDER_SHAPE if any(field in known[change["id"]] for field in OLDER_SHAPE) else CONTEXT_SHAPE
+            other = [field for field in change if field in QUESTION_TEXTS and field not in ("title",) + shape]
+            if other:
+                return (f"Question {change['id']!r} keeps its shape, so a proposal never mixes the two shapes. "
+                        f"It can change title, {', '.join(shape)}, not {', '.join(other)}.")
         kinds = [kind for kind in DRAWINGS if kind in change]
         if len(kinds) > 1:
             return f"The change of block {change['id']!r} gives both an svg and a mermaid drawing. Give one."

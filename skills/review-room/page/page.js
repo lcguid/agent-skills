@@ -48,6 +48,7 @@
   // The names of the text fields of a block, as a question card and a proposed change show them.
   var FIELD_NAMES = { title: 'Title', text: 'Text', context: 'Context', changes: 'What your pick changes',
                       problem: 'The problem', decide: 'What you decide', why: 'Why it matters' };
+  var CARD_NAMES = { problem: 'Problem', decide: 'You decide' };   // the shorter names on a card of an older round
   // The rating scales, with what each one measures and the anchor word of each score: scales.js.
   var SCALES = window.REVIEW_ROOM_SCALES || [];
   var LETTERS = 'ABCDEFGHI';   // an option's letter; the number keys 1-9 pick the option with that place
@@ -636,8 +637,8 @@
   function cardTexts(fields, card, kind) {
     var list = el('dl', 'context' + (kind ? ' ' + kind : ''));
     fields.forEach(function (f) {
-      list.appendChild(el('dt', null, f[1]));
-      list.appendChild(el('dd', 'say', card[f[0]]));
+      list.appendChild(el('dt', null, CARD_NAMES[f] || FIELD_NAMES[f]));
+      list.appendChild(el('dd', 'say', card[f]));
     });
     return list;
   }
@@ -656,12 +657,12 @@
     // A card opens with its context, then the question, then what the pick changes. A card of an older
     // round has no context: it shows the question, then its problem, what you decide and why it matters.
     if (card.context) {
-      body.appendChild(cardTexts([['context', 'Context']], card, 'lead'));
+      body.appendChild(cardTexts(['context'], card, 'stacked'));
       body.appendChild(el('h3', 'say', card.title));
-      body.appendChild(cardTexts([['changes', 'What your pick changes']], card, 'lead'));
+      body.appendChild(cardTexts(['changes'], card, 'stacked'));
     } else {
       body.appendChild(el('h3', 'say', card.title));
-      body.appendChild(cardTexts([['problem', 'Problem'], ['decide', 'You decide'], ['why', 'Why it matters']], card));
+      body.appendChild(cardTexts(['problem', 'decide', 'why'], card));
     }
     var options = el('div', 'options');
     options.setAttribute('role', can.pick ? 'radiogroup' : 'group');
