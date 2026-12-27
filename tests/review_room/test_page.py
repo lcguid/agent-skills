@@ -1153,6 +1153,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_threads_are_chat_bubbles_with_the_readers_own_messages_on_the_right(self):
         self.size(1440)
+        self.wait("document.getElementById('rail').checkVisibility()")
         ana = self.invite_link("Ana")
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
         cid = self.comments()[0]["id"]
@@ -1163,6 +1164,8 @@ class ReviewPage(unittest.TestCase):
                                                 ["Any current browser.", "claude", "left"],
                                                 ["Not on my old phone.", "other", "left"]])
         self.browser.open(ana)   # the same thread, read by Ana: now her message is on the right
+        self.size(1440)   # a new page may not keep the size, and a narrow page hides the rail in a drawer
+        self.wait("document.getElementById('rail').checkVisibility()")
         self.wait(f"!!{self.thread('us-1')} && {self.thread('us-1')}.querySelectorAll('.message').length === 3")
         self.assertEqual(self.bubbles("us-1"), [["Which browser?", "other", "left"],
                                                 ["Any current browser.", "claude", "left"],
@@ -1229,6 +1232,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_the_top_bar_shows_the_round_its_state_the_step_the_progress_and_the_reviewers(self):
         self.size(1440)
+        self.wait("document.getElementById('rail').checkVisibility()")
         ana = self.invite_link("Ana").split("?t=")[1]
         self.invite_link("Ben")
         self.open_questions_round(answered=["q-2"])
