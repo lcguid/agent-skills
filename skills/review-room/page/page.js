@@ -1344,17 +1344,61 @@
     send.focus();
   }
 
-  // The reload bar: what changed, and a Reload button. A new round replaces a notice about an Apply.
+  // The reload bar: what changed, and a button. A new round replaces a notice about an Apply; its button
+  // shows the round in place, so text that is not sent yet stays. An Apply notice reloads the page.
   function offerReload(said, newRound) {
     var notice = document.getElementById('reload');
     if (notice.dataset.said === said || (notice.textContent && !newRound)) return;
     notice.textContent = '';
     notice.dataset.said = said;
     notice.appendChild(el('span', null, said));
-    var reload = el('button', 'primary', 'Reload');
+    var reload = el('button', 'primary', newRound ? 'Show it now' : 'Reload');
     reload.type = 'button';
-    reload.addEventListener('click', function () { location.reload(); });
+    reload.addEventListener('click', function () {
+      if (!newRound) return location.reload();
+      reload.disabled = true;
+      api('/api/state').then(showRound).catch(function () { reload.disabled = false; });
+    });
     notice.appendChild(reload);
+  }
+
+  // The reader is writing: a text box has the focus, or holds text that is not sent or saved yet. Then a
+  // new round waits, so nothing typed is lost. A box the page does not know counts as unsent when it holds text.
+  function writing() {
+    if (typing(document.activeElement) || document.querySelector('dialog[open]')) return true;
+    return Array.prototype.some.call(document.querySelectorAll('textarea, input'), function (box) {
+      if (!typing(box) || box.readOnly) return false;
+      if (finalParts && box === finalParts.box) return box.value !== finalSaved;   // also text deleted, not saved
+      if (!box.value.trim()) return false;
+      var card = box.closest('.d-foot') && box.closest('[data-block]');
+      if (card) return box.value.trim() !== (notes[card.dataset.block] || '');   // the note with a pick
+      return true;
+    });
+  }
+
+  // A new round that waits for the reader comes as soon as they stop writing: when a text box loses the
+  // focus, or its text is sent or cleared. The poll checks too, every few seconds.
+  var roundWaits = false, checkSoon = null;
+  function checkWaitingRound() {
+    if (!roundWaits || checkSoon) return;
+    checkSoon = setTimeout(function () { checkSoon = null; checkRound().catch(function () {}); }, 300);
+  }
+
+  // Show a new round in place: the picks first, so a decided card never shows as open, then the round
+  // with its conversations. keep() gives back the scroll position and the focus; the open thread stays.
+  var showing = null;
+  function showRound(state) {
+    if (showing) return showing;
+    roundWaits = false;
+    showing = api('/api/answers').then(function (data) {
+      lastAnswers = JSON.stringify(data.answers);
+      picks = {};
+      notes = {};
+      data.answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
+      lastVotes = '';
+      return redraw(state);
+    }).then(function () { return Promise.all([refreshVotes(), refreshFinal(), refreshActivity()]); });
+    return showing.then(function () { showing = null; }, function (err) { showing = null; throw err; });
   }
 
   // Draw the round again, with its conversations, for example after a change of what the reader may do.
@@ -1367,8 +1411,9 @@
     return Promise.all([refreshComments(), refreshChat(), refreshWorkflow()]);
   }
 
-  // A page opened before Claude published a new round says so, and offers a reload; so does a page
-  // that is open when the leader applies a change from the chat.
+  // A page that is open when Claude publishes a new round shows it at once, unless the reader is writing:
+  // then the reload bar says so, and the round comes when the text is sent or cleared. A page that is
+  // open when the leader applies a change from the chat offers a reload.
   // In the same round, the page follows the round state: when what the reader may do changes
   // (comments close, or the leader submits), the page draws the round again.
   function checkRound() {
@@ -1378,7 +1423,10 @@
         if (state.updated.join() !== shownUpdated) offerReload('The leader applied a change from the chat. ');
         return keep(function () { renderDone(state); renderRoundState(state); });
       }
-      if (state.round > shownRound) offerReload('Claude published round ' + state.round + '. ', true);
+      if (state.round <= shownRound || showing) return;
+      if (!writing()) return showRound(state);
+      roundWaits = true;
+      offerReload('Claude published round ' + state.round + '. It shows when you send or clear your text. ', true);
     });
   }
 
@@ -1752,6 +1800,39 @@
     return isNaN(d) ? at : d.toLocaleString();
   }
 
+  // A time in the reader's own time zone, short: the day and the hour. The full time shows on hover.
+  function timeOf(at) {
+    var d = new Date(at);
+    var t = el('time', null, isNaN(d) ? at : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }));
+    t.dateTime = at;
+    t.title = when(at);
+    return t;
+  }
+
+  // When a ticket started, when Claude expects it done (and "late" when that is past), and when it was done.
+  function ticketTimes(ticket) {
+    var list = el('dl', 'ticket-times');
+    [['Started', ticket.started, false], ['Estimate', ticket.estimate, ticket.late], ['Done', ticket.done, false]]
+      .forEach(function (time) {
+      if (!time[1]) return;
+      var row = el('div');
+      row.appendChild(el('dt', null, time[0]));
+      var value = el('dd');
+      value.appendChild(timeOf(time[1]));
+      if (time[2]) value.appendChild(el('span', 'late', 'late'));
+      row.appendChild(value);
+      list.appendChild(row);
+    });
+    return list;
+  }
+
+  // The pull request of a ticket that waits for the leader's approval, with its link.
+  function approvalMark(pr) {
+    var mark = el('p', 'approval', me.role === 'leader' ? 'Waits for your approval: ' : 'Waits for the leader\'s approval: ');
+    mark.appendChild(githubLink(pr.url, 'PR #' + pr.number));
+    return mark;
+  }
+
   // The tickets of the spec issue, with their state. The server reads them from GitHub on a timer;
   // after a failed read it keeps the last list, and the page says when that list was read.
   function renderTickets(panel, t) {
@@ -1777,6 +1858,9 @@
         item.dataset.state = ticket.state;
         item.appendChild(el('span', 'ticket-state', ticket.state_name));
         item.appendChild(githubLink(ticket.url, '#' + ticket.number + ' ' + ticket.title));
+        if (ticket.needs_approval) item.appendChild(approvalMark(ticket.needs_approval));
+        var times = ticketTimes(ticket);
+        if (times.firstChild) item.appendChild(times);
         list.appendChild(item);
       });
       box.appendChild(list);
@@ -1792,12 +1876,35 @@
     }
   }
 
+  // Claude's status in the top bar: Waiting for you (amber, with the reason and maybe a link that opens in
+  // a new tab), or what Claude is working on, or nothing. Only the leader reads "Waiting for you".
+  function renderStatus(status) {
+    var box = document.getElementById('claude-status');
+    box.textContent = '';
+    box.hidden = !status;
+    if (!status) return;
+    box.dataset.kind = status.kind;
+    box.title = 'Since ' + when(status.at);
+    var waiting = status.kind === 'waiting';
+    box.appendChild(el('strong', null, waiting ? (me.role === 'leader' ? 'Waiting for you' : 'Claude waits for the leader')
+      : 'Claude is working'));
+    box.appendChild(document.createTextNode(': '));
+    // The server allows only an https link; the page checks it again and shows any other as plain text.
+    if (!/^https:\/\/\S+$/.test(status.link || '')) return box.appendChild(el('span', null, status.text));
+    var a = el('a', null, status.text);
+    a.href = status.link;
+    a.rel = 'noopener noreferrer';
+    a.target = '_blank';
+    box.appendChild(a);
+  }
+
   function refreshWorkflow() {
     return api('/api/workflow').then(function (wf) {
       var text = JSON.stringify(wf);
       if (text === lastWorkflow) return;
       lastWorkflow = text;
       keep(function () {
+        renderStatus(wf.status);
         renderWorkflowBar(wf);
         renderWorkflowTab(wf);
       });
@@ -2043,6 +2150,7 @@
   setUpSelection();
   setUpLayout();
   setUpKeys();
+  ['focusout', 'input', 'submit'].forEach(function (type) { document.addEventListener(type, checkWaitingRound); });
   // The picks come before the first draw, so a card never shows as open for a moment when it is decided.
   Promise.all([api('/api/state'), api('/api/answers')])
     .then(function (both) {

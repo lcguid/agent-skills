@@ -14,6 +14,8 @@ This version publishes rounds of plain-English sections, paragraphs, list items,
 The page is a review workspace:
 
 - The top bar shows the topic, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
+- The top bar also shows your status on every tab: "Waiting for you" in amber, with the reason and an optional link, or "Claude is working" with what you do. You set it with the `status` command (step 15).
+- When you publish a round, an open page shows it at once, without a click. If the reader is writing (a text box has the focus, or holds text that is not sent), a bar says that round N is there, and the round comes when the text is sent or cleared. The scroll position and the open thread stay.
 - The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey). Under the list are the keys the reader can use.
 - On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick.
 - The keys: J and K go to the next and the previous item, N goes to the next open question, C comments on the item, 1 to 9 pick an option of the card (an invited person votes), and Ctrl+Enter (Cmd+Enter on a Mac) opens the submit dialog. No key works while the reader types in a text box.
@@ -325,7 +327,7 @@ When the wait command prints a line with `"type": "submit"`:
 1. Read the input. If the line has an `input`, that is the leader's final input: answer each of its points. Comments with `"status": "not_included"` are context only, because the leader chose to leave them out. If the line has no `input`, the comments of the submitted round are the input. In both cases, also read the comments with the `comments` command, the picks with the `answers` command, and the votes with the `votes` command. Give the leader's text, comments and picks the most weight: the leader decides, and the other people advise. For a card without a pick, report the votes; do not decide it from the votes.
 2. Answer each point in the next round: change the blocks the comments are about, and keep the same `id` for each block. Write each answered question into the document as a decision, and remove its question card.
 3. Write a `"changes"` line for each change, and publish the round with the `publish` command.
-4. Tell the user that round N+1 is on the page. A page that is still open shows the reload bar.
+4. Tell the user that round N+1 is on the page. A page that is still open shows it at once; a reader who is writing sees a bar, and gets the round when the text is sent or cleared.
 5. Start the wait command again, with `--after` set to the `n` of the submit you handled.
 
 ### 10. Answer a chat message, and propose a change
@@ -455,6 +457,19 @@ python3 "$RR" tickets --review "$REVIEW" --repo lcguid/agent-skills --spec 42
 - If a read fails (for example, `gh` is not signed in), the page keeps the last list, says when it was updated, and shows the error. Fix the cause; the next read clears the error.
 - Without `--repo` and `--spec`, the command prints the tickets as JSON. Link a new spec issue the same way; its list starts empty.
 - `gh` must be installed and signed in on the leader's machine. Find the repository with `gh repo view --json nameWithOwner -q .nameWithOwner`.
+- Each ticket also shows, in the reader's local time: **Started** (when it last got the `in-progress` label), **Estimate** (when you expect it done) and **Done** (when its pull request merged, or the issue closed). The server reads Started and Done from GitHub; you set the Estimate. A ticket that is past its estimate and not done shows "late" in amber.
+- A ticket whose pull request is open, not a draft, not approved and without requested changes shows "Waits for your approval: PR #61", with a link. The page reads that from GitHub too.
+
+**Set an estimate when a ticket starts.** When you claim a ticket (or see that another session claimed one), set when you expect it done. Base it on recent tickets: look at the Started and Done times of the tickets that are done, in the JSON of the `tickets` command, and take a similar duration for a ticket of similar size. For example, if the last three tickets took 50 to 70 minutes, give a similar ticket 1h:
+
+```bash
+python3 "$RR" estimate --review "$REVIEW" --ticket 54 --in 1h
+python3 "$RR" estimate --review "$REVIEW" --ticket 54 --at 2026-12-27T15:30:00Z
+python3 "$RR" estimate --review "$REVIEW" --ticket 54 --clear
+```
+
+- `--in` takes a duration from now: `90m`, `2h` or `1d4h`. `--at` takes a time with its zone. `--clear` removes the estimate.
+- Change the estimate when you learn that the ticket takes longer, so "late" means a real surprise. The command prints the tickets as JSON.
 
 ### 14. Finish the review
 
@@ -475,6 +490,24 @@ Finish only when the leader asks, for example "finish the review" in the termina
    - If the server refuses the finish after `gh` made the issue, the command prints the link of the issue. Do not run `finish` again; tell the leader.
    - If `gh` fails, the command says why and finishes nothing. If `gh` timed out, look on GitHub before you try again, so you do not make the issue twice.
 4. **Tell the leader** the link of the spec issue, the ADRs and the glossary terms you wrote, and the next command: `/to-tickets <spec issue>`. Every page shows "This review is finished", with the link of the issue, and the leader's page shows the command with Copy.
+
+### 15. Show the leader when you wait for them
+
+The top bar of every page shows your status, so the leader always sees whether you wait for them, and for what. Open question cards already show as open; the status says what the page cannot know.
+
+- **Whenever you stop for the leader, set Waiting for you.** Give a short reason, and a link when the leader acts on another page:
+
+  ```bash
+  python3 "$RR" status --review "$REVIEW" --waiting "Approve PR #61" --link https://github.com/lcguid/agent-skills/pull/61
+  python3 "$RR" status --review "$REVIEW" --waiting "Type /to-tickets 51"
+  python3 "$RR" status --review "$REVIEW" --waiting "Pick on 3 cards"
+  ```
+
+- **While you work, set Working** with what you do, for example `--working "Building #54 and #55"`.
+- **When the leader answers, clear it** (`--clear`), or set Working at once if you go on working.
+- The reason is one line of at most 300 characters. A link must start with `https://` and goes only with `--waiting`; it opens in a new tab.
+- The leader reads "Waiting for you" in amber. An invited person reads "Claude waits for the leader". Without options, the command prints the status as JSON (`null` when there is none).
+- The status works after the review is finished too, for example while you build its tickets.
 
 ## Credits
 

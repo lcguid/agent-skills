@@ -193,6 +193,14 @@
       width: .95rem; height: .95rem; border-radius: 50%; background: var(--done); color: var(--bg); font-size: .625rem;
     }
   }
+  /* Claude's status: amber when Claude waits for the leader, quiet while Claude works. */
+  .claude-status {
+    margin: 0; padding: .25rem .75rem; border: 1px solid var(--line-strong); border-radius: 8px;
+    font-size: .875rem; color: var(--muted); max-width: 100%; overflow-wrap: anywhere;
+    & strong { color: var(--ink); }
+    &[data-kind=waiting] { border-color: var(--open); background: var(--open-soft); color: var(--ink); }
+    &[data-kind=waiting] strong { color: var(--open); }
+  }
   .bar .notice:empty { display: none; }
   .bar-line .notice { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .625rem; }
   .bar-line p { margin: 0; }
@@ -643,6 +651,15 @@
     & .ticket-state { margin: 0; min-width: 5.25rem; font-size: .8125rem; font-weight: 700; color: var(--muted); }
     &[data-state=in_progress] .ticket-state, &[data-state=pr_open] .ticket-state { color: var(--open); }
     &[data-state=merged] .ticket-state { color: var(--done); }
+    & .approval { margin: 0; font-size: .875rem; font-weight: 700; color: var(--open); }
+  }
+  /* Started, Estimate and Done of a ticket, on their own line under its title. */
+  .ticket-times {
+    flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0 1.25rem; margin: 0; font-size: .875rem; color: var(--muted);
+    & div { display: flex; gap: .375rem; }
+    & dt { font-weight: 700; }
+    & dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; }
+    & .late { margin-left: .375rem; font-weight: 700; color: var(--open); }
   }
 }
 

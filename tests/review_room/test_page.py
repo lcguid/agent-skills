@@ -181,15 +181,18 @@ class ReviewPage(unittest.TestCase):
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["round"]), ("submit", 1))
 
-    def test_a_page_opened_before_a_republish_shows_a_reload_bar(self):
-        self.assertFalse(self.page("document.body.textContent.indexOf('Reload') >= 0"))
+    def test_a_page_with_an_unsent_comment_shows_a_reload_bar_after_a_republish(self):
+        self.assertFalse(self.page("document.body.textContent.indexOf('Show it now') >= 0"))
+        self.page("marker('us-2').click(); true")
+        self.wait("!!document.querySelector('#composer textarea')")
+        self.page("document.querySelector('#composer textarea').value = 'Half a thought'; true")
         self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
             {"id": "stories", "type": "section", "title": "User stories", "blocks": [
                 {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."}]}]})
         bar = self.wait("(function () { var b = Array.from(document.querySelectorAll('[role=status]')).find("
                         "function (n) { return n.textContent.indexOf('round 2') >= 0; }); return b && b.textContent; })()")
-        self.assertIn("Reload", bar)
-        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)   # the old round stays until a reload
+        self.assertIn("Show it now", bar)
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)   # the old round stays while the reader writes
 
     def test_after_a_reload_the_next_round_shows_what_changed_and_marks_new_items(self):
         self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
@@ -1656,6 +1659,174 @@ class ReviewPage(unittest.TestCase):
                               " return [r.stroke === token('--risk'), r.fill === token('--risk-soft')]; })()")
             self.assertEqual(shown, [True, True], scheme)
 
+    # Ticket times, the approval mark, Claude's status in the top bar, and a new round without a click.
+
+    TIME_FORMAT = "{month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}"
+
+    def timed_tickets(self):
+        """Three tickets: #10 not started, #11 in progress with a pull request that waits, #12 merged."""
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+
+        def issue(number, state, labeled=(), closed_at=None, prs=()):
+            return {"number": number, "title": f"Ticket {number}", "state": state, "closedAt": closed_at,
+                    "repository": {"nameWithOwner": "lcguid/agent-skills"}, "labels": {"nodes": []},
+                    "timelineItems": {"nodes": [{"createdAt": at, "label": {"name": "in-progress"}} for at in labeled]},
+                    "closedByPullRequestsReferences": {"nodes": [
+                        {"number": n, "state": s, "isDraft": False, "reviewDecision": None, "mergedAt": m,
+                         "repository": {"nameWithOwner": "lcguid/agent-skills"}} for n, s, m in prs]}}
+        with open(os.path.join(folder, "answer"), "w") as f:
+            json.dump({"data": {"repository": {"issue": {"subIssues": {"nodes": [
+                issue(10, "OPEN"),
+                issue(11, "OPEN", ["2026-12-27T04:01:31Z"], prs=[(61, "OPEN", None)]),
+                issue(12, "CLOSED", ["2026-12-27T04:02:05Z"], "2026-12-27T05:04:28Z",
+                      prs=[(62, "MERGED", "2026-12-27T05:04:26Z")])]}}}}}, f)
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "51", env=self.env)
+
+    def ticket_row(self, number):
+        return (f"Array.from(document.querySelectorAll('#tickets .ticket')).find(function (t) {{"
+                f" return t.querySelector('a').textContent.indexOf('#{number} ') === 0; }})")
+
+    def test_each_ticket_shows_started_estimate_and_done_in_local_time_and_late_in_amber(self):
+        self.timed_tickets()
+        run("estimate", "--review", self.review, "--ticket", "11", "--at", "2020-01-01T09:00:00Z", env=self.env)
+        run("estimate", "--review", self.review, "--ticket", "12", "--at", "2099-01-01T09:00:00Z", env=self.env)
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait(f"!!{self.ticket_row(11)} && !!{self.ticket_row(11)}.querySelector('.late')")
+        times = self.page("Array.from(document.querySelectorAll('#tickets .ticket')).map(function (t) {"
+                          " return Array.from(t.querySelectorAll('.ticket-times > div')).map(function (d) {"
+                          " var at = d.querySelector('time'); return [d.querySelector('dt').textContent,"
+                          f" at.getAttribute('datetime'), at.textContent === new Date(at.getAttribute('datetime'))"
+                          f".toLocaleString([], {self.TIME_FORMAT})]; }}); }})")
+        self.assertEqual(times, [
+            [],   # not started, no estimate, not done: no times at all
+            [["Started", "2026-12-27T04:01:31Z", True], ["Estimate", "2020-01-01T09:00:00Z", True]],
+            [["Started", "2026-12-27T04:02:05Z", True], ["Estimate", "2099-01-01T09:00:00Z", True],
+             ["Done", "2026-12-27T05:04:26Z", True]]])
+        self.assertEqual(self.page(f"{self.ticket_row(11)}.querySelector('.late').textContent"), "late")
+        self.assertIsNone(self.page(f"{self.ticket_row(12)}.querySelector('.late')"))   # done, so never late
+        self.assertTrue(self.page(f"(function () {{ {self.TOKEN} return getComputedStyle("
+                                  f"{self.ticket_row(11)}.querySelector('.late')).color === token('--open'); }})()"))
+
+    def test_a_ticket_whose_pull_request_waits_for_the_leaders_approval_is_marked_with_its_link(self):
+        self.timed_tickets()
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait(f"!!{self.ticket_row(11)} && !!{self.ticket_row(11)}.querySelector('.approval')")
+        mark = self.page(f"(function () {{ var m = {self.ticket_row(11)}.querySelector('.approval'), a = m.querySelector('a');"
+                         " return [m.textContent, a.getAttribute('href'), a.target, a.rel]; })()")
+        self.assertEqual(mark[:3], ["Waits for your approval: PR #61", "https://github.com/lcguid/agent-skills/pull/61",
+                                    "_blank"])
+        self.assertIn("noopener", mark[3])
+        self.assertEqual(self.page("document.querySelectorAll('#tickets .approval').length"), 1)
+
+    def claude_status(self):
+        return "document.getElementById('claude-status')"
+
+    def test_the_top_bar_shows_waiting_for_you_in_amber_with_a_link_on_every_tab_then_working_then_nothing(self):
+        self.assertTrue(self.page(f"{self.claude_status()}.hidden"))
+        run("status", "--review", self.review, "--waiting", "Approve PR #61",
+            "--link", "https://github.com/lcguid/agent-skills/pull/61", env=self.env)
+        shown = self.wait(f"!{self.claude_status()}.hidden && {self.claude_status()}.textContent")
+        self.assertIn("Waiting for you", shown)
+        self.assertIn("Approve PR #61", shown)
+        self.assertEqual(self.page(f"(function () {{ var a = {self.claude_status()}.querySelector('a');"
+                                   " return [a.getAttribute('href'), a.target, a.rel.indexOf('noopener') >= 0]; })()"),
+                         ["https://github.com/lcguid/agent-skills/pull/61", "_blank", True])
+        self.assertTrue(self.page(f"(function () {{ {self.TOKEN} return getComputedStyle({self.claude_status()})"
+                                  ".borderTopColor === token('--open'); })()"))
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.assertTrue(self.page(f"{self.claude_status()}.checkVisibility()"))   # the bar is on every tab
+        run("status", "--review", self.review, "--working", "Building #54 and #55", env=self.env)
+        shown = self.wait(f"{self.claude_status()}.textContent.indexOf('Building #54') >= 0 && {self.claude_status()}.textContent")
+        self.assertIn("Claude is working", shown)
+        self.assertNotIn("Waiting", shown)
+        self.assertFalse(self.page(f"(function () {{ {self.TOKEN} return getComputedStyle({self.claude_status()})"
+                                   ".borderTopColor === token('--open'); })()"))
+        run("status", "--review", self.review, "--clear", env=self.env)
+        self.wait(f"{self.claude_status()}.hidden")
+
+    def test_an_invited_person_sees_that_claude_waits_for_the_leader_not_for_them(self):
+        run("status", "--review", self.review, "--waiting", "Pick on 3 cards", env=self.env)
+        self.open_as_invited()
+        shown = self.wait(f"!{self.claude_status()}.hidden && {self.claude_status()}.textContent")
+        self.assertIn("Claude waits for the leader", shown)
+        self.assertIn("Pick on 3 cards", shown)
+        self.assertNotIn("Waiting for you", shown)
+
+    def publish_round_two(self):
+        self.publish({"changes": ["Story 1 now names the phone."], "blocks": [
+            {"id": "stories", "type": "section", "title": "User stories", "text": "What the leader needs.", "blocks": [
+                {"id": "stories-intro", "type": "paragraph", "text": "Each story is one item."},
+                {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."},
+                {"id": "us-2", "type": "item", "text": "As the leader, I want to invite people."}]}]})
+
+    def reload_bar(self):
+        return "document.getElementById('reload').textContent"
+
+    def test_a_new_round_appears_without_a_click_and_keeps_the_scroll_position_and_the_open_thread(self):
+        self.page("document.body.style.paddingBottom = '3000px'; true")   # room to scroll
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-2", "text": "Invite by email?"})
+        self.wait(f"!!{self.thread('us-2')}")
+        self.page(f"{self.thread('us-2')}.querySelector('.t-anchor').click(); true")
+        self.wait(f"{self.thread('us-2')}.hasAttribute('data-active')")
+        # The reader reads story 2: it sits a third down the screen, where the page finds the reader's place.
+        self.page("document.activeElement.blur();"
+                  " var r = block('us-2').getBoundingClientRect(); window.scrollBy(0, (r.top + r.bottom) / 2 - innerHeight / 3);"
+                  " window.top0 = block('us-2').getBoundingClientRect().top; true")
+        self.publish_round_two()
+        self.wait("ownText('us-1').indexOf('phone') >= 0")
+        self.assertEqual(self.page(self.reload_bar()), "")
+        self.assertIn("What changed in round 2", self.page("document.getElementById('doc').textContent"))
+        self.assertIn("Round 2", self.page("document.getElementById('meta').textContent"))
+        self.assertTrue(self.page("block('us-1').classList.contains('new')"))
+        self.assertTrue(self.page(f"{self.thread('us-2')}.hasAttribute('data-active') && block('us-2').hasAttribute('data-active')"))
+        self.assertLess(self.page("Math.abs(block('us-2').getBoundingClientRect().top - window.top0)"), 2)
+
+    def test_with_unsent_text_the_reload_bar_shows_and_the_round_comes_when_the_text_is_sent(self):
+        self.page("marker('us-2').click(); true")
+        self.wait(f"!!{self.half_typed()} && !document.getElementById('composer').hidden")
+        self.page(f"{self.half_typed()}.value = 'Invite by email?'; document.activeElement.blur(); true")
+        self.publish_round_two()
+        self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
+        time.sleep(3.5)   # one more poll: the round still waits, and the text is kept
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)
+        self.assertEqual(self.page(f"{self.half_typed()}.value"), "Invite by email?")
+        self.page("document.querySelector('#composer button[type=submit]').click(); true")
+        self.wait("ownText('us-1').indexOf('phone') >= 0")
+        self.assertEqual(self.page(self.reload_bar()), "")
+        self.assertEqual([c["text"] for c in self.comments()], ["Invite by email?"])
+
+    def test_a_focused_empty_text_box_holds_the_new_round_until_it_loses_the_focus(self):
+        self.page("marker('us-2').click(); true")
+        self.wait(f"!!{self.half_typed()} && document.activeElement === {self.half_typed()}")
+        self.publish_round_two()
+        self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)
+        self.page("document.activeElement.blur(); true")
+        self.wait("ownText('us-1').indexOf('phone') >= 0")
+        self.assertEqual(self.page(self.reload_bar()), "")
+
+    def test_a_final_input_emptied_but_not_saved_holds_the_new_round(self):
+        self.wait("!!document.querySelector('#final textarea')")
+        self.page("var box = document.querySelector('#final textarea'); box.value = 'Phones first.';"
+                  " box.dispatchEvent(new Event('input')); true")
+        self.page("Array.from(document.querySelectorAll('#final button')).find(function (b) {"
+                  " return b.textContent === 'Save'; }).click(); true")
+        self.wait("document.querySelector('#final .preview').textContent === 'Phones first.'")
+        self.page("document.querySelector('#final textarea').value = ''; document.activeElement.blur(); true")
+        self.publish_round_two()
+        self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
+        self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)
+
+    def test_show_it_now_brings_the_new_round_and_keeps_the_unsent_comment(self):
+        self.page("marker('us-2').click(); true")
+        self.wait(f"!!{self.half_typed()}")
+        self.page(f"{self.half_typed()}.value = 'Half a thought'; true")
+        self.publish_round_two()
+        self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
+        self.press_in_bar("Show it now")
+        self.wait("ownText('us-1').indexOf('phone') >= 0")
+        self.assertEqual(self.page(f"{self.half_typed()}.value"), "Half a thought")
 
 if __name__ == "__main__":
     unittest.main()
