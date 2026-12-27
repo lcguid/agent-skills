@@ -154,7 +154,7 @@ def read_events(review):
 
 
 def now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return time.strftime(tickets.TIME_FORMAT, time.gmtime())
 
 
 def append_event(review, event):
@@ -1656,7 +1656,7 @@ def cmd_estimate(args):
         seconds = duration_s(args.within)
         if seconds is None:
             sys.exit("--in must be a duration such as 90m, 2h or 1d4h.")
-        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + seconds))
+        at = time.strftime(tickets.TIME_FORMAT, time.gmtime(time.time() + seconds))
     request(args.review, "claude", "/api/tickets/estimate", {"repo": linked["repo"], "ticket": args.ticket, "at": at})
     call(args.review, "claude", "/api/tickets")
 

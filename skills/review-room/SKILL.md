@@ -458,7 +458,7 @@ python3 "$RR" tickets --review "$REVIEW" --repo lcguid/agent-skills --spec 42
 - Without `--repo` and `--spec`, the command prints the tickets as JSON. Link a new spec issue the same way; its list starts empty.
 - `gh` must be installed and signed in on the leader's machine. Find the repository with `gh repo view --json nameWithOwner -q .nameWithOwner`.
 - Each ticket also shows, in the reader's local time: **Started** (when it last got the `in-progress` label), **Estimate** (when you expect it done) and **Done** (when its pull request merged, or the issue closed). The server reads Started and Done from GitHub; you set the Estimate. A ticket that is past its estimate and not done shows "late" in amber.
-- A ticket whose pull request is open, not a draft and not approved shows "Waits for your approval: PR #61", with a link. The page reads that from GitHub too.
+- A ticket whose pull request is open, not a draft, not approved and without requested changes shows "Waits for your approval: PR #61", with a link. The page reads that from GitHub too.
 
 **Set an estimate when a ticket starts.** When you claim a ticket (or see that another session claimed one), set when you expect it done. Base it on recent tickets: look at the Started and Done times of the tickets that are done, in the JSON of the `tickets` command, and take a similar duration for a ticket of similar size. For example, if the last three tickets took 50 to 70 minutes, give a similar ticket 1h:
 

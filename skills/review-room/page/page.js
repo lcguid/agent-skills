@@ -1367,12 +1367,21 @@
   function writing() {
     if (typing(document.activeElement) || document.querySelector('dialog[open]')) return true;
     return Array.prototype.some.call(document.querySelectorAll('textarea, input'), function (box) {
-      if (!typing(box) || box.readOnly || !box.value.trim()) return false;
-      if (finalParts && box === finalParts.box) return box.value !== finalSaved;
+      if (!typing(box) || box.readOnly) return false;
+      if (finalParts && box === finalParts.box) return box.value !== finalSaved;   // also text deleted, not saved
+      if (!box.value.trim()) return false;
       var card = box.closest('.d-foot') && box.closest('[data-block]');
       if (card) return box.value.trim() !== (notes[card.dataset.block] || '');   // the note with a pick
       return true;
     });
+  }
+
+  // A new round that waits for the reader comes as soon as they stop writing: when a text box loses the
+  // focus, or its text is sent or cleared. The poll checks too, every few seconds.
+  var roundWaits = false, checkSoon = null;
+  function checkWaitingRound() {
+    if (!roundWaits || checkSoon) return;
+    checkSoon = setTimeout(function () { checkSoon = null; checkRound().catch(function () {}); }, 300);
   }
 
   // Show a new round in place: the picks first, so a decided card never shows as open, then the round
@@ -1380,6 +1389,7 @@
   var showing = null;
   function showRound(state) {
     if (showing) return showing;
+    roundWaits = false;
     showing = api('/api/answers').then(function (data) {
       lastAnswers = JSON.stringify(data.answers);
       picks = {};
@@ -1415,6 +1425,7 @@
       }
       if (state.round <= shownRound || showing) return;
       if (!writing()) return showRound(state);
+      roundWaits = true;
       offerReload('Claude published round ' + state.round + '. It shows when you send or clear your text. ', true);
     });
   }
@@ -1801,13 +1812,14 @@
   // When a ticket started, when Claude expects it done (and "late" when that is past), and when it was done.
   function ticketTimes(ticket) {
     var list = el('dl', 'ticket-times');
-    [['Started', ticket.started], ['Estimate', ticket.estimate], ['Done', ticket.done]].forEach(function (pair) {
-      if (!pair[1]) return;
+    [['Started', ticket.started, false], ['Estimate', ticket.estimate, ticket.late], ['Done', ticket.done, false]]
+      .forEach(function (time) {
+      if (!time[1]) return;
       var row = el('div');
-      row.appendChild(el('dt', null, pair[0]));
+      row.appendChild(el('dt', null, time[0]));
       var value = el('dd');
-      value.appendChild(timeOf(pair[1]));
-      if (pair[0] === 'Estimate' && ticket.late) value.appendChild(el('span', 'late', 'late'));
+      value.appendChild(timeOf(time[1]));
+      if (time[2]) value.appendChild(el('span', 'late', 'late'));
       row.appendChild(value);
       list.appendChild(row);
     });
@@ -2138,6 +2150,7 @@
   setUpSelection();
   setUpLayout();
   setUpKeys();
+  ['focusout', 'input', 'submit'].forEach(function (type) { document.addEventListener(type, checkWaitingRound); });
   // The picks come before the first draw, so a card never shows as open for a moment when it is decided.
   Promise.all([api('/api/state'), api('/api/answers')])
     .then(function (both) {

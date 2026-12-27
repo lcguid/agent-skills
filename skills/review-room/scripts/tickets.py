@@ -22,8 +22,12 @@ IN_PROGRESS_LABEL = "in-progress"   # the label that ship-it puts on a claimed t
 STATES = {"open": "Open", "in_progress": "In progress", "pr_open": "PR open", "merged": "Merged",
           "closed": "Closed"}
 DONE_STATES = {"merged", "closed"}   # a ticket in one of these states is done
-# A time as GitHub sends it, in UTC. A time in any other form is dropped.
+# A time as GitHub sends it, in UTC. A time in any other form is dropped. The server writes its own times so too.
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+# The review decisions of an open pull request that leave it waiting for the leader. "CHANGES_REQUESTED"
+# waits for its author; "APPROVED" waits for nobody. None: the repository asks for no review.
+WAITS_FOR_LEADER = {None, "REVIEW_REQUIRED"}
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
@@ -96,8 +100,7 @@ def nodes_of(node, field):
 
 def state_of(node):
     states = {pr.get("state") for pr in nodes_of(node, "closedByPullRequestsReferences")}
-    labels = {label.get("name") for label in (node.get("labels") or {}).get("nodes") or []
-              if isinstance(label, dict)}
+    labels = {label.get("name") for label in nodes_of(node, "labels")}
     if "MERGED" in states:
         return "merged"
     if node.get("state") == "CLOSED":
@@ -133,7 +136,7 @@ def needs_approval(node, state):
         return None
     for pr in nodes_of(node, "closedByPullRequestsReferences"):
         repo = (pr.get("repository") or {}).get("nameWithOwner")
-        if (pr.get("state") == "OPEN" and pr.get("isDraft") is False and pr.get("reviewDecision") != "APPROVED"
+        if (pr.get("state") == "OPEN" and pr.get("isDraft") is False and pr.get("reviewDecision") in WAITS_FOR_LEADER
                 and spec_ok(pr.get("number")) and repo_ok(repo)):
             return {"number": pr["number"], "url": pull_url(repo, pr["number"])}
     return None
@@ -236,7 +239,7 @@ def utc(text):
         at = datetime.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
         if at.tzinfo is None:
             return None
-        return at.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return at.astimezone(datetime.timezone.utc).strftime(TIME_FORMAT)
     except (ValueError, OverflowError):   # not a time, or a time that leaves the calendar in UTC
         return None
 
@@ -248,7 +251,7 @@ def with_times(ticket, estimates, now):
     return {"started": None, "done": None, "needs_approval": None, **ticket, "estimate": estimate, "late": late}
 
 
-def view(tracker, estimates=None, now=""):
+def view(tracker, estimates, now):
     """What every reader of the Workflow tab receives. now is the time in GitHub's form, for "late"."""
     if not tracker:
         return {"linked": False}
