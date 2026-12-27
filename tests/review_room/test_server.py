@@ -2412,6 +2412,7 @@ class ReviewServer(unittest.TestCase):
         self.tickets_when(lambda t: t["list"] is not None)
         good = {"repo": "lcguid/agent-skills", "ticket": 10, "at": "2030-01-01T09:00:00Z"}
         for change in [{"at": "tomorrow"}, {"at": "2030-01-01T09:00:00"}, {"at": 5}, {"at": ""},
+                       {"at": "0001-01-01T00:00:00+01:00"},
                        {"ticket": "10"}, {"ticket": 0}, {"ticket": True}, {"repo": "-x/y"}, {"repo": None}]:
             with self.subTest(change):
                 status, body = self.set_estimate({**good, **change})
