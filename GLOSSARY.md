@@ -108,6 +108,10 @@ _Avoid_: Reply (a reply answers a comment), answer (the leader's pick answers a 
 The leader's request to Claude to show one question card as a picture: a diagram, one mockup, or three mockup options. Like an ask, it wakes Claude at once. Claude's picture shows under the card, marked New.
 _Avoid_: Ask (an ask wants words), Improve this diagram (it redraws a diagram that is already in the round)
 
+**Mockup**:
+One self-contained HTML file that Claude writes to show a layout, a colour or a flow on a question card, with an optional PNG screenshot. The page shows the screenshot as an image; "Open live" runs the mockup in a locked frame that cannot read the review page, its data or a secret link (ADR-0008).
+_Avoid_: Prototype (a prototype is code to keep), preview (a preview is a deploy), diagram (a diagram is a drawing checked against the SVG allowlist)
+
 **Final input**:
 The one text that the leader edits from Claude's summary of the comments and sends to Claude with a submit.
 _Avoid_: Feedback, summary (the summary is only its start)
