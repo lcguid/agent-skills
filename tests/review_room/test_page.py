@@ -9,6 +9,7 @@ import json
 import os
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zlib
 
 import browser
 
@@ -2076,6 +2078,132 @@ class ReviewPage(unittest.TestCase):
         self.browser.open(f"{self.base}/?t={self.leader}")
         self.wait("!!block('q-1')")
         self.assertEqual(self.page("document.querySelectorAll('#doc .show-me').length"), 3)
+
+
+    # Mockups: the screenshot shows under the card as a plain image; Open live runs the mockup in a locked frame.
+
+    @staticmethod
+    def png(width=48, height=30):
+        """A real PNG image, grey, as Claude's screenshot."""
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        rows = b"".join(b"\x00" + b"\x80" * width for _ in range(height))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    def publish_mockups(self, target, *mockups):
+        """Claude publishes mockups with the show-me command: (title, html, screenshot?) for each."""
+        folder = tempfile.mkdtemp(dir=self.home)
+        entries = []
+        for n, (title, html, screenshot) in enumerate(mockups):
+            with open(os.path.join(folder, f"m{n}.html"), "w", encoding="utf-8") as f:
+                f.write(html)
+            entry = {"title": title, "caption": f"{title}, as a phone shows it.", "html": f"m{n}.html"}
+            if screenshot:
+                with open(os.path.join(folder, f"m{n}.png"), "wb") as f:
+                    f.write(self.png())
+                entry["screenshot"] = f"m{n}.png"
+            entries.append(entry)
+        file = os.path.join(folder, "mockups.json")
+        with open(file, "w", encoding="utf-8") as f:
+            json.dump({"mockups": entries}, f)
+        run("show-me", "--review", self.review, *target, "--file", file, env=self.env)
+
+    def show_me_request(self, question_id, choice):
+        self.post(f"/api/show-me?t={self.leader}", {"question": question_id, "choice": choice})
+        return self.show_me_requests()[-1]["id"]
+
+    SHOTS = "Array.from(block('{0}').querySelectorAll('.mockup'))"
+
+    def test_three_mockup_screenshots_show_under_the_card_side_by_side_and_stack_on_a_phone(self):
+        self.size(1440)
+        self.open_questions_round()
+        request = self.show_me_request("q-1", "options")
+        self.publish_mockups(["--request", request], *[(f"Option {x}", f"<p>Option {x}</p>", True) for x in "ABC"])
+        shots = self.SHOTS.format("q-1")
+        self.wait(f"{shots}.length === 3 && {shots}.every(function (m) {{ var i = m.querySelector('img');"
+                  " return i && i.complete && i.naturalWidth === 48; })")
+        seen = self.page(f"{shots}.map(function (m) {{ var i = m.querySelector('img'), r = m.getBoundingClientRect();"
+                         " return [m.querySelector('.mockup-title').textContent, i.getAttribute('alt'),"
+                         " /^\\/mockups\\/[0-9a-f]{32}\\.png$/.test(i.getAttribute('src')), r.top, r.left,"
+                         " m.textContent.indexOf('Open live') >= 0]; })")
+        self.assertEqual([s[0] for s in seen], ["Option A", "Option B", "Option C"])
+        self.assertEqual([s[1] for s in seen], ["Screenshot of Option A", "Screenshot of Option B", "Screenshot of Option C"])
+        self.assertEqual([s[2] for s in seen], [True, True, True])
+        self.assertEqual([s[5] for s in seen], [True, True, True])
+        self.assertEqual(len({round(s[3]) for s in seen}), 1)   # one row on a wide screen
+        self.assertTrue(seen[0][4] < seen[1][4] < seen[2][4])
+        box = self.pictures_of("q-1")
+        self.assertIn("Claude shows three mockup options", self.page(f"{box}.textContent"))
+        self.assertEqual(self.page(f"{box}.querySelector('.mark').textContent"), "New")
+        self.assertEqual(self.page("document.querySelectorAll('iframe').length"), 0)   # nothing runs until Open live
+        self.size(390, 844)
+        tops = self.page(f"{shots}.map(function (m) {{ return m.getBoundingClientRect().top; }})")
+        self.assertTrue(tops[0] < tops[1] < tops[2], tops)   # stacked on a phone
+        self.assertFalse(self.page("document.documentElement.scrollWidth > window.innerWidth"))
+
+    def test_open_live_runs_the_mockup_in_a_sandboxed_frame_that_cannot_read_the_parent_page(self):
+        self.size(1440)
+        self.open_questions_round()
+        # A hostile mockup: it knows the leader's link and tries every way out of its frame.
+        probe = ("<!doctype html><title>Probe</title><p>Probe</p><script>"
+                 "var r = {};"
+                 "function t(name, f) { try { r[name] = 'read: ' + String(f()).slice(0, 60); } catch (e) { r[name] = 'blocked'; } }"
+                 "t('parent_document', function () { return parent.document.title; });"
+                 "t('parent_url', function () { return parent.location.href; });"
+                 "t('top_url', function () { return top.location.href; });"
+                 "t('cookie', function () { return document.cookie; });"
+                 "t('storage', function () { return localStorage.length; });"
+                 "r.referrer = document.referrer; r.origin = self.origin;"
+                 f"fetch('/api/state?t={self.leader}').then(function (x) {{ return x.text(); }})"
+                 ".then(function (x) { r.fetch = 'read: ' + x.slice(0, 60); }, function () { r.fetch = 'blocked'; })"
+                 ".then(function () { parent.postMessage(r, '*'); });"
+                 "</script>")
+        self.publish_mockups(["--question", "q-2"], ("The probe", probe, False))
+        shots = self.SHOTS.format("q-2")
+        self.wait(f"{shots}.length === 1")
+        self.page("window.probe = null; window.addEventListener('message', function (e) {"
+                  " window.probe = { origin: e.origin, data: e.data }; }); true")
+        self.page(f"{shots}[0].querySelector('button').click(); true")
+        frame = self.wait("document.querySelector('dialog[open] iframe') && {"
+                          " sandbox: document.querySelector('dialog[open] iframe').getAttribute('sandbox'),"
+                          " src: document.querySelector('dialog[open] iframe').getAttribute('src'),"
+                          " title: document.querySelector('dialog[open] iframe').getAttribute('title') }")
+        self.assertEqual(frame["sandbox"], "allow-scripts")
+        self.assertRegex(frame["src"], r"^/mockups/[0-9a-f]{32}$")   # its own route, with no link
+        self.assertEqual(frame["title"], "The probe")
+        probe_seen = self.wait("window.probe")
+        self.assertEqual(probe_seen["origin"], "null")   # an opaque origin, not the page's
+        self.assertEqual(probe_seen["data"], {"parent_document": "blocked", "parent_url": "blocked", "top_url": "blocked",
+                                              "cookie": "blocked", "storage": "blocked", "referrer": "", "origin": "null",
+                                              "fetch": "blocked"})
+        self.page("document.querySelector('dialog[open] .close-live').click(); true")
+        self.wait("!document.querySelector('dialog[open]') && document.querySelectorAll('iframe').length === 0")
+
+    def test_a_mockup_without_a_screenshot_shows_open_live_only(self):
+        self.open_questions_round()
+        self.publish_mockups(["--question", "q-3"], ("Rail on the left", "<p>Rail</p>", False))
+        shots = self.SHOTS.format("q-3")
+        self.wait(f"{shots}.length === 1")
+        seen = self.page(f"[{shots}[0].querySelectorAll('img').length, {shots}[0].querySelector('button').textContent,"
+                         f" {shots}[0].querySelector('.mockup-title').textContent]")
+        self.assertEqual(seen, [0, "Open live", "Rail on the left"])
+        self.assertIn("Claude added a mockup", self.page(f"{self.pictures_of('q-3')}.textContent"))
+
+    def test_the_leader_dismisses_a_waiting_request_and_an_invited_person_cannot(self):
+        self.open_questions_round()
+        self.show_me_request("q-1", "mockup")
+        box = self.pictures_of("q-1")
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
+        self.browser.open(self.invite_link("Ana"))
+        self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
+        self.assertEqual(self.page(f"{box}.querySelectorAll('button').length"), 0)
+        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.wait(f"!!{box} && !!{box}.querySelector('button')")
+        self.assertEqual(self.page(f"{box}.querySelector('button').textContent"), "Dismiss")
+        self.page(f"{box}.querySelector('button').click(); true")
+        self.wait(f"!{box}")
+        self.assertEqual(self.show_me_requests(), [])
 
 
 if __name__ == "__main__":

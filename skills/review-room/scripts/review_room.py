@@ -6,6 +6,7 @@ commands both go through the server's HTTP interface. Review data lives under
 REVIEW_ROOM_HOME (default ~/.review-room), one folder per project and topic.
 """
 import argparse
+import base64
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 # path, so name it here: it is this skill's own code, not a file from the current folder.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
+import mockups  # noqa: E402
 import spec_issue  # noqa: E402
 import tickets  # noqa: E402
 import workflow  # noqa: E402
@@ -91,6 +93,8 @@ PERMISSIONS = {
     "clarify": ({"claude"}, "Only Claude clarifies an ask."),
     "show_me": ({"leader"}, "Only the leader asks Claude to show a question card as a picture."),
     "attach_diagram": ({"claude"}, "Only Claude adds a diagram to a question card."),
+    "publish_mockup": ({"claude"}, "Only Claude publishes a mockup on a question card."),
+    "dismiss_show_me": ({"leader"}, "Only the leader dismisses a Show me request."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
@@ -613,13 +617,18 @@ def question_card(round_, question_id):
 
 def pictures_view(state):
     """The Show me requests and the pictures on the cards, as every reader sees them. A request is
-    "answered" once a picture names it, and "waiting" (for Claude) before; worked out, never stored.
+    "answered" once a picture names it, "dismissed" once the leader dismissed it, and "waiting" (for
+    Claude) before; worked out, never stored. A mockup is only its title, caption and two routes.
     Each diagram also holds its drawing, as a diagram block does."""
-    pictures = state.get("pictures", [])
-    answered = {p["request"] for p in pictures}
-    return {"requests": [dict(r, state="answered" if r["id"] in answered else "waiting")
-                         for r in state.get("show_me", [])],
-            "pictures": with_drawings(pictures, "pic-")}
+    return {"requests": [dict(r, state=request_state(state, r)) for r in state.get("show_me", [])],
+            "pictures": with_drawings(state.get("pictures", []), "pic-")}
+
+
+def request_state(state, request):
+    """answered (a picture names it), dismissed (by the leader) or waiting (for Claude)."""
+    if any(p["request"] == request["id"] for p in state.get("pictures", [])):
+        return "answered"
+    return "dismissed" if request.get("dismissed") else "waiting"
 
 
 def picture_problem(diagram, picture_id):
@@ -630,6 +639,39 @@ def picture_problem(diagram, picture_id):
     if extra:
         return f"A diagram on a card holds only {', '.join(PICTURE_FIELDS)}; remove {', '.join(extra)}."
     return diagrams.diagram_problem({"id": picture_id, **diagram})
+
+
+def picture_target(state, payload, kind):
+    """The question card and the Show me request (or None) that a picture from Claude names, as
+    (question, request, None); or (None, None, (status, why)) when the picture cannot go there.
+    A picture answers a waiting request on a card of the latest round, or comes unasked with "question".
+    kind is "diagram" or "mockups": a diagram answers a diagram request, mockups a mockup or options request."""
+    question = payload.get("question")
+    request = None
+    if "request" in payload:
+        request = next((r for r in state.get("show_me", []) if r["id"] == payload["request"]), None)
+        if request is None:
+            return None, None, (404, f"There is no Show me request {payload['request']!r}.")
+        if question is not None and question != request["question"]:
+            return None, None, (400, f"Request {request['id']} is on question {request['question']!r}, "
+                                     f"not {question!r}. Give one of them.")
+        question = request["question"]
+    latest = latest_round(state)
+    if question_card(latest, question) is None:
+        return None, None, (400, f"Name a \"request\" or a \"question\": there is no question card "
+                                 f"{question!r} in round {latest['number']}.")
+    if request is not None:
+        if kind == "diagram" and request["choice"] != "diagram":
+            return None, None, (409, f"Request {request['id']} asks for {request['choice']!r} (a mockup), "
+                                     "not a diagram.")
+        if kind == "mockups" and request["choice"] == "diagram":
+            return None, None, (409, f"Request {request['id']} asks for a diagram, not mockups.")
+        if request_state(state, request) == "dismissed":
+            return None, None, (409, f"The leader dismissed request {request['id']}. Do not answer it.")
+        if request_state(state, request) == "answered":
+            return None, None, (409, f"Request {request['id']} is already answered. Add another {kind} "
+                                     "to the card with \"question\".")
+    return question, request, None
 
 
 def chat_view(messages):
@@ -795,13 +837,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send(403, message)
         return False
 
-    def send(self, code, body, ctype="text/plain; charset=utf-8"):
+    def send(self, code, body, ctype="text/plain; charset=utf-8", policy="default-src 'self'"):
         data = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'")
+        self.send_header("Content-Security-Policy", policy)
         self.send_header("Referrer-Policy", "no-referrer")   # the URL holds the secret link
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -810,6 +852,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         query = parse_qs(url.query)
+        if url.path.startswith("/mockups/"):
+            return self.send_mockup(url)
         if url.path in STATIC:   # page code and styles hold no review data
             name, ctype = STATIC[url.path]
             with open(os.path.join(PAGE_DIR, name), "rb") as f:
@@ -905,6 +949,17 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(404, "Not found.")
 
 
+    def send_mockup(self, url):
+        """A mockup or its screenshot, on its own route and in the locked frame (ADR-0008). The route takes
+        no link and sends nothing but the stored file: a mockup must never see a secret link or review data."""
+        if url.query or "?" in self.path:
+            return self.send(400, "A mockup route takes no link and no query.")
+        found = mockups.read(self.review, url.path)
+        if found is None:
+            return self.send(404, "Not found.")
+        data, ctype, policy = found
+        return self.send(200, data, ctype, policy)
+
     def do_POST(self):
         url = urlparse(self.path)
         person = self.person(parse_qs(url.query))
@@ -914,9 +969,12 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             return self.send(400, "The Content-Length header is not a number.")
-        if length > MAX_BODY:
+        # Only Claude sends mockups, and a mockup with its screenshot is larger than a round.
+        limit = (mockups.MAX_UPLOAD if url.path == "/api/pictures" and may(person, "publish_mockup", {})
+                 else MAX_BODY)
+        if length > limit:
             self.close_connection = True
-            return self.send(413, f"The request body is larger than {MAX_BODY} bytes.")
+            return self.send(413, f"The request body is larger than {limit} bytes.")
         try:
             payload = json.loads(self.rfile.read(length) or b"{}")
         except (ValueError, json.JSONDecodeError):
@@ -954,6 +1012,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/show-me":
             return self.show_me(person, payload)
         if url.path == "/api/pictures":
+            if "mockups" in payload:
+                return self.publish_mockups(person, payload)
             return self.attach_diagram(person, payload)
         if url.path == "/api/answers":
             return self.pick(person, payload)
@@ -1001,6 +1061,9 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/api/comments/([^/]+)/replies", url.path)
         if match:
             return self.add_reply(person, unquote(match.group(1)), payload)
+        match = re.fullmatch(r"/api/show-me/([^/]+)/dismiss", url.path)
+        if match:
+            return self.dismiss_show_me(person, unquote(match.group(1)))
         match = re.fullmatch(r"/api/asks/([^/]+)/clarify", url.path)
         if match:
             return self.clarify(person, unquote(match.group(1)), payload)
@@ -1625,27 +1688,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, problem)
             pictures = state.setdefault("pictures", [])
             picture_id = f"p{len(pictures) + 1}"
-            question = payload.get("question")
-            request = None
-            if "request" in payload:
-                request = next((r for r in state.get("show_me", []) if r["id"] == payload["request"]), None)
-                if request is None:
-                    return self.send(404, f"There is no Show me request {payload['request']!r}.")
-                if question is not None and question != request["question"]:
-                    return self.send(400, f"Request {request['id']} is on question {request['question']!r}, "
-                                          f"not {question!r}. Give one of them.")
-                question = request["question"]
+            question, request, refused = picture_target(state, payload, "diagram")
+            if refused:
+                return self.send(*refused)
             latest = latest_round(state)
-            if question_card(latest, question) is None:
-                return self.send(400, f"Name a \"request\" or a \"question\": there is no question card "
-                                      f"{question!r} in round {latest['number']}.")
-            if request is not None:
-                if request["choice"] != "diagram":
-                    return self.send(409, f"Request {request['id']} asks for {request['choice']!r} (a mockup), "
-                                          "not a diagram.")
-                if any(p["request"] == request["id"] for p in pictures):
-                    return self.send(409, f"Request {request['id']} is already answered. Add another diagram "
-                                          "to the card with \"question\".")
             problem = picture_problem(payload.get("diagram"), picture_id)
             if problem:
                 return self.send(400, problem)
@@ -1656,6 +1702,56 @@ class Handler(BaseHTTPRequestHandler):
             pictures.append(picture)
             save(self.review, state)
         return self.send(201, json.dumps(picture), "application/json")
+
+    def publish_mockups(self, person, payload):
+        """Claude publishes one to three mockups on a question card of the latest round: the answer to a
+        mockup or options request, or unasked. Like a diagram, they show under the card and wake nobody;
+        they are still taken after a submit, and a finished review takes none."""
+        if not self.allowed(person, "publish_mockup"):
+            return None
+        if "diagram" in payload:
+            return self.send(400, "A picture is a \"diagram\" or \"mockups\", not both.")
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
+            question, request, refused = picture_target(state, payload, "mockups")
+            if refused:
+                return self.send(*refused)
+            problem = mockups.set_problem(payload.get("mockups"), request and request["choice"])
+            if problem:
+                return self.send(400, problem)
+            latest = latest_round(state)
+            pictures = state.setdefault("pictures", [])
+            picture = {"id": f"p{len(pictures) + 1}", "kind": "mockups", "question": question,
+                       "request": request and request["id"],
+                       "mockups": [mockups.store(self.review, m) for m in payload["mockups"]],
+                       "author": person["name"], "by": link_id(person), "role": person["role"],
+                       "round": latest["number"], "after_submit": bool(latest.get("submitted")), "at": now()}
+            pictures.append(picture)
+            save(self.review, state)
+        return self.send(201, json.dumps(picture), "application/json")
+
+    def dismiss_show_me(self, person, request_id):
+        """The leader dismisses a Show me request that still waits, so Claude no longer answers it. Claude
+        may answer after the submit, so the leader may dismiss then too; a finished review takes nothing."""
+        if not self.allowed(person, "dismiss_show_me"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
+            request = next((r for r in state.get("show_me", []) if r["id"] == request_id), None)
+            if request is None:
+                return self.send(404, f"There is no Show me request {request_id!r}.")
+            state_now = request_state(state, request)
+            if state_now != "waiting":
+                return self.send(409, f"Request {request_id} is already {state_now}.")
+            request["dismissed"] = now()
+            save(self.review, state)
+        return self.send(200, json.dumps(dict(request, state="dismissed")), "application/json")
 
     def reply_note(self, person, payload):
         """Claude replies to the leader's note on a pick of the submitted round. The note and the reply
@@ -1825,8 +1921,8 @@ def cmd_clarify(args):
 
 
 def cmd_show_me(args):
-    """Without --file: print the Show me requests that wait for you. With --file: add the diagram in it to
-    a question card, as the answer to --request, or unasked on --question."""
+    """Without --file: print the Show me requests that wait for you. With --file: add the diagram or the
+    mockups in it to a question card, as the answer to --request, or unasked on --question."""
     if args.file is None:
         if args.request or args.question:
             sys.exit("Give --file with --request or --question, for example: --request s1 --file diagram.json")
@@ -1839,9 +1935,30 @@ def cmd_show_me(args):
     if (args.request is None) == (args.question is None):
         sys.exit("Give --request (the Show me request you answer) or --question (a card you show unasked), not both.")
     with open(args.file, encoding="utf-8") as f:
-        diagram = json.load(f)
+        picture = json.load(f)
     target = {"request": args.request} if args.request else {"question": args.question}
-    return call(args.review, "claude", "/api/pictures", {**target, "diagram": diagram})
+    if isinstance(picture, dict) and "mockups" in picture:
+        return call(args.review, "claude", "/api/pictures", {**target, "mockups": mockup_files(args.file, picture)})
+    return call(args.review, "claude", "/api/pictures", {**target, "diagram": picture})
+
+
+def mockup_files(file, picture):
+    """The mockups that a mockups JSON file lists, with each HTML file and screenshot read in. Their paths
+    are relative to the JSON file. The server checks every one of them."""
+    folder = os.path.dirname(os.path.abspath(file))
+    found = []
+    for entry in picture["mockups"] if isinstance(picture["mockups"], list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("html"), str):
+            sys.exit("Each mockup in the file needs \"title\" and \"html\" (the path of its HTML file), "
+                     "and may have \"caption\" and \"screenshot\" (the path of a PNG file).")
+        mockup = dict(entry)
+        with open(os.path.join(folder, entry["html"]), encoding="utf-8") as f:
+            mockup["html"] = f.read()
+        if "screenshot" in entry:
+            with open(os.path.join(folder, entry["screenshot"]), "rb") as f:
+                mockup["screenshot"] = base64.b64encode(f.read()).decode("ascii")
+        found.append(mockup)
+    return found
 
 
 def cmd_draft(args):
@@ -2081,11 +2198,12 @@ def main(argv=None):
     p.add_argument("--text", help="your clarification; it shows under the block the leader asked about")
     p.set_defaults(func=cmd_clarify)
     p = sub.add_parser("show-me", help="list the leader's Show me requests that wait for you, or add a diagram "
-                                       "to a question card (Claude's command)")
+                                       "or mockups to a question card (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--request", help="the Show me request you answer, for example s1")
     p.add_argument("--question", help="the question card you add a diagram to unasked, for example q-format")
-    p.add_argument("--file", help="JSON file: the diagram, {\"title\": ..., \"caption\": ..., \"svg\" or \"mermaid\": ...}")
+    p.add_argument("--file", help="JSON file: the diagram, {\"title\": ..., \"caption\": ..., \"svg\" or \"mermaid\": ...}, "
+                                  "or mockups, {\"mockups\": [{\"title\": ..., \"html\": \"a.html\", \"screenshot\": \"a.png\"}]}")
     p.set_defaults(func=cmd_show_me)
     p = sub.add_parser("draft", help="write the summary draft and the left-out list of the final input "
                                      "(Claude's command)")

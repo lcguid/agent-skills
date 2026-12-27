@@ -4,11 +4,13 @@ Each test starts a real server on a temporary data folder and talks to it the
 way the page and Claude's commands do. Nothing here reads the data files.
 These are medium tests: they use real processes and loopback HTTP.
 """
+import base64
 import calendar
 import json
 import os
 import select
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,7 @@ import unittest
 import urllib.error
 import time
 import urllib.request
+import zlib
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI = os.path.join(REPO, "skills", "review-room", "scripts", "review_room.py")
@@ -976,7 +979,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["attach_diagram", "chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
-                          "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
+                          "publish_mockup", "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
                           "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
@@ -3172,6 +3175,269 @@ class ReviewServer(unittest.TestCase):
         [picture] = self.pictures()["pictures"]
         self.assertEqual((picture["question"], picture["round"]), ("q-format", 1))
 
+    # Mockups: Claude answers Show me with one or three mockups. Each is one HTML file and an optional PNG
+    # screenshot. The server serves a mockup only on its own route, in a locked frame (ADR-0008).
+
+    MOCKUP_HTML = ("<!doctype html><title>Rail on the left</title><style>body{margin:0}</style>"
+                   "<main><h1>Rail on the left</h1><button onclick=\"this.textContent='Clicked'\">Try it</button></main>")
+
+    @staticmethod
+    def png(width=4, height=3):
+        """A real, tiny PNG image: grey pixels."""
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        rows = b"".join(b"\x00" + b"\x80" * width for _ in range(height))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+    def mockup(self, title="Rail on the left", html=None, screenshot=True, **fields):
+        return {"title": title, "caption": "The threads sit in a rail on the left.",
+                "html": self.MOCKUP_HTML if html is None else html,
+                **({"screenshot": base64.b64encode(self.png() if screenshot is True else screenshot).decode()}
+                   if screenshot else {}), **fields}
+
+    def publish_mockups(self, *mockups, token=None, **target):
+        return self.post(f"/api/pictures?t={self.claude if token is None else token}",
+                         {**target, "mockups": list(mockups) or [self.mockup()]})
+
+    def fetch(self, path, method="GET"):
+        """Status, headers and raw body of one request, without a link unless the path holds one."""
+        req = urllib.request.Request(self.base + path, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+
+    def mockup_files(self, folder, *mockups):
+        """Write each mockup's HTML (and its screenshot) next to a mockups.json, as Claude does; return its path."""
+        entries = []
+        for n, (title, screenshot) in enumerate(mockups):
+            html = os.path.join(folder, f"option-{n}.html")
+            with open(html, "w", encoding="utf-8") as f:
+                f.write(self.MOCKUP_HTML.replace("Rail on the left", title))
+            entry = {"title": title, "html": f"option-{n}.html"}
+            if screenshot:
+                with open(os.path.join(folder, f"option-{n}.png"), "wb") as f:
+                    f.write(self.png())
+                entry["screenshot"] = f"option-{n}.png"
+            entries.append(entry)
+        file = os.path.join(folder, "mockups.json")
+        with open(file, "w", encoding="utf-8") as f:
+            json.dump({"mockups": entries}, f)
+        return file
+
+    def test_claude_publishes_a_mockup_with_a_screenshot_and_it_answers_the_request(self):
+        self.publish_questions()
+        request = json.loads(self.show_me("mockup")[1])["id"]
+        status, body = self.publish_mockups(request=request)
+        self.assertEqual(status, 201, body)
+        seen = self.pictures()
+        self.assertEqual([r["state"] for r in seen["requests"]], ["answered"])
+        [picture] = seen["pictures"]
+        self.assertEqual((picture["kind"], picture["question"], picture["request"], picture["round"], picture["author"]),
+                         ("mockups", "q-format", request, 1, "Claude"))
+        [shown] = picture["mockups"]
+        self.assertEqual((shown["title"], shown["caption"]), ("Rail on the left", "The threads sit in a rail on the left."))
+        self.assertRegex(shown["live"], r"^/mockups/[0-9a-f]{32}$")
+        self.assertEqual(shown["screenshot"], shown["live"] + ".png")
+        self.assertEqual(self.events(self.claude)[1:], [])   # the show_me line only: a mockup wakes nobody
+
+    def test_the_mockup_route_serves_the_html_exactly_under_a_sandbox_policy_and_nothing_else(self):
+        self.publish_questions()
+        self.publish_mockups(question="q-format")
+        [shown] = self.pictures()["pictures"][0]["mockups"]
+        status, headers, body = self.fetch(shown["live"])
+        self.assertEqual(status, 200)
+        self.assertEqual(body.decode("utf-8"), self.MOCKUP_HTML)   # the stored file, and no review data
+        self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        policy = [part.strip() for part in headers["Content-Security-Policy"].split(";")]
+        self.assertEqual(policy[0], "sandbox allow-scripts")   # scripts run, in an opaque origin
+        for never in ["allow-same-origin", "allow-forms", "allow-top-navigation", "allow-popups", "allow-modals"]:
+            self.assertNotIn(never, headers["Content-Security-Policy"])
+        for rule in ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'"]:
+            self.assertIn(rule, policy)
+        self.assertEqual(headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+        self.assertIsNone(headers["Set-Cookie"])
+        self.assertIsNone(headers["Access-Control-Allow-Origin"])
+        status, headers, body = self.fetch(shown["screenshot"])
+        self.assertEqual((status, headers["Content-Type"], body), (200, "image/png", self.png()))
+        self.assertTrue(headers["Content-Security-Policy"].startswith("sandbox"))
+
+    def test_the_mockup_route_refuses_a_link_and_any_path_that_is_not_a_stored_mockup(self):
+        self.publish_questions()
+        self.publish_mockups(self.mockup(screenshot=False), question="q-format")
+        [shown] = self.pictures()["pictures"][0]["mockups"]
+        self.assertIsNone(shown["screenshot"])
+        for path in [f"{shown['live']}?t={self.leader}", f"{shown['live']}?t={self.claude}", f"{shown['live']}?x=1",
+                     shown["live"] + ".png", shown["live"] + ".json", shown["live"] + "/", "/mockups/" + "0" * 32,
+                     "/mockups/../state.json", "/mockups/%2e%2e/state.json", "/mockups/", "/mockups/state.json",
+                     f"/mockups/{shown['live'][9:].upper()}"]:
+            status, headers, body = self.fetch(path)
+            self.assertIn(status, (400, 404), path)
+            self.assertNotIn(self.leader.encode(), body, path)
+            self.assertNotIn(b"CSV export", body, path)
+            self.assertIsNone(headers["Set-Cookie"], path)
+        self.assertEqual(self.fetch(shown["live"], method="POST")[0], 403)   # a write needs a link, and this is none
+
+    def test_claude_publishes_three_mockup_options_for_an_options_request_and_one_for_a_mockup_request(self):
+        self.publish_questions()
+        options = json.loads(self.show_me("options")[1])["id"]
+        one = json.loads(self.show_me("mockup")[1])["id"]
+        for count in [1, 2, 4]:
+            status, body = self.publish_mockups(*[self.mockup(f"Option {n}") for n in range(count)], request=options)
+            self.assertEqual(status, 400, count)
+            self.assertIn("three", body)
+        status, body = self.publish_mockups(self.mockup("A"), self.mockup("B"), request=one)
+        self.assertEqual(status, 400)
+        self.assertIn("one", body)
+        status, body = self.publish_mockups(*[self.mockup(f"Option {n}") for n in "ABC"], request=options)
+        self.assertEqual(status, 201, body)
+        self.assertEqual([m["title"] for m in self.pictures()["pictures"][0]["mockups"]], ["Option A", "Option B", "Option C"])
+        status, body = self.publish_mockups(*[self.mockup(f"Option {n}") for n in "ABC"], request=options)
+        self.assertEqual(status, 409)
+        self.assertIn("already", body)
+        self.assertEqual([r["state"] for r in self.pictures()["requests"]], ["answered", "waiting"])
+
+    def test_mockups_answer_only_a_mockup_request_and_a_card_takes_one_to_three_unasked(self):
+        self.publish_questions()
+        diagram = json.loads(self.show_me("diagram")[1])["id"]
+        status, body = self.publish_mockups(request=diagram)
+        self.assertEqual(status, 409)
+        self.assertIn("diagram", body)
+        self.assertEqual(self.publish_mockups(question="q-none")[0], 400)
+        self.assertEqual(self.post(f"/api/pictures?t={self.claude}", {"question": "q-format", "mockups": []})[0], 400)
+        self.assertEqual(self.publish_mockups(*[self.mockup(f"M{n}") for n in range(4)], question="q-format")[0], 400)
+        self.assertEqual(self.post(f"/api/pictures?t={self.claude}", {"question": "q-format", "mockups": [self.mockup()],
+                                                                       "diagram": {"title": "Both", "svg": self.SVG}})[0], 400)
+        self.assertEqual(self.pictures()["pictures"], [])
+        self.assertEqual(self.publish_mockups(self.mockup("A"), self.mockup("B"), question="q-format")[0], 201)
+
+    def test_a_mockup_must_be_html_text_and_a_screenshot_must_be_a_png_within_their_size_limits(self):
+        self.publish_questions()
+        not_png = [b"GIF89a" + b"\x00" * 20, b"<svg onload=alert(1)>", b"\x89PNG\r\n\x1a\n", self.png()[:-12],
+                   b"\x89PNG\r\n\x1a\n" + b"\x00" * 4 + b"tEXt" + self.png()[16:]]
+        for screenshot in not_png:
+            status, body = self.publish_mockups(self.mockup(screenshot=screenshot), question="q-format")
+            self.assertEqual(status, 400, screenshot[:12])
+            self.assertIn("PNG", body)
+        for bad in [self.mockup(screenshot=False, html=""), self.mockup(screenshot=False, html=["<p>"]),
+                    self.mockup(title=""), self.mockup(screenshot=False, extra="x"), "not a mockup",
+                    {**self.mockup(screenshot=False), "screenshot": "not base64!"}]:
+            status, body = self.publish_mockups(bad, question="q-format")
+            self.assertEqual(status, 400, bad)
+        status, body = self.publish_mockups(self.mockup(html="<p>" + "x" * 500_000), question="q-format")
+        self.assertEqual(status, 400)
+        self.assertIn("500000 bytes", body)
+        big = self.png()[:-12] + b"\x00\x1e\x84\x80tEXt" + b"x" * 2_000_000 + b"\x00\x00\x00\x00" + self.png()[-12:]
+        status, body = self.publish_mockups(self.mockup(screenshot=big), question="q-format")
+        self.assertEqual(status, 400)
+        self.assertIn("2000000 bytes", body)
+        self.assertEqual(self.pictures()["pictures"], [])
+
+    def test_a_request_body_larger_than_the_mockup_limit_is_refused_and_only_claude_may_send_a_large_one(self):
+        self.publish_questions()
+        payload = json.dumps({"question": "q-format", "mockups": [self.mockup(html="x" * 1_500_000)]}).encode()
+        self.assertEqual(self.post_raw(f"/api/pictures?t={self.leader}", payload), 413)   # the usual 1 MB limit
+        self.assertEqual(self.post_raw(f"/api/pictures?t={self.claude}", payload), 400)   # read, then refused as too big
+        self.assertEqual(self.post_raw(f"/api/pictures?t={self.claude}", b"{}", length=20_000_000), 413)
+
+    def test_only_claude_publishes_a_mockup(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        for token in [self.leader, ana]:
+            status, body = self.publish_mockups(question="q-format", token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertEqual(self.pictures()["pictures"], [])
+        self.assertIn("publish_mockup", self.state(self.claude)["can"])
+        self.assertNotIn("publish_mockup", self.state(self.leader)["can"])
+        self.assertNotIn("publish_mockup", self.state(ana)["can"])
+
+    def test_claude_still_publishes_a_mockup_after_the_submit_but_not_after_the_finish(self):
+        self.publish_questions()
+        request = json.loads(self.show_me("mockup")[1])["id"]
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.publish_mockups(request=request)[0], 201)
+        self.assertTrue(self.pictures()["pictures"][0]["after_submit"])
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.publish_mockups(question="q-format")
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
+    def test_claudes_show_me_command_publishes_mockups_with_and_without_a_screenshot(self):
+        self.publish_questions()
+        options = json.loads(self.show_me("options")[1])["id"]
+        folder = tempfile.mkdtemp(dir=self.home)
+        file = self.mockup_files(folder, ("Rail on the left", True), ("Rail on the right", False), ("No rail", True))
+        published = self.show_me_command("--request", options, "--file", file)
+        self.assertEqual((published["kind"], published["request"]), ("mockups", options))
+        self.assertEqual([m["title"] for m in published["mockups"]], ["Rail on the left", "Rail on the right", "No rail"])
+        self.assertEqual([m["screenshot"] is None for m in published["mockups"]], [False, True, False])
+        status, _, body = self.fetch(published["mockups"][1]["live"])
+        self.assertEqual((status, body.decode()), (200, self.MOCKUP_HTML.replace("Rail on the left", "Rail on the right")))
+        self.assertEqual(self.show_me_command()["requests"], [])
+        unasked = self.show_me_command("--question", "q-format", "--file", self.mockup_files(folder, ("Only one", False)))
+        self.assertEqual((unasked["request"], len(unasked["mockups"])), (None, 1))
+
+    # The leader dismisses a Show me request that still waits, for example a mockup that is no longer needed.
+
+    def dismiss(self, request, token=None):
+        return self.post(f"/api/show-me/{request}/dismiss?t={self.leader if token is None else token}", {})
+
+    def test_the_leader_dismisses_a_waiting_request_and_claude_no_longer_sees_it(self):
+        self.publish_questions()
+        request = json.loads(self.show_me("options")[1])["id"]
+        kept = json.loads(self.show_me("diagram")[1])["id"]
+        status, body = self.dismiss(request)
+        self.assertEqual(status, 200, body)
+        self.assertEqual([(r["id"], r["state"]) for r in self.pictures()["requests"]],
+                         [(request, "dismissed"), (kept, "waiting")])
+        self.assertEqual([r["id"] for r in self.show_me_command()["requests"]], [kept])
+        status, body = self.publish_mockups(*[self.mockup(n) for n in "ABC"], request=request)
+        self.assertEqual(status, 409)
+        self.assertIn("dismissed", body)
+        self.assertEqual(self.dismiss(request)[0], 409)   # already dismissed
+        self.assertEqual(self.dismiss("s99")[0], 404)
+
+    def test_an_answered_request_cannot_be_dismissed_and_only_the_leader_dismisses(self):
+        self.publish_questions()
+        answered = json.loads(self.show_me()[1])["id"]
+        self.attach(request=answered)
+        status, body = self.dismiss(answered)
+        self.assertEqual(status, 409)
+        self.assertIn("answered", body)
+        waiting = json.loads(self.show_me("mockup")[1])["id"]
+        for token in [self.claude, self.invite("Ana")]:
+            status, body = self.dismiss(waiting, token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only the leader", body)
+        self.assertEqual([r["state"] for r in self.pictures()["requests"]], ["answered", "waiting"])
+        self.assertIn("dismiss_show_me", self.state(self.leader)["can"])
+        self.assertNotIn("dismiss_show_me", self.state(self.claude)["can"])
+
+    def test_the_leader_still_dismisses_a_waiting_request_after_the_submit_but_not_after_the_finish(self):
+        self.publish_questions()
+        first = json.loads(self.show_me("mockup")[1])["id"]
+        second = json.loads(self.show_me("options")[1])["id"]
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.dismiss(first)[0], 200)   # Claude may still answer after the submit, so it may be stopped
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.dismiss(second)
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
+    def test_a_write_to_a_mockup_route_with_the_leaders_link_finds_nothing(self):
+        self.publish_questions()
+        self.publish_mockups(question="q-format")
+        [shown] = self.pictures()["pictures"][0]["mockups"]
+        before = self.pictures()
+        status, _, body = self.fetch(f"{shown['live']}?t={self.leader}", method="POST")
+        self.assertEqual(status, 404)
+        self.assertNotIn(b"CSV export", body)
+        self.assertEqual(self.pictures(), before)
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -3221,6 +3487,8 @@ class ReviewServer(unittest.TestCase):
         "read the Show me requests and pictures": {"leader", "claude", "invited"},
         "ask Claude to show a card": {"leader"},
         "add a diagram to a card": {"claude"},
+        "publish a mockup": {"claude"},
+        "dismiss a Show me request": {"leader"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -3257,6 +3525,8 @@ class ReviewServer(unittest.TestCase):
         def act(action, token):
             if action == "revoke an invite":   # a fresh link to revoke on each call
                 target = json.loads(self.post(f"/api/invites?t={self.leader}", {"name": next(names)})[1])["id"]
+            if action == "dismiss a Show me request":   # a fresh waiting request to dismiss on each call
+                waiting = json.loads(self.show_me("mockup")[1])["id"]
             if action == "apply a change":   # a fresh proposal to apply on each call
                 proposal = self.propose({"id": "us-1", "text": f"A story for {next(names)}."})
             calls = {
@@ -3311,6 +3581,8 @@ class ReviewServer(unittest.TestCase):
                 "read the Show me requests and pictures": lambda: self.get(f"/api/pictures?t={token}"),
                 "ask Claude to show a card": lambda: self.show_me(token=token),
                 "add a diagram to a card": lambda: self.attach(token=token, question="q-format"),
+                "publish a mockup": lambda: self.publish_mockups(token=token, question="q-format"),
+                "dismiss a Show me request": lambda: self.dismiss(waiting, token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
