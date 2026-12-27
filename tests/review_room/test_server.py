@@ -975,7 +975,7 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
+                         ["attach_diagram", "chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
                           "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
                           "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
@@ -3209,6 +3209,9 @@ class ReviewServer(unittest.TestCase):
         "set Claude's status": {"claude"},
         "ask Claude about a block": {"leader"},
         "clarify an ask": {"claude"},
+        "read the Show me requests and pictures": {"leader", "claude", "invited"},
+        "ask Claude to show a card": {"leader"},
+        "add a diagram to a card": {"claude"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -3223,7 +3226,7 @@ class ReviewServer(unittest.TestCase):
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/notes", ""),
             ("/api/events", "&after=0"),
             ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
-            ("/api/workflow", ""), ("/api/tickets", "")]]
+            ("/api/workflow", ""), ("/api/tickets", ""), ("/api/pictures", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -3296,6 +3299,9 @@ class ReviewServer(unittest.TestCase):
                 "link the spec issue": lambda: self.link_spec(token=token),
                 "ask Claude about a block": lambda: self.ask(token=token),
                 "clarify an ask": lambda: self.clarify(aid, token=token),
+                "read the Show me requests and pictures": lambda: self.get(f"/api/pictures?t={token}"),
+                "ask Claude to show a card": lambda: self.show_me(token=token),
+                "add a diagram to a card": lambda: self.attach(token=token, question="q-format"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
