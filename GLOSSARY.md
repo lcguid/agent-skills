@@ -107,3 +107,11 @@ _Avoid_: Send, publish (Claude publishes; the leader submits)
 **Finish**:
 The end of a review: Claude writes its result as one spec issue, and the review takes no more writes.
 _Avoid_: Close, archive
+
+**Estimate**:
+When Claude expects a ticket to be done. Claude sets it with a command when the ticket starts; a ticket past its estimate and not done is late.
+_Avoid_: Deadline, due date, ETA
+
+**Status** (of Claude):
+One short line in the top bar of the review page: Waiting for you (what the leader must do, maybe with a link), or Working (what Claude does). Claude sets and clears it.
+_Avoid_: Presence, state (the state of a round is something else)
