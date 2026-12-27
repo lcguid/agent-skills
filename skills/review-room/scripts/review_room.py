@@ -47,6 +47,9 @@ QUOTABLE = ("title", "text", "caption") + CONTEXT_SHAPE + OLDER_SHAPE   # the bl
 RATINGS = ("user_experience", "correctness", "risk", "cost")   # each 1 to 5, alone or with a reason; 5 is best
 IMPORTANCE = ("Skim", "Check", "Decide carefully", "Your call")
 DRAWINGS = ("svg", "mermaid")   # the two kinds of drawing a diagram holds; it holds exactly one
+# What the leader can ask for with "Show me" on a question card: a diagram, one mockup, or three mockup options.
+SHOW_ME_CHOICES = ("diagram", "mockup", "options")
+PICTURE_FIELDS = ("title", "caption") + DRAWINGS   # the fields of a diagram that Claude adds to a card
 # The fields of each block type that a proposal from the chat may change: the presentation only.
 # Ids, types, options, ratings, the recommendation and the importance change only in a round.
 PRESENTATION = {"section": ("title", "text"), "paragraph": ("text",), "item": ("text",),
@@ -86,12 +89,15 @@ PERMISSIONS = {
     "finish": ({"claude"}, "Only Claude finishes a review, when the leader asks. It writes the spec issue."),
     "ask": ({"leader"}, "Only the leader asks Claude about a block. You can read the asks and Claude's clarifications."),
     "clarify": ({"claude"}, "Only Claude clarifies an ask."),
+    "show_me": ({"leader"}, "Only the leader asks Claude to show a question card as a picture."),
+    "attach_diagram": ({"claude"}, "Only Claude adds a diagram to a question card."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
-# An ask is the leader's, so closed comments do not stop it; a submitted round and a finished review do.
-ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask"}
+# An ask and a Show me request are the leader's, so closed comments do not stop them; a submitted round
+# and a finished review do.
+ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask", "show_me"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
@@ -454,8 +460,7 @@ def current_answers(state):
 
 def chosen_option(round_, payload):
     """The question card and option that a pick or a vote names in this round, or (None, why it is not usable)."""
-    card = next((b for b in walk(round_["blocks"])
-                 if b["id"] == payload.get("question") and b["type"] == "question"), None)
+    card = question_card(round_, payload.get("question"))
     if card is None:
         return None, f"There is no question {payload.get('question')!r} in round {round_['number']}."
     if payload.get("option") not in [o["id"] for o in card["options"]]:
@@ -599,6 +604,32 @@ def with_drawings(blocks, prefix):
             block["drawing"], _ = diagrams.drawing(block, f"{prefix}{block['id']}-")
         return block
     return [view(b) for b in blocks]
+
+
+def question_card(round_, question_id):
+    """The question card with this id in the round, or None."""
+    return next((b for b in walk(round_["blocks"]) if b["id"] == question_id and b["type"] == "question"), None)
+
+
+def pictures_view(state):
+    """The Show me requests and the pictures on the cards, as every reader sees them. A request is
+    "answered" once a picture names it, and "waiting" (for Claude) before; worked out, never stored.
+    Each diagram also holds its drawing, as a diagram block does."""
+    pictures = state.get("pictures", [])
+    answered = {p["request"] for p in pictures}
+    return {"requests": [dict(r, state="answered" if r["id"] in answered else "waiting")
+                         for r in state.get("show_me", [])],
+            "pictures": with_drawings(pictures, "pic-")}
+
+
+def picture_problem(diagram, picture_id):
+    """Why a diagram that Claude adds to a card is not usable, or None. It is checked as a diagram block is."""
+    if not isinstance(diagram, dict):
+        return "\"diagram\" must be an object: a \"title\", an optional \"caption\", and one of \"svg\" or \"mermaid\"."
+    extra = sorted(set(diagram) - set(PICTURE_FIELDS))
+    if extra:
+        return f"A diagram on a card holds only {', '.join(PICTURE_FIELDS)}; remove {', '.join(extra)}."
+    return diagrams.diagram_problem({"id": picture_id, **diagram})
 
 
 def chat_view(messages):
@@ -864,6 +895,10 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps(tickets_page(state)), "application/json")
+        if url.path == "/api/pictures":
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(pictures_view(state)), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -916,6 +951,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.add_comment(person, payload)
         if url.path == "/api/asks":
             return self.add_comment(person, payload, "ask")
+        if url.path == "/api/show-me":
+            return self.show_me(person, payload)
+        if url.path == "/api/pictures":
+            return self.attach_diagram(person, payload)
         if url.path == "/api/answers":
             return self.pick(person, payload)
         if url.path == "/api/votes":
@@ -1551,6 +1590,72 @@ class Handler(BaseHTTPRequestHandler):
             save(self.review, state)
         return self.send(201, json.dumps(reply), "application/json")
 
+    def show_me(self, person, payload):
+        """The leader asks Claude to show a question card as a diagram, one mockup or three mockup options.
+        Like an ask, a line in the event log wakes Claude at once."""
+        with LOCK:
+            state = load(self.review)
+            if not self.allowed(person, "show_me", state):
+                return None
+            latest = latest_round(state)
+            if question_card(latest, payload.get("question")) is None:
+                return self.send(400, f"There is no question card {payload.get('question')!r} in round {latest['number']}.")
+            if payload.get("choice") not in SHOW_ME_CHOICES:
+                return self.send(400, "Show me needs a \"choice\": diagram, mockup or options.")
+            requests = state.setdefault("show_me", [])
+            request = {"id": f"s{len(requests) + 1}", "question": payload["question"], "choice": payload["choice"],
+                       "author": person["name"], "by": link_id(person), "role": person["role"],
+                       "round": latest["number"], "at": now()}
+            requests.append(request)
+            save(self.review, state)
+            append_event(self.review, {"type": "show_me", "round": request["round"], "request": request["id"],
+                                       "question": request["question"], "choice": request["choice"]})
+        return self.send(201, json.dumps(dict(request, state="waiting")), "application/json")
+
+    def attach_diagram(self, person, payload):
+        """Claude adds a diagram to a question card of the latest round: the answer to a Show me request,
+        or unasked. It shows under the card and wakes nobody. It is still taken after a submit, as a
+        clarification is; a finished review takes none."""
+        if not self.allowed(person, "attach_diagram"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            problem = finished_problem(state)
+            if problem:
+                return self.send(409, problem)
+            pictures = state.setdefault("pictures", [])
+            picture_id = f"p{len(pictures) + 1}"
+            question = payload.get("question")
+            request = None
+            if "request" in payload:
+                request = next((r for r in state.get("show_me", []) if r["id"] == payload["request"]), None)
+                if request is None:
+                    return self.send(404, f"There is no Show me request {payload['request']!r}.")
+                if question is not None and question != request["question"]:
+                    return self.send(400, f"Request {request['id']} is on question {request['question']!r}, "
+                                          f"not {question!r}. Give one of them.")
+                question = request["question"]
+            latest = latest_round(state)
+            if question_card(latest, question) is None:
+                return self.send(400, f"Name a \"request\" or a \"question\": there is no question card "
+                                      f"{question!r} in round {latest['number']}.")
+            if request is not None:
+                if request["choice"] != "diagram":
+                    return self.send(409, f"Request {request['id']} asks for {request['choice']!r} (a mockup), "
+                                          "not a diagram.")
+                if any(p["request"] == request["id"] for p in pictures):
+                    return self.send(409, f"Request {request['id']} is already answered. Add another diagram "
+                                          "to the card with \"question\".")
+            problem = picture_problem(payload.get("diagram"), picture_id)
+            if problem:
+                return self.send(400, problem)
+            picture = {"id": picture_id, "question": question, "request": request and request["id"],
+                       **{key: value.strip() for key, value in payload["diagram"].items()},
+                       "author": person["name"], "by": link_id(person), "role": person["role"],
+                       "round": latest["number"], "after_submit": bool(latest.get("submitted")), "at": now()}
+            pictures.append(picture)
+            save(self.review, state)
+        return self.send(201, json.dumps(picture), "application/json")
 
     def reply_note(self, person, payload):
         """Claude replies to the leader's note on a pick of the submitted round. The note and the reply
@@ -1717,6 +1822,26 @@ def cmd_clarify(args):
     waiting = [c for c in comments if is_ask(c) and c["state"] == "waiting"]
     print(json.dumps({"asks": waiting}, ensure_ascii=False))
     return None
+
+
+def cmd_show_me(args):
+    """Without --file: print the Show me requests that wait for you. With --file: add the diagram in it to
+    a question card, as the answer to --request, or unasked on --question."""
+    if args.file is None:
+        if args.request or args.question:
+            sys.exit("Give --file with --request or --question, for example: --request s1 --file diagram.json")
+        requests = json.loads(request(args.review, "claude", "/api/pictures"))["requests"]
+        cards = {b["id"] for section in json.loads(request(args.review, "claude", "/api/state"))["blocks"]
+                 for b in section.get("blocks", []) if b["type"] == "question"}
+        print(json.dumps({"requests": [r for r in requests if r["state"] == "waiting" and r["question"] in cards]},
+                         ensure_ascii=False))
+        return None
+    if (args.request is None) == (args.question is None):
+        sys.exit("Give --request (the Show me request you answer) or --question (a card you show unasked), not both.")
+    with open(args.file, encoding="utf-8") as f:
+        diagram = json.load(f)
+    target = {"request": args.request} if args.request else {"question": args.question}
+    return call(args.review, "claude", "/api/pictures", {**target, "diagram": diagram})
 
 
 def cmd_draft(args):
@@ -1955,6 +2080,13 @@ def main(argv=None):
     p.add_argument("--ask", help="the ask to answer: its comment id, for example c4")
     p.add_argument("--text", help="your clarification; it shows under the block the leader asked about")
     p.set_defaults(func=cmd_clarify)
+    p = sub.add_parser("show-me", help="list the leader's Show me requests that wait for you, or add a diagram "
+                                       "to a question card (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.add_argument("--request", help="the Show me request you answer, for example s1")
+    p.add_argument("--question", help="the question card you add a diagram to unasked, for example q-format")
+    p.add_argument("--file", help="JSON file: the diagram, {\"title\": ..., \"caption\": ..., \"svg\" or \"mermaid\": ...}")
+    p.set_defaults(func=cmd_show_me)
     p = sub.add_parser("draft", help="write the summary draft and the left-out list of the final input "
                                      "(Claude's command)")
     p.add_argument("--review", required=True)
@@ -2015,7 +2147,7 @@ def main(argv=None):
     p.add_argument("--title", required=True, help="the title of the spec issue")
     p.add_argument("--body-file", required=True, help="Markdown file: the spec, in the /to-spec layout")
     p.set_defaults(func=cmd_finish)
-    p = sub.add_parser("wait", help="wait for the leader's next submit, ask, chat message or \"Prepare the next "
+    p = sub.add_parser("wait", help="wait for the leader's next submit, ask, Show me, chat message or \"Prepare the next "
                                     "step\" and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")

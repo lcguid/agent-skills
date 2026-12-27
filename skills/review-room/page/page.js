@@ -46,6 +46,11 @@
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
+  var showMe = { requests: [], pictures: [] };   // the Show me requests and the pictures on the cards
+  var lastPictures = '';
+  // What "Show me" can ask for: the button on the card, and the words under it while Claude works.
+  var SHOW_ME = [['diagram', 'A diagram', 'a diagram'], ['mockup', 'One mockup', 'one mockup'],
+                 ['options', 'Three mockup options', 'three mockup options']];
   // The names of the text fields of a block, as a question card and a proposed change show them.
   var FIELD_NAMES = { title: 'Title', text: 'Text', context: 'Context', changes: 'What your pick changes',
                       problem: 'The problem', decide: 'What you decide', why: 'Why it matters' };
@@ -709,6 +714,7 @@
     head.appendChild(importance);
     body.appendChild(head);
     markNew(node, card, head);
+    if (can.show_me) showMeControl(card, head, body);
     // A card opens with its context, then the question, then what the pick changes. A card of an older
     // round has no context: it shows the question, then its problem, what you decide and why it matters.
     if (card.context) {
@@ -737,6 +743,100 @@
     showPick(node, card);
     questions.push(card);
     return node;
+  }
+
+  // "Show me" on a card: the leader asks Claude for a diagram, one mockup or three mockup options.
+  // Like an ask, it wakes Claude; the picture comes under the card.
+  function showMeControl(card, head, body) {
+    var toggle = el('button', 'ghost show-me', 'Show me');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-label', 'Show me: ask Claude for a picture of this question');
+    var choices = el('div', 'show-choices');
+    choices.id = 'show-' + card.id;
+    choices.hidden = true;
+    toggle.setAttribute('aria-controls', choices.id);
+    choices.setAttribute('role', 'group');
+    choices.setAttribute('aria-label', 'Show me as');
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    SHOW_ME.forEach(function (c) {
+      var b = el('button', null, c[1]);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        error.textContent = '';
+        api('/api/show-me', { question: card.id, choice: c[0] })
+          .then(function () {
+            choices.hidden = true;
+            toggle.setAttribute('aria-expanded', 'false');
+            toggle.focus();
+            return refreshPictures();
+          })
+          .catch(function (err) { error.textContent = err.message; })
+          .then(function () { b.disabled = false; });
+      });
+      choices.appendChild(b);
+    });
+    choices.appendChild(error);
+    toggle.addEventListener('click', function () {
+      choices.hidden = !choices.hidden;
+      toggle.setAttribute('aria-expanded', String(!choices.hidden));
+    });
+    head.appendChild(toggle);
+    body.appendChild(choices);
+  }
+
+  // Under a question card: Claude's pictures of it, each marked New in the round it came, and the
+  // Show me requests that still wait for Claude.
+  function drawPictures() {
+    questions.forEach(function (card) {
+      var node = document.getElementById('b-' + card.id);
+      if (!node) return;
+      var old = node.querySelector(':scope > .pictures');
+      if (old) old.remove();
+      var pictures = showMe.pictures.filter(function (p) { return p.question === card.id && p.round <= shownRound; });
+      var waiting = showMe.requests.filter(function (r) { return r.question === card.id && r.state === 'waiting'; });
+      if (!pictures.length && !waiting.length) return;
+      var box = el('div', 'pictures');
+      pictures.forEach(function (p) { box.appendChild(renderPicture(p)); });
+      waiting.forEach(function (r) {
+        var line = el('div', 'picture waiting-for');
+        line.setAttribute('role', 'note');
+        var choice = SHOW_ME.filter(function (c) { return c[0] === r.choice; })[0];
+        line.appendChild(el('p', 'q', (r.by === myLink ? 'You' : r.author) + ' asked for ' + (choice ? choice[2] : r.choice) + '.'));
+        line.appendChild(el('p', 'waiting', 'Waiting for Claude'));
+        box.appendChild(line);
+      });
+      node.insertBefore(box, node.querySelector(':scope > .explains'));
+    });
+  }
+
+  // One of Claude's diagrams of a card: sepia, so it never reads as the document.
+  function renderPicture(p) {
+    var fig = el('figure', 'picture');
+    var who = el('p', 'who');
+    // New in the round it came in; a picture added after the submit is new in the next round, where it is read.
+    if (p.round === shownRound || (p.after_submit && p.round === shownRound - 1)) who.appendChild(el('span', 'mark', 'New'));
+    var mini = el('span', 'mini', 'C');
+    mini.setAttribute('aria-hidden', 'true');
+    who.appendChild(mini);
+    who.appendChild(document.createTextNode(p.request ? 'Claude shows it as a diagram' : 'Claude added a diagram'));
+    fig.appendChild(who);
+    fig.appendChild(el('p', 'diagram-title', p.title));
+    fig.appendChild(drawingOf(p));
+    if (p.caption) fig.appendChild(el('figcaption', 'caption', p.caption));
+    return fig;
+  }
+
+  function refreshPictures() {
+    return api('/api/pictures').then(function (data) {
+      var text = JSON.stringify(data);
+      if (text === lastPictures) return;
+      lastPictures = text;
+      showMe = data;
+      keep(drawPictures);
+    });
   }
 
   function openQuestions() {
@@ -1521,7 +1621,8 @@
     keep(function () { render(state); });
     lastComments = '';
     lastChat = '';
-    return Promise.all([refreshComments(), refreshChat(), refreshWorkflow()]);
+    lastPictures = '';
+    return Promise.all([refreshComments(), refreshChat(), refreshWorkflow(), refreshPictures()]);
   }
 
   // A page that is open when Claude publishes a new round shows it at once, unless the reader is writing:
@@ -2122,6 +2223,7 @@
     drawKeys();
     showAllVotes();
     drawConversations();
+    drawPictures();
   }
 
   // The theme toggle. theme.js, in the head, already put the kept theme on the page before it showed.
@@ -2292,6 +2394,7 @@
     .then(refreshFinal)
     .then(refreshChat)
     .then(refreshWorkflow)
+    .then(refreshPictures)
     .then(function () { setInterval(function () {
       sayOpen().catch(function () {});
       refreshComments().catch(function () {});
@@ -2302,6 +2405,7 @@
       refreshFinal().catch(function () {});
       refreshChat().catch(function () {});
       refreshWorkflow().catch(function () {});
+      refreshPictures().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });
 })();

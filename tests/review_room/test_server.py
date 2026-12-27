@@ -975,7 +975,7 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
+                         ["attach_diagram", "chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
                           "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
                           "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
@@ -2988,6 +2988,190 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual((statuses["c1"], statuses["c2"]), ("included", "not_included"))
         self.assertEqual([statuses[c["id"]] for c in self.comments(self.leader) if c.get("kind") == "ask"], [None, None])
 
+    # Show me: the leader asks Claude for a picture of a question card, and Claude adds a diagram under it.
+
+    def show_me(self, choice="diagram", question="q-format", token=None):
+        return self.post(f"/api/show-me?t={self.leader if token is None else token}",
+                         {"question": question, "choice": choice})
+
+    def attach(self, token=None, diagram=None, **fields):
+        drawing = {"title": "The export, step by step", "caption": "Each box is one step.", "svg": self.SVG}
+        return self.post(f"/api/pictures?t={self.claude if token is None else token}",
+                         {"diagram": drawing if diagram is None else diagram, **fields})
+
+    def pictures(self, token=None):
+        status, body = self.get(f"/api/pictures?t={self.leader if token is None else token}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)
+
+    def show_me_command(self, *args):
+        return json.loads(run("show-me", "--review", self.review, *args, env=self.env))
+
+    def test_the_leader_asks_show_me_on_a_question_card_and_the_request_waits_for_claude(self):
+        self.publish_questions()
+        status, body = self.show_me()
+        self.assertEqual(status, 201, body)
+        [request] = self.pictures()["requests"]
+        self.assertEqual(request["id"], json.loads(body)["id"])
+        self.assertEqual((request["question"], request["choice"], request["author"], request["round"], request["state"]),
+                         ("q-format", "diagram", "Leader", 1, "waiting"))
+        self.assertEqual(self.pictures()["pictures"], [])
+
+    def test_show_me_offers_a_diagram_one_mockup_or_three_mockup_options_and_nothing_else(self):
+        self.publish_questions()
+        for choice in ["diagram", "mockup", "options"]:
+            self.assertEqual(self.show_me(choice)[0], 201, choice)
+        for choice in ["video", "", None, ["diagram"]]:
+            status, body = self.show_me(choice)
+            self.assertEqual(status, 400, choice)
+            self.assertIn("diagram, mockup or options", body)
+        self.assertEqual([r["choice"] for r in self.pictures()["requests"]], ["diagram", "mockup", "options"])
+
+    def test_show_me_names_a_question_card_of_the_latest_round(self):
+        self.publish_questions(self.question(), {"id": "us-1", "type": "item", "text": "A story."})
+        for question in ["us-1", "export", "q-none", None]:
+            status, body = self.show_me(question=question)
+            self.assertEqual(status, 400, question)
+            self.assertIn("question card", body)
+        self.assertEqual(self.pictures()["requests"], [])
+
+    def test_show_me_adds_one_show_me_line_to_the_event_log_and_the_wait_command_returns_it(self):
+        self.publish_questions()
+        request = json.loads(self.show_me("options")[1])
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["round"], event["request"], event["question"], event["choice"]),
+                         ("show_me", 1, request["id"], "q-format", "options"))
+        woke = json.loads(self.wait("--after", "0").stdout)
+        self.assertEqual((woke["type"], woke["request"], woke["question"]), ("show_me", request["id"], "q-format"))
+
+    def test_claudes_show_me_command_lists_the_waiting_requests_and_attaches_a_diagram_to_the_card(self):
+        self.publish_questions(self.question(), self.question("q-zone", title="Which time zone ends the month?"))
+        first = json.loads(self.show_me()[1])["id"]
+        second = json.loads(self.show_me(question="q-zone")[1])["id"]
+        listed = self.show_me_command()["requests"]
+        self.assertEqual([(r["id"], r["question"], r["choice"]) for r in listed],
+                         [(first, "q-format", "diagram"), (second, "q-zone", "diagram")])
+        file = os.path.join(self.home, "diagram.json")
+        with open(file, "w") as f:
+            json.dump({"title": "The export, step by step", "mermaid": self.MERMAID}, f)
+        attached = self.show_me_command("--request", first, "--file", file)
+        self.assertEqual((attached["question"], attached["request"], attached["round"], attached["author"], attached["title"]),
+                         ("q-format", first, 1, "Claude", "The export, step by step"))
+        self.assertEqual([r["id"] for r in self.show_me_command()["requests"]], [second])
+        seen = self.pictures()
+        self.assertEqual([(r["id"], r["state"]) for r in seen["requests"]], [(first, "answered"), (second, "waiting")])
+        [picture] = seen["pictures"]
+        self.assertEqual((picture["id"], picture["question"]), (attached["id"], "q-format"))
+        tags, texts = self.flat(picture["drawing"])
+        self.assertEqual(tags[0]["tag"], "svg")
+        self.assertIn("events.log", " ".join(texts))
+
+    def test_claude_attaches_a_diagram_to_a_card_unasked(self):
+        self.publish_questions()
+        file = os.path.join(self.home, "diagram.json")
+        with open(file, "w") as f:
+            json.dump({"title": "Two parts", "svg": self.SVG}, f)
+        attached = self.show_me_command("--question", "q-format", "--file", file)
+        self.assertEqual((attached["question"], attached["request"]), ("q-format", None))
+        [picture] = self.pictures()["pictures"]
+        self.assertEqual(picture["title"], "Two parts")
+        self.assertEqual(self.events(self.claude), [])   # a picture wakes nobody
+
+    def test_an_attached_diagram_passes_the_same_svg_allowlist_as_a_diagram_block(self):
+        self.publish_questions()
+        bad = {"title": "Bad", "svg": '<svg viewBox="0 0 9 9" onload="window.pwned = 1"><script>x</script></svg>'}
+        for diagram in [bad, {"title": "", "svg": self.SVG}, {"title": "Both", "svg": self.SVG, "mermaid": self.MERMAID},
+                        {"title": "None"}, {"title": "Extra", "svg": self.SVG, "id": "d-x"}, "not a diagram"]:
+            status, body = self.attach(diagram=diagram, question="q-format")
+            self.assertEqual(status, 400, diagram)
+        self.assertEqual(self.pictures()["pictures"], [])
+
+    def test_a_diagram_answers_only_a_waiting_diagram_request_on_a_card_of_the_latest_round(self):
+        self.publish_questions(self.question(), self.question("q-zone", title="Which time zone ends the month?"))
+        diagram_request = json.loads(self.show_me()[1])["id"]
+        mockup_request = json.loads(self.show_me("mockup")[1])["id"]
+        status, body = self.attach(request=mockup_request)
+        self.assertEqual(status, 409)
+        self.assertIn("mockup", body)
+        self.assertEqual(self.attach(request="s99")[0], 404)
+        self.assertEqual(self.attach()[0], 400)   # neither a request nor a card
+        self.assertEqual(self.attach(question="q-none")[0], 400)
+        self.assertEqual(self.attach(request=diagram_request, question="q-zone")[0], 400)   # the request is on q-format
+        self.assertEqual(self.attach(request=diagram_request)[0], 201)
+        status, body = self.attach(request=diagram_request)
+        self.assertEqual(status, 409)
+        self.assertIn("already", body)
+        self.assertEqual(len(self.pictures()["pictures"]), 1)
+        self.assertEqual([r["state"] for r in self.pictures()["requests"]], ["answered", "waiting"])
+
+    def test_only_the_leader_asks_show_me_and_only_claude_attaches_a_diagram(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        for token in [self.claude, ana]:
+            status, body = self.show_me(token=token)
+            self.assertEqual(status, 403)
+            self.assertIn("Only the leader", body)
+        for token in [self.leader, ana]:
+            status, body = self.attach(token=token, question="q-format")
+            self.assertEqual(status, 403)
+            self.assertIn("Only Claude", body)
+        self.assertEqual(self.pictures(), {"requests": [], "pictures": []})
+        self.assertIn("show_me", self.state(self.leader)["can"])
+        self.assertNotIn("show_me", self.state(ana)["can"])
+        self.assertNotIn("show_me", self.state(self.claude)["can"])
+        self.assertIn("attach_diagram", self.state(self.claude)["can"])
+        self.assertNotIn("attach_diagram", self.state(self.leader)["can"])
+
+    def test_invited_people_see_the_show_me_requests_and_the_diagrams(self):
+        self.publish_questions()
+        ana = self.invite("Ana")
+        self.attach(request=json.loads(self.show_me()[1])["id"])
+        seen = self.pictures(ana)
+        self.assertEqual([r["state"] for r in seen["requests"]], ["answered"])
+        self.assertEqual([p["title"] for p in seen["pictures"]], ["The export, step by step"])
+
+    def test_the_leader_asks_show_me_while_comments_are_closed_but_not_after_a_submit_or_a_finish(self):
+        self.publish_questions()
+        self.set_round(self.leader, comments="closed")
+        self.assertEqual(self.show_me()[0], 201)
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        status, body = self.show_me()
+        self.assertEqual(status, 403)
+        self.assertIn("submitted", body)
+        self.assertNotIn("show_me", self.state(self.leader)["can"])
+        self.publish_questions()
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.show_me()
+        self.assertEqual(status, 403)
+        self.assertIn("finished", body)
+        self.assertEqual([e["type"] for e in self.events(self.claude)], ["show_me", "submit"])
+
+    def test_claude_still_attaches_a_diagram_after_the_submit_but_not_after_the_finish(self):
+        self.publish_questions()
+        request = json.loads(self.show_me()[1])["id"]
+        self.post(f"/api/submit?t={self.leader}", {"round": 1})
+        self.assertEqual(self.attach(request=request)[0], 201)
+        [picture] = self.pictures()["pictures"]
+        self.assertEqual((picture["round"], picture["after_submit"]), (1, True))   # the page shows it as new in round 2
+        self.assertEqual(self.finish_request()[0], 200)
+        status, body = self.attach(question="q-format")
+        self.assertEqual(status, 409)
+        self.assertIn("finished", body)
+
+    def test_the_show_me_command_skips_a_request_whose_card_a_later_round_removed(self):
+        self.publish_questions(self.question(), self.question("q-zone", title="Which time zone ends the month?"))
+        self.show_me(question="q-zone")
+        kept = json.loads(self.show_me()[1])["id"]
+        self.publish_questions()   # round 2 has only q-format
+        self.assertEqual([r["id"] for r in self.show_me_command()["requests"]], [kept])
+
+    def test_a_diagram_stays_on_its_card_in_the_next_round_with_the_round_it_was_added_in(self):
+        self.publish_questions()
+        self.attach(question="q-format")
+        self.publish_questions()
+        [picture] = self.pictures()["pictures"]
+        self.assertEqual((picture["question"], picture["round"]), ("q-format", 1))
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -3034,6 +3218,9 @@ class ReviewServer(unittest.TestCase):
         "set Claude's status": {"claude"},
         "ask Claude about a block": {"leader"},
         "clarify an ask": {"claude"},
+        "read the Show me requests and pictures": {"leader", "claude", "invited"},
+        "ask Claude to show a card": {"leader"},
+        "add a diagram to a card": {"claude"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -3048,7 +3235,7 @@ class ReviewServer(unittest.TestCase):
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/notes", ""),
             ("/api/events", "&after=0"),
             ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
-            ("/api/workflow", ""), ("/api/tickets", "")]]
+            ("/api/workflow", ""), ("/api/tickets", ""), ("/api/pictures", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -3121,6 +3308,9 @@ class ReviewServer(unittest.TestCase):
                 "link the spec issue": lambda: self.link_spec(token=token),
                 "ask Claude about a block": lambda: self.ask(token=token),
                 "clarify an ask": lambda: self.clarify(aid, token=token),
+                "read the Show me requests and pictures": lambda: self.get(f"/api/pictures?t={token}"),
+                "ask Claude to show a card": lambda: self.show_me(token=token),
+                "add a diagram to a card": lambda: self.attach(token=token, question="q-format"),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
