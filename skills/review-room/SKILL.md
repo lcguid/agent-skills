@@ -128,10 +128,9 @@ Put each open question in the section it affects, as a `question` block. Every f
 
 ```json
 {"id": "q-format", "type": "question",
- "title": "Which file format does the export use?",
- "problem": "People open the export in different tools. For example, Ana uses Excel and Ben uses a script.",
- "decide": "The file format of the export.",
- "why": "Every import depends on it. A change later breaks the scripts that people wrote.",
+ "context": "Store managers download the orders report from the Reports page. Today they copy its table by hand, and each person then opens it in a different tool. For example, Ana opens it in Excel, and Ben reads it with a Python script every Monday.",
+ "title": "Which file format does the orders export use?",
+ "changes": "The file that every store downloads, and the tools that can read it. A change later breaks the scripts that people wrote, such as Ben's.",
  "importance": "Decide carefully",
  "recommended": "csv",
  "options": [
@@ -150,7 +149,12 @@ Put each open question in the section it affects, as a `question` block. Every f
  ]}
 ```
 
-- `title` is the question itself. `problem` states the problem, `decide` says what the leader decides, and `why` says why it matters.
+The page shows a card in this order: Context, then the `title` as the heading, then "What your pick changes", then the options. Write the three texts so that the leader understands the card before they judge an option:
+
+- `context` comes first. Say where the thing shows up, what happens today, and give one concrete example with real names or numbers. Do not assume a term: if the card is about "an item", say what an item is. For example: "Store managers download the orders report from the Reports page. Today they copy its table by hand. For example, Ana opens it in Excel."
+- `title` is the question, as a plain heading that names the thing. A reader must know what is decided from the heading alone. Write "Which file format does the orders export use?", not "Which format?" or "Do we change this?".
+- `changes` says what the leader's pick changes: what becomes different for whom, and what is hard to undo later. Do not repeat the context. For example: "The file that every store downloads, and the tools that can read it."
+- Use `context` and `changes` for every new card. Cards of older rounds hold `problem`, `decide` and `why` instead, and the page still shows them. The server refuses a card that mixes the two shapes, for example `context` with `problem`.
 - Give at least two `options`. Each has a unique `id`, a `label`, an `example`, its weakest point (`weakness`), and `ratings`.
 - `ratings` has exactly `user_experience`, `correctness`, `risk` and `cost`. Each is `{"score": n, "why": "reason"}`: a whole number from 1 to 5, where 5 is best, and a reason. The page names the scales so that each name says what 5 means: "Easy to use", "Gets it right", "Safe to do" (5 is the least risk) and "Cheap to build" (5 is the lowest cost).
 - Rate against the anchor words. `page/scales.js` (next to this file, under `page/`) is the one place that says what each scale measures and what each score means on it, for example "Gets it right": 1 often wrong, 2 misses important cases, 3 right with known gaps, 4 right, with a small gap, 5 no known gaps. Read it before you rate, and pick the score whose words fit.
@@ -352,7 +356,7 @@ You may propose a change to the presentation, when wording, an explanation or a 
 ```json
 {"blocks": [
   {"id": "us-3", "text": "As the leader, I want the export to work on a phone, so that I can check it away from my desk."},
-  {"id": "q-format", "problem": "People open the export in different tools. For example, Ana uses Excel and Ben uses a script."}
+  {"id": "q-format", "context": "Store managers download the orders report. Today each person opens it in a different tool. For example, Ana uses Excel and Ben uses a script."}
 ]}
 ```
 
@@ -361,7 +365,7 @@ python3 "$RR" say --review "$REVIEW" --text "I can make story 3 clearer. Click A
 ```
 
 - Name each block of the latest round by its `id`, once. Give only the new text of the fields that change.
-- A proposal can change only these fields: of a section, `title` and `text`; of a paragraph or an item, `text`; of a question card, `title`, `problem`, `decide` and `why`; of a diagram, `title`, `caption`, and its drawing, `svg` or `mermaid`. The server refuses other fields, for example `options`, `recommended` or `importance`.
+- A proposal can change only these fields: of a section, `title` and `text`; of a paragraph or an item, `text`; of a question card, `title`, `context` and `changes` (or, on a card of an older round, `title`, `problem`, `decide` and `why`; a proposal cannot mix the two shapes); of a diagram, `title`, `caption`, and its drawing, `svg` or `mermaid`. The server refuses other fields, for example `options`, `recommended` or `importance`.
 - A new drawing passes the same checks as a published one. Give one of `svg` or `mermaid`; it replaces the drawing of either kind. The page shows the drawing now and the drawing after Apply.
 - The page shows the text now and the text after Apply, with an Apply button. Nothing changes until the leader clicks Apply.
 - Apply changes the latest round in place, on the same link. The page marks each changed block "Updated". Comments, picks and votes stay. Another open page shows the reload bar.
