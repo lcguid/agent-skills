@@ -976,7 +976,8 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["chat", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose", "read",
-                          "read_activity", "read_events", "read_final", "reply", "set_status", "set_workflow"])
+                          "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
+                          "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -2841,10 +2842,10 @@ class ReviewServer(unittest.TestCase):
         "read the round": {"leader", "claude", "invited"},
         "read comments": {"leader", "claude", "invited"},
         "read answers": {"leader", "claude", "invited"},
+        "read the notes on picks": {"leader", "claude", "invited"},
         "comment": {"leader", "invited"},
         "reply": {"leader", "claude", "invited"},
         "read the event log": {"leader", "claude"},
-        "pick an option": {"leader"},
         "publish a round": {"leader"},
         "list invites": {"leader"},
         "invite": {"leader"},
@@ -2876,7 +2877,9 @@ class ReviewServer(unittest.TestCase):
         "read the tickets": {"leader", "claude", "invited"},
         "set a ticket estimate": {"claude"},
         "set Claude's status": {"claude"},
+        "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
+        "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
         "finish the review": {"claude"},   # after the writes above: a finished review takes none of them
         # Last: once linked, the timer refreshes the tickets in the background, so the leader's view
         # could change during a later action's check.
@@ -2885,7 +2888,8 @@ class ReviewServer(unittest.TestCase):
 
     def what_the_leader_sees(self):
         seen = [self.get(f"{path}?t={self.leader}{query}")[1] for path, query in [
-            ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/events", "&after=0"),
+            ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/notes", ""),
+            ("/api/events", "&after=0"),
             ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
             ("/api/workflow", ""), ("/api/tickets", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
@@ -2915,10 +2919,12 @@ class ReviewServer(unittest.TestCase):
                 "read the round": lambda: self.get(f"/api/state?t={token}"),
                 "read comments": lambda: self.get(f"/api/comments?t={token}"),
                 "read answers": lambda: self.get(f"/api/answers?t={token}"),
+                "read the notes on picks": lambda: self.get(f"/api/notes?t={token}"),
                 "comment": lambda: self.post(f"/api/comments?t={token}", {"block": "us-1", "text": "x"}),
                 "reply": lambda: self.post(f"/api/comments/{cid}/replies?t={token}", {"text": "x"}),
                 "read the event log": lambda: self.get(f"/api/events?t={token}&after=0"),
-                "pick an option": lambda: self.post(f"/api/answers?t={token}", {"question": "q-format", "option": "csv"}),
+                "pick an option": lambda: self.post(f"/api/answers?t={token}",
+                                                    {"question": "q-format", "option": "csv", "note": "Why?"}),
                 "publish a round": lambda: self.post(f"/api/rounds?t={token}", {"blocks": self.state(self.leader)["blocks"]}),
                 "list invites": lambda: self.get(f"/api/invites?t={token}"),
                 "invite": lambda: self.post(f"/api/invites?t={token}", {"name": next(names)}),
@@ -2956,6 +2962,7 @@ class ReviewServer(unittest.TestCase):
                 "set Claude's status": lambda: self.set_status({"kind": "working", "text": next(names)}, token=token),
                 "link the spec issue": lambda: self.link_spec(token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
+                "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
             }
             before = self.what_the_leader_sees()
