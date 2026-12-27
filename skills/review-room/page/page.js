@@ -1260,7 +1260,11 @@
   function refreshFinal() {
     var panel = document.getElementById('final');
     if (!can.read_final || !shownRound) { panel.hidden = true; return Promise.resolve(); }
-    return api('/api/final').then(function (final) { keep(function () { showFinal(final); }); });
+    return api('/api/final').then(function (final) {
+      // The final input of a newer round waits for that round, or the box would take its text as saved.
+      if (final.round !== shownRound) return;
+      keep(function () { showFinal(final); });
+    });
   }
 
   // "I'm done reviewing" for an invited person, and the mark that says they are done.

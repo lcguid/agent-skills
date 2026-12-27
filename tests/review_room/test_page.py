@@ -1845,6 +1845,11 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{self.thread('us-2')}")
         self.page(f"{self.thread('us-2')}.querySelector('.t-anchor').click(); true")
         self.wait(f"{self.thread('us-2')}.hasAttribute('data-active')")
+        # The click scrolls story 2 into view smoothly. A script scroll does not stop that, as a reader's
+        # wheel does, so the reader's place is taken only when the page stands still.
+        self.page("new Promise(function (done) { var y = -1, still = 0; (function look() {"
+                  " still = scrollY === y ? still + 1 : 0; y = scrollY;"
+                  " if (still >= 10) done(true); else setTimeout(look, 20); })(); })")
         # The reader reads story 2: it sits a third down the screen, where the page finds the reader's place.
         self.page("document.activeElement.blur();"
                   " var r = block('us-2').getBoundingClientRect(); window.scrollBy(0, (r.top + r.bottom) / 2 - innerHeight / 3);"
@@ -1890,9 +1895,15 @@ class ReviewPage(unittest.TestCase):
                   " return b.textContent === 'Save'; }).click(); true")
         self.wait("document.querySelector('#final .preview').textContent === 'Phones first.'")
         self.page("document.querySelector('#final textarea').value = ''; document.activeElement.blur(); true")
+        # The poll asks for the round and for the final input at the same time. The round answers last here,
+        # so the final input of round 2 arrives while the page still shows round 1.
+        self.page("var fetchNow = window.fetch; window.fetch = function (url) { var answer = fetchNow.apply(window, arguments);"
+                  " return String(url).indexOf('/api/state') === 0 ? answer.then(function (r) {"
+                  " return new Promise(function (done) { setTimeout(done, 1000, r); }); }) : answer; }; true")
         self.publish_round_two()
         self.wait(f"{self.reload_bar()}.indexOf('round 2') >= 0")
         self.assertEqual(self.page("ownText('us-1')").count("phone"), 0)
+        self.assertEqual(self.page("document.querySelector('#final textarea').value"), "")   # the deletion is kept
 
     def test_show_it_now_brings_the_new_round_and_keeps_the_unsent_comment(self):
         self.page("marker('us-2').click(); true")
