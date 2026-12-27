@@ -1499,9 +1499,7 @@ class Handler(BaseHTTPRequestHandler):
             if comment_id not in {c["id"] for c in visible_comments(state, person)}:
                 return self.send(404, f"There is no comment {comment_id!r}.")
             comment = next(c for c in state["comments"] if c["id"] == comment_id)
-            reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
-                     "round": latest_round(state)["number"],
-                     "text": payload["text"].strip(), "at": now()}
+            reply = new_reply(state, person, payload["text"])
             comment["replies"].append(reply)
             log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
             save(self.review, state)
@@ -1534,17 +1532,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, f"You already replied to this note. Reply in its thread {thread['id']} "
                                       "with the reply command.")
             comments = state.setdefault("comments", [])
-            at = now()
-            reply = {"author": person["name"], "by": link_id(person), "role": person["role"],
-                     "round": latest_round(state)["number"], "text": payload["text"].strip(), "at": at}
+            reply = new_reply(state, person, payload["text"])
             comment = {"id": f"c{len(comments) + 1}", "block": note["question"], "quote": None,
                        "author": note["author"], "by": "leader", "role": "leader", "round": round_["number"],
                        "text": note["note"], "note": {"option": note["option"], "round": round_["number"]},
-                       "replies": [reply], "at": at}
+                       "replies": [reply], "at": reply["at"]}
             comments.append(comment)
             log_activity(state, "reply", reply, block=comment["block"], comment=comment["id"], text=reply["text"])
             save(self.review, state)
         return self.send(201, json.dumps(comment), "application/json")
+
+
+def new_reply(state, person, text):
+    """One message in a thread, from this person, in the latest round."""
+    return {"author": person["name"], "by": link_id(person), "role": person["role"],
+            "round": latest_round(state)["number"], "text": text.strip(), "at": now()}
 
 
 def server_url(review):
