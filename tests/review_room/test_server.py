@@ -979,7 +979,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["attach_diagram", "chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
-                          "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
+                          "publish_mockup", "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
                           "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
@@ -3487,6 +3487,8 @@ class ReviewServer(unittest.TestCase):
         "read the Show me requests and pictures": {"leader", "claude", "invited"},
         "ask Claude to show a card": {"leader"},
         "add a diagram to a card": {"claude"},
+        "publish a mockup": {"claude"},
+        "dismiss a Show me request": {"leader"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -3523,6 +3525,8 @@ class ReviewServer(unittest.TestCase):
         def act(action, token):
             if action == "revoke an invite":   # a fresh link to revoke on each call
                 target = json.loads(self.post(f"/api/invites?t={self.leader}", {"name": next(names)})[1])["id"]
+            if action == "dismiss a Show me request":   # a fresh waiting request to dismiss on each call
+                waiting = json.loads(self.show_me("mockup")[1])["id"]
             if action == "apply a change":   # a fresh proposal to apply on each call
                 proposal = self.propose({"id": "us-1", "text": f"A story for {next(names)}."})
             calls = {
@@ -3577,6 +3581,8 @@ class ReviewServer(unittest.TestCase):
                 "read the Show me requests and pictures": lambda: self.get(f"/api/pictures?t={token}"),
                 "ask Claude to show a card": lambda: self.show_me(token=token),
                 "add a diagram to a card": lambda: self.attach(token=token, question="q-format"),
+                "publish a mockup": lambda: self.publish_mockups(token=token, question="q-format"),
+                "dismiss a Show me request": lambda: self.dismiss(waiting, token=token),
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
