@@ -320,6 +320,42 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual([(c["block"], c["round"], c["text"]) for c in self.comments(self.leader)],
                          [("us-1", 1, "Round one"), ("us-1", 2, "Round two")])
 
+    # Thread state: Waiting for Claude or Answered, worked out by the server from the messages.
+
+    def thread_states(self, token):
+        return [(c["text"], c["state"]) for c in self.comments(token)]
+
+    def test_a_thread_waits_for_claude_until_claude_replies_and_waits_again_after_a_new_message(self):
+        self.publish_stories()
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        cid = json.loads(body)["id"]
+        self.assertEqual(self.thread_states(self.leader), [("Which browser?", "waiting")])
+        self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Any current browser."})
+        self.assertEqual(self.thread_states(self.leader), [("Which browser?", "answered")])
+        self.post(f"/api/comments/{cid}/replies?t={self.leader}", {"text": "And phones?"})
+        self.assertEqual(self.thread_states(self.leader), [("Which browser?", "waiting")])
+
+    def test_every_role_and_claudes_comments_command_receive_the_same_thread_state(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        _, body = self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
+        self.post(f"/api/comments?t={self.leader}", {"block": "stories", "text": "Good list."})
+        run("reply", "--review", self.review, "--comment", json.loads(body)["id"], "--text", "Yes.", env=self.env)
+        want = [("Phones too?", "answered"), ("Good list.", "waiting")]
+        for token in [self.leader, self.claude, ana]:
+            self.assertEqual(self.thread_states(token), want)
+        listed = json.loads(run("comments", "--review", self.review, env=self.env))["comments"]
+        self.assertEqual([(c["text"], c["state"]) for c in listed], want)
+
+    def test_a_reply_from_an_invited_person_after_claude_makes_the_thread_wait_again(self):
+        self.publish_stories()
+        ana = self.invite("Ana")
+        _, body = self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        cid = json.loads(body)["id"]
+        self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Any current browser."})
+        self.post(f"/api/comments/{cid}/replies?t={ana}", {"text": "Not on my old phone."})
+        self.assertEqual(self.thread_states(self.leader), [("Which browser?", "waiting")])
+
     # Submit, the event log, and the next round on the same link.
 
     def state(self, token):
