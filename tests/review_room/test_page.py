@@ -1845,6 +1845,11 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{self.thread('us-2')}")
         self.page(f"{self.thread('us-2')}.querySelector('.t-anchor').click(); true")
         self.wait(f"{self.thread('us-2')}.hasAttribute('data-active')")
+        # The click scrolls story 2 into view smoothly. A script scroll does not stop that, as a reader's
+        # wheel does, so the reader's place is taken only when the page stands still.
+        self.page("new Promise(function (done) { var y = -1, still = 0; (function look() {"
+                  " still = scrollY === y ? still + 1 : 0; y = scrollY;"
+                  " if (still >= 10) done(true); else setTimeout(look, 20); })(); })")
         # The reader reads story 2: it sits a third down the screen, where the page finds the reader's place.
         self.page("document.activeElement.blur();"
                   " var r = block('us-2').getBoundingClientRect(); window.scrollBy(0, (r.top + r.bottom) / 2 - innerHeight / 3);"
