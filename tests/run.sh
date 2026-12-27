@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-fails=0
-for t in "$REPO_ROOT"/tests/test_*.sh; do
-  echo "─── $(basename "$t") ───"
-  if bash "$t"; then
-    echo "  OK"
-  else
-    fails=$((fails + 1))
-  fi
-done
-echo ""
-echo "$fails test file(s) failed"
-exit "$fails"
+# scratch probe for #66 only
+cd "$(dirname "$0")/review_room"
+python3 -I -m unittest -v test_page.ReviewPage.test_probe_a test_page.ReviewPage.test_probe_b test_page.ReviewPage.test_probe_c test_page.ReviewPage.test_probe_d 2>&1
+exit 1

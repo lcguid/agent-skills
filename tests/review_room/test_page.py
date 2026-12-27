@@ -1839,24 +1839,39 @@ class ReviewPage(unittest.TestCase):
     def reload_bar(self):
         return "document.getElementById('reload').textContent"
 
-    def test_a_new_round_appears_without_a_click_and_keeps_the_scroll_position_and_the_open_thread(self):
+    def probe(self, settle):
         self.page("document.body.style.paddingBottom = '3000px'; true")   # room to scroll
         self.post(f"/api/comments?t={self.leader}", {"block": "us-2", "text": "Invite by email?"})
         self.wait(f"!!{self.thread('us-2')}")
         self.page(f"{self.thread('us-2')}.querySelector('.t-anchor').click(); true")
         self.wait(f"{self.thread('us-2')}.hasAttribute('data-active')")
-        # The reader reads story 2: it sits a third down the screen, where the page finds the reader's place.
+        if settle:
+            self.page("new Promise(function (ok) { var last = -1, same = 0; (function t() {"
+                      " if (scrollY === last && ++same > 10) return ok(true); if (scrollY !== last) same = 0; last = scrollY;"
+                      " setTimeout(t, 20); })(); })")
         self.page("document.activeElement.blur();"
                   " var r = block('us-2').getBoundingClientRect(); window.scrollBy(0, (r.top + r.bottom) / 2 - innerHeight / 3);"
-                  " window.top0 = block('us-2').getBoundingClientRect().top; true")
+                  " window.top0 = block('us-2').getBoundingClientRect().top;"
+                  " window.__hit = (function (e) { return e.tagName + '.' + e.className + '#' + e.id + ' blk=' + (e.closest('[data-block]') || {dataset: {}}).dataset.block; })(document.elementFromPoint(innerWidth / 2, innerHeight / 3));"
+                  " window.__t0 = performance.now(); window.__s = [];"
+                  " (function t() { var y = scrollY, b = block('us-2').getBoundingClientRect().top, l = window.__s[window.__s.length - 1];"
+                  " if (!l || l[1] !== y || l[2] !== b) window.__s.push([(performance.now() - window.__t0) | 0, y, b]);"
+                  " if (performance.now() - window.__t0 < 9000) setTimeout(t, 10); })(); true")
+        print('\nDEBUG-k66 settle=%s inner=%s top0=%s hit=%s reduce=%s us1h=%s' % (settle, self.page("[innerWidth, innerHeight]"), self.page("window.top0"), self.page("window.__hit"),
+              self.page("matchMedia('(prefers-reduced-motion: reduce)').matches"), self.page("block('us-1').getBoundingClientRect().height")))
+        self.page("window.__pub = performance.now() - window.__t0; true")
         self.publish_round_two()
         self.wait("ownText('us-1').indexOf('phone') >= 0")
-        self.assertEqual(self.page(self.reload_bar()), "")
-        self.assertIn("What changed in round 2", self.page("document.getElementById('doc').textContent"))
-        self.assertIn("Round 2", self.page("document.getElementById('meta').textContent"))
-        self.assertTrue(self.page("block('us-1').classList.contains('new')"))
-        self.assertTrue(self.page(f"{self.thread('us-2')}.hasAttribute('data-active') && block('us-2').hasAttribute('data-active')"))
-        self.assertLess(self.page("Math.abs(block('us-2').getBoundingClientRect().top - window.top0)"), 2)
+        time.sleep(1.5)
+        print('DEBUG-k66 pub at', self.page("window.__pub|0"), 'us1h now', self.page("block('us-1').getBoundingClientRect().height"))
+        print('DEBUG-k66 samples', self.page("JSON.stringify(window.__s)"))
+        print('DEBUG-k66 keeps', self.page("JSON.stringify((window.__dbg || []).filter(function (d) { return d[1] || d[0].indexOf('after') > 0; }).slice(-12))"))
+        print('DEBUG-k66 RESULT shift', self.page("block('us-2').getBoundingClientRect().top - window.top0"))
+
+    def test_probe_a(self): self.probe(False)
+    def test_probe_b(self): self.probe(False)
+    def test_probe_c(self): self.probe(True)
+    def test_probe_d(self): self.probe(True)
 
     def test_with_unsent_text_the_reload_bar_shows_and_the_round_comes_when_the_text_is_sent(self):
         self.page("marker('us-2').click(); true")

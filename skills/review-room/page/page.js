@@ -143,8 +143,11 @@
       if (n) { n.scrollTop = list.top; n.scrollLeft = list.left; }
     });
     var anchorNow = anchor && (anchor.isConnected ? anchor : find(anchorAt));
+    var b2 = document.querySelector('[data-block="us-2"]');
+    (window.__dbg = window.__dbg || []).push(['DEBUG-k66 keep', (performance.now() - (window.__t0 || 0)) | 0, anchorAt && anchorAt.key, anchor && anchor.isConnected, !!anchorNow, anchorTop, anchorNow && anchorNow.getBoundingClientRect().top, window.scrollY, b2 && b2.getBoundingClientRect().top]);
     if (anchorNow) window.scrollBy(0, anchorNow.getBoundingClientRect().top - anchorTop);
     else if (window.scrollX !== pageX || window.scrollY !== pageY) window.scrollTo(pageX, pageY);
+    window.__dbg.push(['DEBUG-k66 after', window.scrollY, b2 && b2.getBoundingClientRect().top, anchorNow && anchorNow.getBoundingClientRect().top]);
     return result;
   }
 
