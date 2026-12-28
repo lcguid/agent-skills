@@ -1514,7 +1514,8 @@ class ReviewPage(unittest.TestCase):
         self.pick_on_page("q-tz", "local")
         self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
         self.assertEqual(self.answers_when(lambda a: a), [("local", "Ask finance first.")])
-        self.page(f"{note}.value = 'Finance agreed.'; {note}.dispatchEvent(new Event('change', {{bubbles: true}})); true")
+        self.page(f"{note}.value = 'Finance agreed.'; {note}.dispatchEvent(new Event('input', {{bubbles: true}}));"
+                  " block('q-tz').querySelector('.d-foot button.save-note').click(); true")   # Save sends a changed note
         self.assertEqual(self.answers_when(lambda a: a and a[0][1] == "Finance agreed."), [("local", "Finance agreed.")])
         self.assertEqual(self.page(f"{note}.value"), "Finance agreed.")   # a poll keeps the note in its box
         self.open_as_invited()
