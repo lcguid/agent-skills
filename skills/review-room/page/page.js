@@ -267,12 +267,10 @@
       if (sent.quote) payload.quote = sent.quote;
       post.disabled = true;
       error.textContent = '';
-      api(sent.ask ? '/api/asks' : '/api/comments', payload)
-        .then(function (saved) {
-          if (composing === sent) closeComposer();
-          seen[saved.id] = 1;   // the reader's own comment is not new to them
-          return refreshComments().then(function () { activate(sent.block, saved.id, false); });
-        })
+      postComment(sent.ask ? '/api/asks' : '/api/comments', payload, function () {
+        if (composing === sent) closeComposer();
+      })
+        .then(function (saved) { activate(sent.block, saved.id, false); })
         .catch(function (err) { error.textContent = err.message; })
         .then(function () { post.disabled = false; });
     });
@@ -280,6 +278,16 @@
   }
 
   var composer = null;
+
+  // Post a comment or an ask by the comment path. sent() runs when the server took it; then the threads
+  // show it, and the reader's own comment is not new to them. It gives the saved comment.
+  function postComment(path, payload, sent) {
+    return api(path, payload).then(function (saved) {
+      sent(saved);
+      seen[saved.id] = 1;
+      return refreshComments().then(function () { return saved; });
+    });
+  }
 
   function openComposer(blockId, quote, ask) {
     if (!composer) composer = buildComposer();
@@ -730,14 +738,11 @@
 
   // Without a pick, Save posts the note as a comment on the card, by the comment path. The box then clears.
   function saveNoteAsComment(card, note, error) {
-    return api('/api/comments', { block: card.id, text: note.value })
-      .then(function (saved) {
-        seen[saved.id] = 1;   // the reader's own comment is not new to them
-        note.value = '';
-        delete noteDrafts[card.id];
-        noteComments[card.id] = true;
-        return refreshComments();
-      })
+    return postComment('/api/comments', { block: card.id, text: note.value }, function () {
+      note.value = '';
+      delete noteDrafts[card.id];
+      noteComments[card.id] = true;
+    })
       .catch(function (err) { error.textContent = err.message; });
   }
 
