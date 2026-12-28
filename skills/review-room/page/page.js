@@ -2086,7 +2086,38 @@
       list.appendChild(item);
     });
     panel.appendChild(list);
+    var moved = el('p', 'hint', 'The status, the timeline and the tickets are on the Progress tab. ');
+    moved.appendChild(progressButton('Open the Progress tab'));
+    panel.appendChild(moved);
+  }
+
+  // The Progress tab: Claude's status in full, then the timeline, then the ticket list.
+  function renderProgressTab(wf) {
+    var panel = document.getElementById('progress-tab');
+    panel.textContent = '';
+    panel.appendChild(el('h2', null, 'Progress'));
+    var status = el('section', 'progress-status');
+    status.id = 'progress-status';
+    status.tabIndex = -1;
+    status.setAttribute('aria-label', "Claude's status");
+    status.appendChild(el('h3', null, "Claude's status"));
+    var line = el('p', 'claude-status');
+    if (wf.status) statusLine(line, wf.status, false);
+    else line.textContent = 'No status from Claude now.';
+    status.appendChild(line);
+    panel.appendChild(status);
     renderTickets(panel, wf.tickets);
+  }
+
+  // A button that opens the Progress tab and puts the focus on the status there.
+  function progressButton(label) {
+    var button = el('button', 'link to-progress', label);
+    button.type = 'button';
+    button.addEventListener('click', function () {
+      selectTab(document.getElementById('tab-progress'));
+      document.getElementById('progress-status').focus();
+    });
+    return button;
   }
 
   // A link to GitHub that the server built. The page checks it again: only an https link to github.com.
@@ -2141,7 +2172,7 @@
   // to its estimate while it is built or its PR is open (blue), or to now when it is past its estimate (red).
   // The scale is in whole hours of the reader's clock; a thick line marks now. Every element is made here
   // with createElementNS, and every title goes in as text.
-  var TL = { width: 760, nameX: 48, x0: 236, x1: 700, top: 54, row: 28, nameChars: 28 };
+  var TL = { width: 960, nameX: 48, x0: 340, x1: 900, top: 54, row: 28, nameChars: 44 };
 
   // One element of the timeline, made by the same builder as a round's drawings, with its allowlist.
   function svgNode(tag, attrs, text) {
@@ -2157,11 +2188,10 @@
     return d && !isNaN(d) ? d : null;
   }
 
-  // The tickets of one spec often share a start such as "review-room: ". The timeline drops it, so the
-  // names fit; the full title shows on hover.
-  function sharedStart(titles) {
-    var first = /^([^:]{1,40}): /.exec(titles[0] || '');
-    return first && titles.every(function (t) { return t.indexOf(first[0]) === 0; }) ? first[0] : '';
+  // A short label for the timeline: the part of the title after a "review-room …:" start, or the whole
+  // title. The full title stays the row's accessible name and shows on hover.
+  function shortTitle(title) {
+    return title.replace(/^review-room\b[^:]{0,40}:\s*/i, '') || title;
   }
 
   // What a ticket's bar shows: its kind (done, late, building, waiting), where it ends, and its label.
@@ -2205,12 +2235,12 @@
       drawing.appendChild(g);
     }
 
-    var cut = sharedStart(rows.map(function (r) { return r.ticket.title; }));
     rows.forEach(function (r, i) {
       var y = TL.top + i * TL.row, bar = r.bar, t = r.ticket;
-      var row = svgNode('g', { 'class': 'tl-row', 'data-ticket': t.number, 'data-bar': bar.kind });
+      var row = svgNode('g', { 'class': 'tl-row', 'data-ticket': t.number, 'data-bar': bar.kind,
+        'aria-label': '#' + t.number + ' ' + t.title });
       row.appendChild(svgNode('title', {}, '#' + t.number + ' ' + t.title));
-      var name = t.title.slice(cut.length);
+      var name = shortTitle(t.title);
       row.appendChild(svgNode('text', { x: 10, y: y + 17, 'class': 'small strong' }, '#' + t.number));
       row.appendChild(svgNode('text', { x: TL.nameX, y: y + 17, 'class': 'small name' },
         name.length > TL.nameChars ? name.slice(0, TL.nameChars - 1) + '…' : name));
@@ -2259,10 +2289,10 @@
     box.id = 'tickets';
     box.setAttribute('aria-label', 'Tickets');
     panel.appendChild(box);
-    box.appendChild(el('h2', null, 'Tickets'));
     if (!t || !t.linked) {
-      box.appendChild(el('p', 'hint', 'No spec issue yet. When the spec issue exists, Claude links it, ' +
-        'and its tickets show here.'));
+      box.appendChild(el('h3', null, 'Tickets'));
+      box.appendChild(el('p', 'hint', 'No spec issue is linked yet. When the spec issue exists, Claude links it, ' +
+        'and the timeline and the tickets show here.'));
       return;
     }
     var head = el('p', null, 'The tickets of the spec issue ');
@@ -2272,6 +2302,7 @@
     if (t.list && !t.list.length) box.appendChild(el('p', 'hint', 'The spec issue has no tickets yet.'));
     if (t.list && t.list.length) {
       renderTimeline(box, t.list);
+      box.appendChild(el('h3', null, 'Tickets'));
       var list = el('ul', 'ticket-list');
       t.list.forEach(function (ticket) {
         var item = el('li', 'ticket');
@@ -2298,16 +2329,27 @@
 
   // Claude's status in the top bar: Waiting for you (amber, with the reason and maybe a link that opens in
   // a new tab), or what Claude is working on, or nothing. Only the leader reads "Waiting for you".
+  // In the top bar, the label is a button that opens the Progress tab.
   function renderStatus(status) {
     var box = document.getElementById('claude-status');
     box.textContent = '';
     box.hidden = !status;
-    if (!status) return;
+    if (status) statusLine(box, status, true);
+  }
+
+  // One status line: its label, then its text, with the link when it has one. With `opens`, the label is
+  // a button that opens the Progress tab.
+  function statusLine(box, status, opens) {
     box.dataset.kind = status.kind;
     box.title = 'Since ' + when(status.at);
     var waiting = status.kind === 'waiting';
-    box.appendChild(el('strong', null, waiting ? (me.role === 'leader' ? 'Waiting for you' : 'Claude waits for the leader')
-      : 'Claude is working'));
+    var label = waiting ? (me.role === 'leader' ? 'Waiting for you' : 'Claude waits for the leader') : 'Claude is working';
+    var head = el('strong', null, opens ? undefined : label);
+    if (opens) {
+      head.appendChild(progressButton(label));
+      head.lastChild.setAttribute('aria-label', label + ': open the Progress tab');
+    }
+    box.appendChild(head);
     box.appendChild(document.createTextNode(': '));
     // The server allows only an https link; the page checks it again and shows any other as plain text.
     if (!/^https:\/\/\S+$/.test(status.link || '')) return box.appendChild(el('span', null, status.text));
@@ -2327,11 +2369,12 @@
         renderStatus(wf.status);
         renderWorkflowBar(wf);
         renderWorkflowTab(wf);
+        renderProgressTab(wf);
       });
     });
   }
 
-  // Tabs: the review and the Workflow tab in the top bar, and Threads, Activity and Chat in the rail.
+  // Tabs: Review, Workflow and Progress in the top bar, and Threads, Activity and Chat in the rail.
   // The arrow keys move between the tabs of one list.
   function tabsOf(tab) {
     return Array.prototype.filter.call(tab.closest('[role=tablist]').querySelectorAll('[role=tab]'),

@@ -19,6 +19,7 @@
   <div class="tabs" role="tablist" aria-label="Views">
     <button type="button" role="tab" id="tab-review" aria-controls="review-tab" aria-selected="true">Review</button>
     <button type="button" role="tab" id="tab-workflow" aria-controls="workflow-tab" aria-selected="false" tabindex="-1">Workflow</button>
+    <button type="button" role="tab" id="tab-progress" aria-controls="progress-tab" aria-selected="false" tabindex="-1">Progress</button>
   </div>
   <div class="progress" id="progress" hidden></div>
   <ul class="reviewers" id="reviewers" aria-label="Invited people" hidden></ul>
@@ -85,6 +86,7 @@
   </aside>
 </div>
 <section class="workflow-tab" id="workflow-tab" role="tabpanel" aria-labelledby="tab-workflow" hidden></section>
+<section class="workflow-tab progress-tab" id="progress-tab" role="tabpanel" aria-labelledby="tab-progress" hidden></section>
 <button type="button" class="primary sel-pop" id="sel-pop" hidden>Comment on selection</button>
 <dialog class="submit-dialog" id="submit-dialog" aria-label="Submit the round to Claude"></dialog>
 <dialog class="live-dialog" id="live-dialog" aria-label="A mockup, live"></dialog>

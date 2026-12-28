@@ -133,9 +133,13 @@ When Claude expects a ticket to be done. Claude sets it with a command when the 
 _Avoid_: Deadline, due date, ETA
 
 **Timeline** (of the build):
-The drawing above the ticket list on the Workflow tab: one bar per ticket from its start to its done time, its estimate, or now, with a line for now. The page draws it from the live ticket list; Claude never publishes a round for it.
+The drawing above the ticket list on the Progress tab: one bar per ticket from its start to its done time, its estimate, or now, with a line for now. The page draws it from the live ticket list; Claude never publishes a round for it.
 _Avoid_: Gantt chart, progress round
 
 **Status** (of Claude):
 One short line in the top bar of the review page: Waiting for you (what the leader must do, maybe with a link), or Working (what Claude does). Claude sets and clears it.
 _Avoid_: Presence, state (the state of a round is something else)
+
+**Progress tab**:
+The third tab of the review page, after Review and Workflow: Claude's status in full, then the timeline, then the ticket list. The status in the top bar opens it.
+_Avoid_: Dashboard, progress meter (the meter in the top bar counts decided questions)
