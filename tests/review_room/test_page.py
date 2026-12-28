@@ -1978,7 +1978,7 @@ class ReviewPage(unittest.TestCase):
         folder = os.path.join(self.home, "fake-gh")
         os.makedirs(folder, exist_ok=True)
         titles = {20: "review-room conversations 1: chat-bubble threads with Waiting/Answered",
-                  21: "review-room: a Progress tab", 22: "Plain title without a prefix"}
+                  21: "Review-room: a Progress tab", 22: "Plain title without a prefix"}
         nodes = [{"number": n, "title": title, "state": "OPEN", "repository": {"nameWithOwner": "lcguid/agent-skills"},
                   "labels": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []}} for n, title in titles.items()]
         with open(os.path.join(folder, "answer"), "w") as f:

@@ -2087,10 +2087,7 @@
     });
     panel.appendChild(list);
     var moved = el('p', 'hint', 'The status, the timeline and the tickets are on the Progress tab. ');
-    var open = el('button', 'link to-progress', 'Open the Progress tab');
-    open.type = 'button';
-    open.addEventListener('click', openProgress);
-    moved.appendChild(open);
+    moved.appendChild(progressButton('Open the Progress tab'));
     panel.appendChild(moved);
   }
 
@@ -2105,17 +2102,22 @@
     status.setAttribute('aria-label', "Claude's status");
     status.appendChild(el('h3', null, "Claude's status"));
     var line = el('p', 'claude-status');
-    if (wf.status) statusLine(line, wf.status, null);
+    if (wf.status) statusLine(line, wf.status, false);
     else line.textContent = 'No status from Claude now.';
     status.appendChild(line);
     panel.appendChild(status);
     renderTickets(panel, wf.tickets);
   }
 
-  // The top bar's status opens the Progress tab and puts the focus on the status there.
-  function openProgress() {
-    selectTab(document.getElementById('tab-progress'));
-    document.getElementById('progress-status').focus();
+  // A button that opens the Progress tab and puts the focus on the status there.
+  function progressButton(label) {
+    var button = el('button', 'link to-progress', label);
+    button.type = 'button';
+    button.addEventListener('click', function () {
+      selectTab(document.getElementById('tab-progress'));
+      document.getElementById('progress-status').focus();
+    });
+    return button;
   }
 
   // A link to GitHub that the server built. The page checks it again: only an https link to github.com.
@@ -2189,7 +2191,7 @@
   // A short label for the timeline: the part of the title after a "review-room …:" start, or the whole
   // title. The full title stays the row's accessible name and shows on hover.
   function shortTitle(title) {
-    return title.replace(/^review-room\b[^:]{0,40}:\s*/, '') || title;
+    return title.replace(/^review-room\b[^:]{0,40}:\s*/i, '') || title;
   }
 
   // What a ticket's bar shows: its kind (done, late, building, waiting), where it ends, and its label.
@@ -2332,23 +2334,20 @@
     var box = document.getElementById('claude-status');
     box.textContent = '';
     box.hidden = !status;
-    if (status) statusLine(box, status, openProgress);
+    if (status) statusLine(box, status, true);
   }
 
-  // One status line: its label, then its text, with the link when it has one. With `open`, the label is a
-  // button that calls it.
-  function statusLine(box, status, open) {
+  // One status line: its label, then its text, with the link when it has one. With `opens`, the label is
+  // a button that opens the Progress tab.
+  function statusLine(box, status, opens) {
     box.dataset.kind = status.kind;
     box.title = 'Since ' + when(status.at);
     var waiting = status.kind === 'waiting';
     var label = waiting ? (me.role === 'leader' ? 'Waiting for you' : 'Claude waits for the leader') : 'Claude is working';
-    var head = el('strong', null, open ? undefined : label);
-    if (open) {
-      var button = el('button', 'link to-progress', label);
-      button.type = 'button';
-      button.title = 'Open the Progress tab';
-      button.addEventListener('click', open);
-      head.appendChild(button);
+    var head = el('strong', null, opens ? undefined : label);
+    if (opens) {
+      head.appendChild(progressButton(label));
+      head.lastChild.setAttribute('aria-label', label + ': open the Progress tab');
     }
     box.appendChild(head);
     box.appendChild(document.createTextNode(': '));
