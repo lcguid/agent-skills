@@ -620,13 +620,18 @@ class ReviewServer(unittest.TestCase):
             self.assertIn('"score"', body)
             self.assertIn('"why"', body)
 
+    @staticmethod
+    def without_time(answers):
+        """The answers without "at", the time each was saved, which a test cannot know in advance."""
+        return [{k: v for k, v in a.items() if k != "at"} for a in answers]
+
     def test_the_leader_picks_an_option_and_the_pick_is_stored_with_name_and_round(self):
         self.publish_questions()
         self.assertEqual(self.answers(self.leader), [])
         status, body = self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx"})
         self.assertEqual(status, 201)
         self.assertEqual(json.loads(body)["option"], "xlsx")
-        self.assertEqual(self.answers(self.leader),
+        self.assertEqual(self.without_time(self.answers(self.leader)),
                          [{"question": "q-format", "option": "xlsx", "author": "Leader", "round": 1}])
 
     def test_a_new_pick_replaces_the_one_before(self):
@@ -642,13 +647,13 @@ class ReviewServer(unittest.TestCase):
         status, body = self.post(f"/api/answers?t={self.leader}",
                                  {"question": "q-format", "option": "csv", "note": "  Ask finance first.  "})
         self.assertEqual(status, 201, body)
-        self.assertEqual(self.answers(self.leader),
+        self.assertEqual(self.without_time(self.answers(self.leader)),
                          [{"question": "q-format", "option": "csv", "author": "Leader", "round": 1,
                            "note": "Ask finance first."}])
         [answer] = json.loads(run("answers", "--review", self.review, env=self.env))["answers"]
         self.assertEqual(answer["note"], "Ask finance first.")   # Claude reads the note with the pick
         self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "xlsx", "note": ""})
-        self.assertEqual(self.answers(self.leader),
+        self.assertEqual(self.without_time(self.answers(self.leader)),
                          [{"question": "q-format", "option": "xlsx", "author": "Leader", "round": 1}])
 
     def test_a_note_that_is_not_short_text_is_rejected_and_the_pick_stays_as_it_was(self):
