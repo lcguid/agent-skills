@@ -2034,6 +2034,27 @@ class ReviewPage(unittest.TestCase):
         run("status", "--review", self.review, "--clear", env=self.env)
         self.wait(f"{self.claude_status()}.hidden")
 
+    def test_the_tab_title_names_the_topic_and_the_project_and_starts_with_a_marker_while_claude_waits(self):
+        self.wait("document.title === 'CSV export · demo'")
+        run("status", "--review", self.review, "--waiting", "Approve PR #61", env=self.env)
+        self.wait("document.title === '● Waiting · CSV export · demo'")
+        run("status", "--review", self.review, "--working", "Building #54", env=self.env)
+        self.wait("document.title === 'CSV export · demo'")
+        run("status", "--review", self.review, "--waiting", "Pick on 3 cards", env=self.env)
+        self.wait("document.title.indexOf('● Waiting · ') === 0")
+        run("status", "--review", self.review, "--clear", env=self.env)
+        self.wait("document.title === 'CSV export · demo'")
+
+    def test_an_invited_persons_tab_title_has_no_waiting_marker_because_claude_waits_for_the_leader(self):
+        run("status", "--review", self.review, "--waiting", "Pick on 3 cards", env=self.env)
+        self.open_as_invited()
+        self.wait(f"!{self.claude_status()}.hidden")
+        self.assertEqual(self.page("document.title"), "CSV export · demo")
+
+    def test_the_header_shows_the_project_next_to_the_round_and_the_tab_has_the_icon(self):
+        self.assertIn("demo · Round 1", self.page("document.getElementById('meta').textContent"))
+        self.assertEqual(self.page("document.querySelector('link[rel=icon]').getAttribute('href')"), "/icon.svg")
+
     def test_an_invited_person_sees_that_claude_waits_for_the_leader_not_for_them(self):
         run("status", "--review", self.review, "--waiting", "Pick on 3 cards", env=self.env)
         self.open_as_invited()
