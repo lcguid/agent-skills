@@ -5,6 +5,7 @@ on the page appears in place, under the item it is about, and Claude's reply
 appears there too. Each test starts a real server and a real browser.
 Locally a missing browser is a skip; in CI it is a failure, so seam 2 runs there.
 """
+import datetime
 import json
 import os
 import select
@@ -1796,6 +1797,127 @@ class ReviewPage(unittest.TestCase):
                                     "_blank"])
         self.assertIn("noopener", mark[3])
         self.assertEqual(self.page("document.querySelectorAll('#tickets .approval').length"), 1)
+
+    # The timeline above the ticket list: a bar per ticket, an hour scale in local time, and a now line.
+
+    @staticmethod
+    def at(minutes):
+        """A time in GitHub's form, some minutes from now (before now when negative)."""
+        moment = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
+        return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def live_tickets(self, merge_11=False):
+        """Five tickets around now: #12 done, #13 past its estimate, #11 building, #14 with a PR open,
+        #10 not started. Every title has the same "review-room: " start, as the tickets of one spec do."""
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+
+        def issue(number, title, state, started=None, closed_at=None, prs=()):
+            return {"number": number, "title": "review-room: " + title, "state": state, "closedAt": closed_at,
+                    "repository": {"nameWithOwner": "lcguid/agent-skills"},
+                    "labels": {"nodes": [{"name": "in-progress"}] if started else []},
+                    "timelineItems": {"nodes": [{"createdAt": started, "label": {"name": "in-progress"}}] if started else []},
+                    "closedByPullRequestsReferences": {"nodes": [
+                        {"number": n, "state": s, "isDraft": False, "reviewDecision": "APPROVED", "mergedAt": m,
+                         "repository": {"nameWithOwner": "lcguid/agent-skills"}} for n, s, m in prs]}}
+        self.times = t = {name: self.at(minutes) for name, minutes in
+                          [("done", -240), ("merged", -1), ("late", -60), ("building", 60), ("review", 30)]}
+        nodes = [issue(10, "<img src=x> not yet", "OPEN"),
+                 issue(11, "Building now", "CLOSED" if merge_11 else "OPEN", self.at(-120),
+                       t["merged"] if merge_11 else None, prs=[(71, "MERGED", t["merged"])] if merge_11 else ()),
+                 issue(12, "Done early", "CLOSED", self.at(-300), t["done"], prs=[(72, "MERGED", t["done"])]),
+                 issue(13, "Past its estimate", "OPEN", self.at(-200)),
+                 issue(14, "Waits in review", "OPEN", self.at(-90), prs=[(74, "OPEN", None)])]
+        with open(os.path.join(folder, "answer"), "w") as f:
+            json.dump({"data": {"repository": {"issue": {"subIssues": {"nodes": nodes}}}}}, f)
+        if merge_11:
+            return
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "51", env=self.env)
+        for ticket, name in [(11, "building"), (13, "late"), (14, "review")]:
+            run("estimate", "--review", self.review, "--ticket", str(ticket), "--at", t[name], env=self.env)
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("document.querySelectorAll('#timeline [data-ticket]').length === 5"
+                  " && !!document.querySelector('#timeline [data-ticket=\"13\"][data-bar=late]')"
+                  " && !!document.querySelector('#timeline [data-ticket=\"14\"][data-bar=building]')")
+
+    ROWS = ("Array.from(document.querySelectorAll('#timeline [data-ticket]')).map(function (r) {"
+            " var bar = r.querySelector('rect'); return [Number(r.dataset.ticket), r.dataset.bar,"
+            " bar && bar.getAttribute('class'), r.querySelector('.label').textContent, r.querySelector('.name').textContent]; })")
+
+    @staticmethod
+    def right_of(number):
+        return (f"(function () {{ var b = document.querySelector('#timeline [data-ticket=\"{number}\"] rect');"
+                " return Number(b.getAttribute('x')) + Number(b.getAttribute('width')); })()")
+
+    NOW_X = "Number(document.querySelector('#timeline .now line').getAttribute('x1'))"   # in the drawing's units
+
+    def test_the_timeline_shows_a_bar_for_each_ticket_coloured_by_its_state_above_the_ticket_list(self):
+        self.live_tickets()
+        self.assertEqual(self.page(self.ROWS), [
+            [12, "done", "service", "done " + self.page_time(self.times["done"]), "Done early"],
+            [13, "late", "risk", "late · est. " + self.page_time(self.times["late"]), "Past its estimate"],
+            [11, "building", "actor", "In progress · est. " + self.page_time(self.times["building"]), "Building now"],
+            [14, "building", "actor", "PR open · est. " + self.page_time(self.times["review"]), "Waits in review"],
+            [10, "waiting", None, "waiting to start", "<img src=x> not yet"]])
+        self.assertIsNone(self.page("document.querySelector('#timeline img')"))   # a title is text, never markup
+        self.assertEqual(self.page("document.querySelector('#timeline [data-ticket=\"12\"] title').textContent"),
+                         "#12 review-room: Done early")   # the full title shows on hover
+        now_x = self.page(self.NOW_X)
+        self.assertLess(self.page(self.right_of(12)), now_x)                        # done: to the done time
+        self.assertAlmostEqual(self.page(self.right_of(13)), now_x, delta=0.5)       # late: red to now
+        self.assertGreater(self.page(self.right_of(11)), now_x)                     # building: to the estimate
+        self.assertGreater(self.page(self.right_of(11)), self.page(self.right_of(14)))
+        self.assertTrue(self.page("!!(document.getElementById('timeline').compareDocumentPosition("
+                                  "document.querySelector('#tickets .ticket-list')) & Node.DOCUMENT_POSITION_FOLLOWING)"))
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            colours = self.page(f"(function () {{ {self.TOKEN} return ['service', 'risk', 'actor'].map(function (c) {{"
+                                " return getComputedStyle(document.querySelector('#timeline rect.' + c)).stroke; }); })()")
+            self.assertEqual(colours, self.page(f"(function () {{ {self.TOKEN} return [token('--done'), token('--risk'),"
+                                                " token('--accent')]; })()"), scheme)
+
+    def page_time(self, at):
+        """How the page writes a time on the timeline: hours and minutes in the reader's time zone."""
+        return self.page(f"(function () {{ var d = new Date({json.dumps(at)});"
+                         " return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); })()")
+
+    def test_the_timeline_has_an_hour_scale_in_local_time_and_a_line_for_now(self):
+        self.live_tickets()
+        ticks = self.page("Array.from(document.querySelectorAll('#timeline .tick')).map(function (t) {"
+                          " var d = new Date(t.dataset.at); return [t.querySelector('text').textContent,"
+                          " String(d.getHours()).padStart(2, '0') + ':00', d.getMinutes(), d.getSeconds(),"
+                          " t.querySelector('line').getBoundingClientRect().left]; })")
+        self.assertGreaterEqual(len(ticks), 3)
+        for label, hour, minutes, seconds, _ in ticks:
+            self.assertEqual((label, minutes, seconds), (hour, 0, 0))   # whole hours of the reader's clock
+        xs = [t[4] for t in ticks]
+        self.assertEqual(xs, sorted(xs))
+        self.assertLessEqual(xs[0], self.page("document.querySelector('#timeline [data-ticket=\"12\"] rect')"
+                                              ".getBoundingClientRect().left"))   # the scale starts before the first start
+        now = self.page("(function () { var n = document.querySelector('#timeline .now'); var d = new Date(n.dataset.at);"
+                        " return [n.querySelector('text').textContent, 'now ' + String(d.getHours()).padStart(2, '0') + ':'"
+                        " + String(d.getMinutes()).padStart(2, '0'), Math.abs(Date.now() - d) < 60000]; })()")
+        self.assertEqual(now[0], now[1])
+        self.assertTrue(now[2])
+        self.assertTrue(self.page("document.querySelector('#timeline .now line').classList.contains('thick')"))
+        drawn = self.page("document.querySelector('#timeline .now').dataset.at")
+        self.wait(f"document.querySelector('#timeline .now').dataset.at > {json.dumps(drawn)}")   # each refresh of the list moves it on
+
+    def test_the_timeline_follows_the_ticket_list_when_it_updates(self):
+        self.live_tickets()
+        self.live_tickets(merge_11=True)
+        self.wait("!!document.querySelector('#timeline [data-ticket=\"11\"][data-bar=done]')")
+        self.assertLess(self.page(self.right_of(11)), self.page(self.NOW_X))
+        self.assertIn("Merged", self.page(f"{self.ticket_row(11)}.textContent"))
+
+    def test_on_a_phone_the_timeline_scrolls_inside_its_own_box_and_the_page_does_not(self):
+        self.live_tickets()
+        self.size(390, 844)
+        box = "document.getElementById('timeline').querySelector('.drawing')"
+        self.wait(f"{box}.getBoundingClientRect().width < window.innerWidth")
+        self.assertFalse(self.page("document.documentElement.scrollWidth > window.innerWidth"))
+        self.assertEqual(self.page(f"getComputedStyle({box}).overflowX"), "auto")
+        self.assertGreater(self.page(f"{box}.scrollWidth"), self.page(f"{box}.clientWidth"))   # text stays readable
 
     def claude_status(self):
         return "document.getElementById('claude-status')"
