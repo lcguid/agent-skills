@@ -777,6 +777,12 @@
     & .strong { font-weight: 700; }
     & .small { font-size: .75rem; }
   }
+  /* The build timeline keeps its size, so its text stays readable; on a phone it scrolls sideways in its box. */
+  .timeline .drawing {
+    & svg { width: 47.5rem; max-width: none; }
+    /* A label keeps a rim of the background colour, so it stays readable where it crosses a grid line. */
+    & .label { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
+  }
   .caption { color: var(--muted); font-size: .875rem; }
   .diagram .actions { margin: .25rem 0; }
 }
