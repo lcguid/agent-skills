@@ -895,7 +895,7 @@ class ReviewPage(unittest.TestCase):
             self.assertNotEqual(before, after)
         self.assertEqual(len(set(light[:3])), 3)   # done, current and later each have their own colour
 
-    # The ticket tracker on the Workflow tab.
+    # The ticket tracker on the Progress tab.
 
     def gh_answers(self, *nodes):
         folder = os.path.join(self.home, "fake-gh")
@@ -907,9 +907,9 @@ class ReviewPage(unittest.TestCase):
                  "closedByPullRequestsReferences": {"nodes": [{"state": s} for s in prs]}}
                 for n, title, prs in nodes]}}}}}, f)
 
-    def test_the_workflow_tab_lists_each_ticket_with_its_state_and_a_link_and_keeps_it_after_a_failed_update(self):
-        self.page("document.getElementById('tab-workflow').click(); true")
-        self.wait("document.getElementById('tickets').textContent.indexOf('No spec issue yet') >= 0")
+    def test_the_progress_tab_lists_each_ticket_with_its_state_and_a_link_and_keeps_it_after_a_failed_update(self):
+        self.page("document.getElementById('tab-progress').click(); true")
+        self.wait("document.getElementById('tickets').textContent.indexOf('No spec issue is linked yet') >= 0")
         self.gh_answers((10, "Tracer bullet", []), (11, "<img src=x onerror=alert(1)>", ["OPEN"]),
                         (12, "Comments", ["MERGED"]))
         run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "9", env=self.env)
@@ -1770,7 +1770,7 @@ class ReviewPage(unittest.TestCase):
         self.timed_tickets()
         run("estimate", "--review", self.review, "--ticket", "11", "--at", "2020-01-01T09:00:00Z", env=self.env)
         run("estimate", "--review", self.review, "--ticket", "12", "--at", "2099-01-01T09:00:00Z", env=self.env)
-        self.page("document.getElementById('tab-workflow').click(); true")
+        self.page("document.getElementById('tab-progress').click(); true")
         self.wait(f"!!{self.ticket_row(11)} && !!{self.ticket_row(11)}.querySelector('.late')")
         times = self.page("Array.from(document.querySelectorAll('#tickets .ticket')).map(function (t) {"
                           " return Array.from(t.querySelectorAll('.ticket-times > div')).map(function (d) {"
@@ -1789,7 +1789,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_a_ticket_whose_pull_request_waits_for_the_leaders_approval_is_marked_with_its_link(self):
         self.timed_tickets()
-        self.page("document.getElementById('tab-workflow').click(); true")
+        self.page("document.getElementById('tab-progress').click(); true")
         self.wait(f"!!{self.ticket_row(11)} && !!{self.ticket_row(11)}.querySelector('.approval')")
         mark = self.page(f"(function () {{ var m = {self.ticket_row(11)}.querySelector('.approval'), a = m.querySelector('a');"
                          " return [m.textContent, a.getAttribute('href'), a.target, a.rel]; })()")
@@ -1798,7 +1798,7 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("noopener", mark[3])
         self.assertEqual(self.page("document.querySelectorAll('#tickets .approval').length"), 1)
 
-    # The timeline above the ticket list: a bar per ticket, an hour scale in local time, and a now line.
+    # The timeline above the ticket list on the Progress tab: a bar per ticket, an hour scale in local time, and a now line.
 
     @staticmethod
     def at(minutes):
@@ -1835,7 +1835,7 @@ class ReviewPage(unittest.TestCase):
         run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "51", env=self.env)
         for ticket, name in [(11, "building"), (13, "late"), (14, "review")]:
             run("estimate", "--review", self.review, "--ticket", str(ticket), "--at", t[name], env=self.env)
-        self.page("document.getElementById('tab-workflow').click(); true")
+        self.page("document.getElementById('tab-progress').click(); true")
         self.wait("document.querySelectorAll('#timeline [data-ticket]').length === 5"
                   " && !!document.querySelector('#timeline [data-ticket=\"13\"][data-bar=late]')"
                   " && !!document.querySelector('#timeline [data-ticket=\"14\"][data-bar=building]')")
