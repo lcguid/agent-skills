@@ -1514,12 +1514,123 @@ class ReviewPage(unittest.TestCase):
         self.pick_on_page("q-tz", "local")
         self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
         self.assertEqual(self.answers_when(lambda a: a), [("local", "Ask finance first.")])
-        self.page(f"{note}.value = 'Finance agreed.'; {note}.dispatchEvent(new Event('change', {{bubbles: true}})); true")
+        self.page(f"{note}.value = 'Finance agreed.'; {note}.dispatchEvent(new Event('input', {{bubbles: true}}));"
+                  " block('q-tz').querySelector('.d-foot button.save-note').click(); true")   # Save sends a changed note
         self.assertEqual(self.answers_when(lambda a: a and a[0][1] == "Finance agreed."), [("local", "Finance agreed.")])
         self.assertEqual(self.page(f"{note}.value"), "Finance agreed.")   # a poll keeps the note in its box
         self.open_as_invited()
         self.wait("block('q-tz') !== null")
         self.assertIsNone(self.page(note))
+
+    # The note box: Save stores the note, and the box says whether it is saved.
+
+    NOTE = "block('{0}').querySelector('.d-foot textarea')"
+
+    def note_box(self, question_id="q-tz"):
+        return self.NOTE.format(question_id)
+
+    def note_state(self, question_id="q-tz"):
+        return f"block('{question_id}').querySelector('.note-state').textContent"
+
+    def type_note(self, text, question_id="q-tz"):
+        self.page(f"var box = {self.note_box(question_id)}; box.value = {json.dumps(text)};"
+                  " box.dispatchEvent(new Event('input', {bubbles: true})); true")
+
+    def press_save(self, question_id="q-tz"):
+        self.page(f"block('{question_id}').querySelector('.d-foot button.save-note').click(); true")
+
+    def test_with_a_pick_save_stores_the_note_and_the_box_shows_the_time_the_server_saved_it(self):
+        self.decision_round()
+        self.pick_on_page("q-tz", "local")
+        self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
+        self.assertEqual(self.page(self.note_state()), "")   # no note: nothing to say
+        self.type_note("Finance agreed.")
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        # Leaving the box sends nothing by itself.
+        self.page(f"var box = {self.note_box()}; box.focus(); box.dispatchEvent(new Event('change', {{bubbles: true}}));"
+                  " box.blur(); true")
+        time.sleep(1)
+        self.assertEqual(self.answers_when(lambda a: False), [("local", None)])
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        # Save waits for the server, so a second click cannot send the pick twice.
+        self.assertTrue(self.page("var save = block('q-tz').querySelector('.d-foot button.save-note'); save.click();"
+                                  " save.disabled"))
+        self.assertEqual(self.answers_when(lambda a: a and a[0][1]), [("local", "Finance agreed.")])
+        at = self.answers()[0]["at"]
+        want = self.page(f"'Saved ' + new Date({json.dumps(at)}).toLocaleTimeString([], {{hour: '2-digit', minute: '2-digit'}})")
+        self.assertEqual(self.wait(f"{self.note_state()} !== 'Not saved' && {self.note_state()}"), want)
+        self.browser.open(f"{self.base}/?t={self.leader}")   # a reload reads the time from the server
+        self.wait(f"!!{self.note_box()} && {self.note_box()}.value === 'Finance agreed.'")
+        self.assertEqual(self.page(self.note_state()), want)
+
+    def test_without_a_pick_save_posts_the_note_as_a_comment_on_the_card(self):
+        self.decision_round()
+        self.type_note("Is UTC used anywhere today?")
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        self.press_save()
+        self.wait(f"{self.note_state()} === 'Saved as a comment'")
+        self.assertEqual(self.page(f"{self.note_box()}.value"), "")
+        self.assertEqual([(c["block"], c["text"], c.get("kind")) for c in self.comments()],
+                         [("q-tz", "Is UTC used anywhere today?", None)])
+        self.assertEqual(self.answers(), [])   # no pick is made
+        self.wait("threadText('q-tz').indexOf('Is UTC used anywhere today?') >= 0")
+        self.type_note("And")
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+
+    def test_a_save_the_server_refuses_shows_why_and_keeps_the_text(self):
+        self.decision_round()
+        self.pick_on_page("q-tz", "local")
+        self.wait("ownText('q-tz').indexOf('Your pick: Store') >= 0")
+        too_long = "x" * 1001
+        self.type_note(too_long)
+        self.press_save()
+        error = self.wait("block('q-tz').querySelector('.d-foot .error').textContent")
+        self.assertIn("note", error)
+        self.assertEqual(self.page(f"{self.note_box()}.value"), too_long)
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        self.assertEqual(self.answers_when(lambda a: False), [("local", None)])
+
+    def test_the_submit_dialog_names_each_card_whose_note_box_holds_unsaved_text(self):
+        self.decision_round(self.question("q-2", "Question two?"), self.question("q-3", "Question three?"))
+        self.type_note("Saved one.", "q-3")
+        self.press_save("q-3")
+        self.wait(f"{self.note_state('q-3')} === 'Saved as a comment'")
+        self.type_note("Not saved yet.", "q-2")
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.submit_dialog()}.open")
+        unsaved = self.page(f"Array.from({self.submit_dialog()}.querySelectorAll('.warn.unsaved li')).map(function (li) {{"
+                            " return li.textContent; })")
+        self.assertEqual(unsaved, ["Question two?"])
+        self.assertIn("not saved", self.page(f"{self.submit_dialog()}.querySelector('.warn.unsaved').textContent"))
+        self.page(f"{self.submit_dialog()}.close(); true")
+        self.type_note("", "q-2")   # an empty box has nothing to lose
+        self.page(f"{self.submit_button()}.click(); true")
+        self.wait(f"{self.submit_dialog()}.open")
+        self.assertIsNone(self.page(f"{self.submit_dialog()}.querySelector('.warn.unsaved')"))
+
+    def test_a_saved_note_deleted_from_the_box_holds_a_new_round_back(self):
+        self.decision_round()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-tz", "option": "utc", "note": "Ask finance."})
+        self.wait(f"{self.note_box()}.value === 'Ask finance.'")
+        self.type_note("")
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [self.decision()]}]},
+                     name="round2.json")
+        self.wait("document.getElementById('reload').textContent.indexOf('round 3') >= 0")   # the round waits
+        self.assertEqual(self.page(f"{self.note_box()}.value"), "")
+
+    def test_a_redraw_keeps_the_unsaved_note_and_its_state(self):
+        self.decision_round()
+        self.type_note("Half a note")
+        self.claude_says("Clearer wording.", {"blocks": [{"id": "tz-intro", "text": "Stores are in 3 time zones."}]})
+        self.wait(f"{self.chat_text()}.indexOf('Clearer wording.') >= 0")
+        self.press_in_chat("Apply")   # Apply draws the whole round again
+        self.wait("ownText('tz-intro').indexOf('3 time zones') >= 0")
+        self.assertEqual(self.page(f"[{self.note_box()}.value, {self.note_state()}]"), ["Half a note", "Not saved"])
+        # A pick from another page does not overwrite the unsaved text.
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-tz", "option": "utc", "note": "From elsewhere."})
+        self.wait("ownText('q-tz').indexOf('Your pick: UTC') >= 0")
+        self.assertEqual(self.page(f"[{self.note_box()}.value, {self.note_state()}]"), ["Half a note", "Not saved"])
 
     # The keys: J/K, N, C, 1-9 and Ctrl/Cmd+Enter. None fires while the reader types in a text box.
 

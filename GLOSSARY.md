@@ -73,7 +73,7 @@ The leader's choice of one option of a question card. The pick decides.
 _Avoid_: Answer (on its own: a round is answered by its submit), vote
 
 **Note** (on a pick):
-The leader's optional text with a pick, for example "B, but only for Toronto?". After the submit, Claude replies to each note of the round, and the note and the reply become a thread on the question card.
+The leader's optional text with a pick, for example "B, but only for Toronto?". The leader saves it with Save in the note box under the card. Without a pick, Save posts the text as a comment on the card instead; that text is then a comment, not a note. After the submit, Claude replies to each note of the round, and the note and the reply become a thread on the question card.
 _Avoid_: Comment (a note goes with a pick, not with a block)
 
 **Vote**:
