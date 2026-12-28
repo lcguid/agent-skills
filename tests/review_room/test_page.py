@@ -1919,6 +1919,95 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page(f"getComputedStyle({box}).overflowX"), "auto")
         self.assertGreater(self.page(f"{box}.scrollWidth"), self.page(f"{box}.clientWidth"))   # text stays readable
 
+    # The Progress tab: Claude's status in full, the timeline and the ticket list, after Review and Workflow.
+
+    def progress_status(self):
+        return "document.getElementById('progress-status')"
+
+    def test_the_progress_tab_comes_third_and_holds_the_status_then_the_timeline_then_the_ticket_list(self):
+        self.assertEqual(self.page("Array.from(document.querySelectorAll('#bar [role=tab]')).map(function (t) {"
+                                   " return t.textContent; })"), ["Review", "Workflow", "Progress"])
+        self.assertTrue(self.page("document.getElementById('progress-tab').hidden"))
+        run("status", "--review", self.review, "--waiting", "Approve PR #61",
+            "--link", "https://github.com/lcguid/agent-skills/pull/61", env=self.env)
+        self.live_tickets()
+        # The same tab pattern: the arrow key moves from Workflow to Progress.
+        self.page("document.getElementById('tab-workflow').focus();"
+                  " document.getElementById('tab-workflow').dispatchEvent(new KeyboardEvent('keydown',"
+                  " {key: 'ArrowRight', bubbles: true})); true")
+        self.wait("!document.getElementById('progress-tab').hidden")
+        self.assertEqual(self.page("[document.activeElement.id, document.activeElement.getAttribute('aria-selected'),"
+                                   " document.getElementById('review-tab').hidden, document.getElementById('workflow-tab').hidden]"),
+                         ["tab-progress", "true", True, True])
+        status = self.wait(f"{self.progress_status()}.textContent.indexOf('Approve PR #61') >= 0 && {self.progress_status()}.textContent")
+        self.assertIn("Waiting for you", status)
+        self.assertEqual(self.page(f"{self.progress_status()}.querySelector('a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/pull/61")
+        self.assertTrue(self.page(f"{self.progress_status()}.checkVisibility() && document.getElementById('timeline')"
+                                  ".checkVisibility() && document.querySelector('#tickets .ticket-list').checkVisibility()"))
+        order = ("!!(document.querySelector({0}).compareDocumentPosition(document.querySelector({1}))"
+                 " & Node.DOCUMENT_POSITION_FOLLOWING)")
+        self.assertTrue(self.page(order.format("'#progress-status'", "'#timeline'")))
+        self.assertTrue(self.page(order.format("'#timeline'", "'#tickets .ticket-list'")))
+        run("status", "--review", self.review, "--working", "Building #54", env=self.env)
+        status = self.wait(f"{self.progress_status()}.textContent.indexOf('Building #54') >= 0 && {self.progress_status()}.textContent")
+        self.assertIn("Claude is working", status)
+        run("status", "--review", self.review, "--clear", env=self.env)
+        self.wait(f"{self.progress_status()}.textContent.indexOf('No status') >= 0")
+
+    def test_the_workflow_tab_keeps_the_flow_and_says_that_progress_lives_on_the_progress_tab(self):
+        self.live_tickets()
+        self.page("document.getElementById('tab-workflow').click(); true")
+        self.wait("!document.getElementById('workflow-tab').hidden")
+        self.assertIsNone(self.page("document.querySelector('#workflow-tab #timeline, #workflow-tab #tickets')"))
+        self.assertTrue(self.page("!!document.querySelector('#workflow-tab .drawing svg')"
+                                  " && document.querySelectorAll('#workflow-tab .flow-steps > li').length === 5"))
+        self.assertIn("Progress tab", self.page("document.getElementById('workflow-tab').textContent"))
+        self.page("document.querySelector('#workflow-tab .to-progress').click(); true")
+        self.wait("!document.getElementById('progress-tab').hidden && document.getElementById('workflow-tab').hidden")
+
+    def test_without_a_linked_spec_the_progress_tab_says_so(self):
+        self.page("document.getElementById('tab-progress').click(); true")
+        self.wait("!document.getElementById('progress-tab').hidden")
+        text = self.wait("document.getElementById('progress-tab').textContent.indexOf('No spec issue is linked yet') >= 0"
+                         " && document.getElementById('progress-tab').textContent")
+        self.assertIn("No status", text)
+        self.assertIsNone(self.page("document.getElementById('timeline')"))
+
+    def test_the_timeline_shows_a_short_label_and_keeps_the_full_title_in_the_list_and_the_accessible_name(self):
+        folder = os.path.join(self.home, "fake-gh")
+        os.makedirs(folder, exist_ok=True)
+        titles = {20: "review-room conversations 1: chat-bubble threads with Waiting/Answered",
+                  21: "review-room: a Progress tab", 22: "Plain title without a prefix"}
+        nodes = [{"number": n, "title": title, "state": "OPEN", "repository": {"nameWithOwner": "lcguid/agent-skills"},
+                  "labels": {"nodes": []}, "closedByPullRequestsReferences": {"nodes": []}} for n, title in titles.items()]
+        with open(os.path.join(folder, "answer"), "w") as f:
+            json.dump({"data": {"repository": {"issue": {"subIssues": {"nodes": nodes}}}}}, f)
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "51", env=self.env)
+        self.page("document.getElementById('tab-progress').click(); true")
+        self.wait("document.querySelectorAll('#timeline [data-ticket]').length === 3")
+        rows = self.page("Array.from(document.querySelectorAll('#timeline [data-ticket]')).map(function (r) {"
+                         " return [Number(r.dataset.ticket), r.querySelector('.name').textContent,"
+                         " r.getAttribute('aria-label'), r.querySelector('title').textContent]; })")
+        self.assertEqual(rows, [
+            [20, "chat-bubble threads with Waiting/Answered", "#20 " + titles[20], "#20 " + titles[20]],
+            [21, "a Progress tab", "#21 " + titles[21], "#21 " + titles[21]],
+            [22, "Plain title without a prefix", "#22 " + titles[22], "#22 " + titles[22]]])
+        self.assertEqual(self.page("Array.from(document.querySelectorAll('#tickets .ticket a')).map(function (a) {"
+                                   " return a.textContent; })"), ["#" + str(n) + " " + t for n, t in titles.items()])
+
+    def test_the_status_in_the_top_bar_opens_the_progress_tab(self):
+        run("status", "--review", self.review, "--waiting", "Approve PR #61",
+            "--link", "https://github.com/lcguid/agent-skills/pull/61", env=self.env)
+        opener = f"{self.claude_status()}.querySelector('.to-progress')"
+        self.wait(f"!!{opener}")
+        self.assertEqual(self.page(f"{opener}.textContent"), "Waiting for you")
+        self.page(f"{opener}.click(); true")
+        self.wait("!document.getElementById('progress-tab').hidden")
+        self.assertEqual(self.page("[document.getElementById('tab-progress').getAttribute('aria-selected'),"
+                                   " document.getElementById('review-tab').hidden]"), ["true", True])
+        self.assertTrue(self.page(f"{self.progress_status()}.contains(document.activeElement)"))
+
     def claude_status(self):
         return "document.getElementById('claude-status')"
 
