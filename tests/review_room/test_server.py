@@ -656,6 +656,15 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.without_time(self.answers(self.leader)),
                          [{"question": "q-format", "option": "xlsx", "author": "Leader", "round": 1}])
 
+    def test_a_pick_says_when_the_server_saved_it_so_the_note_box_shows_the_time(self):
+        self.publish_questions()
+        status, body = self.post(f"/api/answers?t={self.leader}",
+                                 {"question": "q-format", "option": "csv", "note": "Ask finance first."})
+        self.assertEqual(status, 201, body)
+        at = json.loads(body)["at"]
+        self.assertRegex(at, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual([a["at"] for a in self.answers(self.leader)], [at])   # a reload reads the same time
+
     def test_a_note_that_is_not_short_text_is_rejected_and_the_pick_stays_as_it_was(self):
         self.publish_questions()
         self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})

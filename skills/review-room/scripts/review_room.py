@@ -1510,7 +1510,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def pick(self, person, payload):
         """The leader picks one option of a question card in the latest round, with an optional note;
-        a new pick replaces the old one, note and all."""
+        a new pick replaces the old one, note and all. "at" says when it was saved, for the note box."""
         with LOCK:
             state = load(self.review)
             if not self.allowed(person, "pick", state):
@@ -1523,7 +1523,7 @@ class Handler(BaseHTTPRequestHandler):
             if problem:
                 return self.send(400, problem)
             answer = {"question": card["id"], "option": payload["option"], "author": person["name"],
-                      "round": latest["number"]}
+                      "round": latest["number"], "at": now()}
             if note.strip():
                 answer["note"] = note.strip()
             answers = state.setdefault("answers", [])
