@@ -43,6 +43,9 @@
   var picks = {};          // question id -> the option id the leader picked
   var notes = {};          // question id -> the leader's note with that pick
   var pickRounds = {};     // question id -> the round of that pick, so a card finds the thread of its note
+  var pickTimes = {};      // question id -> when the server saved that pick and its note
+  var noteDrafts = {};     // question id -> note text that is not saved yet, so a redraw keeps it
+  var noteComments = {};   // question id -> true when Save posted the note as a comment on the card
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
@@ -500,8 +503,9 @@
 
   function letterOf(card, option) { return LETTERS.charAt(card.options.indexOf(option)); }
 
-  // What a card shows of its decision: the state chip, the picked option, and the pick line.
+  // What a card shows of its decision: the state chip, the picked option, the pick line and the note's state.
   function showPick(node, card) {
+    showNoteState(node, card);
     var option = pickedOption(card);
     Array.prototype.forEach.call(node.querySelectorAll('.option'), function (box) {
       box.toggleAttribute('data-picked', !!option && box.dataset.option === option.id);
@@ -511,17 +515,24 @@
       : (me.role === 'leader' ? 'Your pick: ' : 'The leader picked: ') + option.label;
   }
 
-  // The leader picks an option, with the note in the card's note box. A failed pick puts the old one back.
-  function sendPick(card, optionId) {
+  // The leader picks an option, with the note in the card's note box. A failed pick puts the old one back,
+  // and its error shows in errorBox (the options' own error line when none is given).
+  function sendPick(card, optionId, errorBox) {
     var node = document.getElementById('b-' + card.id);
-    var error = node.querySelector('.options > .error');
+    var error = errorBox || node.querySelector('.options > .error');
     var note = node.querySelector('.d-foot textarea');
     var before = picks[card.id];
     error.textContent = '';
     picks[card.id] = optionId;   // show it at once; the server's answer confirms it
     showPick(node, card);
     return api('/api/answers', { question: card.id, option: optionId, note: note ? note.value : '' })
-      .then(function (answer) { picks[card.id] = answer.option; notes[card.id] = answer.note || ''; })
+      .then(function (answer) {
+        picks[card.id] = answer.option;
+        notes[card.id] = answer.note || '';
+        pickTimes[card.id] = answer.at;
+        if (note && note.value.trim() === notes[card.id]) delete noteDrafts[card.id];
+        delete noteComments[card.id];
+      })
       .catch(function (err) { error.textContent = err.message; picks[card.id] = before; })
       .then(function () {
         Array.prototype.forEach.call(node.querySelectorAll('.option input'), function (r) {
@@ -677,20 +688,72 @@
     });
   }
 
-  // The leader's optional note with the pick. It goes with the next pick; with a pick already made,
-  // a change of the note sends the pick again.
+  // The text in a card's note box differs from the note the server holds.
+  function noteUnsaved(box, cardId) { return box.value.trim() !== (notes[cardId] || ''); }
+
+  // The leader's optional note with the pick. Only Save sends it: with a pick, Save stores the note with
+  // the pick; without one, it posts the note as a comment on the card. A pick also takes the note along.
+  // The box says whether its text is saved, from the server's answer.
   function noteBox(card) {
     var foot = el('div', 'd-foot');
     var note = el('textarea');
     note.rows = 1;
     note.setAttribute('aria-label', 'A note with your pick (optional)');
     note.placeholder = 'Add a note to your pick (optional)';
-    note.value = notes[card.id] || '';
-    note.addEventListener('change', function () {
-      if (picks[card.id] && note.value.trim() !== (notes[card.id] || '')) sendPick(card, picks[card.id]);
+    note.value = card.id in noteDrafts ? noteDrafts[card.id] : notes[card.id] || '';
+    var row = el('div', 'note-row');
+    var save = el('button', 'save-note', 'Save');
+    save.type = 'button';
+    save.setAttribute('aria-label', 'Save the note');
+    var state = el('span', 'note-state');
+    state.setAttribute('role', 'status');
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    note.addEventListener('input', function () {
+      if (noteUnsaved(note, card.id)) noteDrafts[card.id] = note.value; else delete noteDrafts[card.id];
+      delete noteComments[card.id];
+      showNoteState(foot.closest('[data-block]'), card);
     });
-    foot.appendChild(note);
+    save.addEventListener('click', function () {
+      save.disabled = true;
+      error.textContent = '';
+      var saved = picks[card.id] ? sendPick(card, picks[card.id], error) : saveNoteAsComment(card, note, error);
+      saved.then(function () { showNoteState(foot.closest('[data-block]'), card); checkWaitingRound(); });
+    });
+    row.appendChild(note);
+    row.appendChild(save);
+    row.appendChild(state);
+    foot.appendChild(row);
+    foot.appendChild(error);
     return foot;
+  }
+
+  // Without a pick, Save posts the note as a comment on the card, by the comment path. The box then clears.
+  function saveNoteAsComment(card, note, error) {
+    return api('/api/comments', { block: card.id, text: note.value })
+      .then(function (saved) {
+        seen[saved.id] = 1;   // the reader's own comment is not new to them
+        note.value = '';
+        delete noteDrafts[card.id];
+        noteComments[card.id] = true;
+        return refreshComments();
+      })
+      .catch(function (err) { error.textContent = err.message; });
+  }
+
+  // "Not saved" while the box differs from the saved note; else when and how the note was saved.
+  // Save works only when there is something to save.
+  function showNoteState(node, card) {
+    var box = node && node.querySelector('.d-foot textarea');
+    if (!box) return;
+    var unsaved = noteUnsaved(box, card.id);
+    var time = pickTimes[card.id] ? clock(pickTimes[card.id]) : '';
+    var state = node.querySelector('.note-state');
+    state.textContent = unsaved ? 'Not saved'
+      : noteComments[card.id] && !box.value ? 'Saved as a comment'
+      : notes[card.id] ? (time ? 'Saved ' + time : 'Saved') : '';
+    state.dataset.state = unsaved ? 'unsaved' : 'saved';
+    node.querySelector('.save-note').disabled = !unsaved || (!picks[card.id] && !box.value.trim());
   }
 
   // Named texts of a question card, as a list of a name and its text each.
@@ -1605,6 +1668,20 @@
     } else if (questions.length) {
       dialog.appendChild(el('p', 'hint', 'Every question has a pick.'));
     }
+    var unsaved = questions.filter(function (card) {
+      var box = document.getElementById('b-' + card.id).querySelector('.d-foot textarea');
+      return box && noteUnsaved(box, card.id);
+    });
+    if (unsaved.length) {
+      var lost = el('div', 'warn unsaved');
+      lost.setAttribute('role', 'alert');
+      lost.appendChild(el('p', null, (unsaved.length === 1 ? 'A note box holds' : unsaved.length + ' note boxes hold') +
+        ' text that is not saved. Claude does not receive it. Keep reviewing and press Save on:'));
+      var cards = el('ul');
+      unsaved.forEach(function (c) { cards.appendChild(el('li', null, c.title)); });
+      lost.appendChild(cards);
+      dialog.appendChild(lost);
+    }
     dialog.appendChild(el('h3', null, 'Your final input'));
     if (final && final.preview) {
       dialog.appendChild(el('pre', 'preview', final.preview));
@@ -1662,7 +1739,7 @@
       if (finalParts && box === finalParts.box) return box.value !== finalSaved;   // also text deleted, not saved
       if (!box.value.trim()) return false;
       var card = box.closest('.d-foot') && box.closest('[data-block]');
-      if (card) return box.value.trim() !== (notes[card.dataset.block] || '');   // the note with a pick
+      if (card) return noteUnsaved(box, card.dataset.block);   // the note box of a question card
       return true;
     });
   }
@@ -1683,9 +1760,8 @@
     roundWaits = false;
     showing = api('/api/answers').then(function (data) {
       lastAnswers = JSON.stringify(data.answers);
-      picks = {};
-      notes = {};
-      data.answers.forEach(function (a) { picks[a.question] = a.option; notes[a.question] = a.note || ''; });
+      takeAnswers(data.answers);
+      noteComments = {};
       lastVotes = '';
       return redraw(state);
     }).then(function () { return Promise.all([refreshVotes(), refreshFinal(), refreshActivity()]); });
@@ -1736,10 +1812,12 @@
     picks = {};
     notes = {};
     pickRounds = {};
+    pickTimes = {};
     answers.forEach(function (a) {
       picks[a.question] = a.option;
       notes[a.question] = a.note || '';
       pickRounds[a.question] = a.round;
+      pickTimes[a.question] = a.at;
     });
   }
 
@@ -1757,10 +1835,10 @@
           Array.prototype.forEach.call(node.querySelectorAll('input'), function (r) {
             r.checked = r.value === picks[card.id];
           });
-          showPick(node, card);
-          // The note box follows the saved note, unless it holds a note that is not sent yet.
+          // The note box follows the saved note, unless it holds a note that is not saved yet.
           var box = node.querySelector('.d-foot textarea');
           if (box && box.value === (before[card.id] || '')) box.value = notes[card.id] || '';
+          showPick(node, card);
         });
         drawNoteReplies();
         renderNext();

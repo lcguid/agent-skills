@@ -531,8 +531,16 @@
   .d-foot {
     display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .75rem 1rem;
     border-top: 1px solid var(--line); background: var(--surface);
-    & textarea { flex: 1 1 14rem; min-block-size: calc(1lh + 1rem + 2px); }
+    & .note-row { flex: 1 1 22rem; display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .5rem; }
+    & textarea { flex: 1 1 14rem; width: auto; min-block-size: calc(1lh + 1rem + 2px); }
+    & .error { flex: 1 1 100%; margin: 0; }
   }
+  /* Whether the note is saved: amber while it is not, quiet once it is. */
+  .note-state {
+    font-size: .875rem; color: var(--muted); white-space: nowrap;
+    &:empty { display: none; }
+  }
+  .note-state[data-state=unsaved] { color: var(--open); font-weight: 700; }
   .pick { margin: 0; font-weight: 700; color: var(--muted); }
   .question:has(.option[data-picked]) .pick { color: var(--done); }
   /* The leader's note on a pick, and Claude's reply to it in sepia, indented under the note. */
