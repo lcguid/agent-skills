@@ -120,6 +120,9 @@ STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
           "/scales.js": ("scales.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8"),
+          # The tab icon. Its own <style> picks the colour for a light or a dark browser theme; it needs no
+          # script and loads nothing.
+          "/icon.svg": ("icon.svg", "image/svg+xml", "default-src 'none'; style-src 'unsafe-inline'"),
           **{f"/fonts/AtkinsonHyperlegibleNext-{part}.woff2": (f"fonts/AtkinsonHyperlegibleNext-{part}.woff2", "font/woff2")
              for part in ("latin", "latin-ext")}}
 
@@ -148,6 +151,11 @@ def save(review, state):
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, ensure_ascii=False)
     os.replace(tmp, state_path(review))
+
+
+def project_of(review, state):
+    """The review's project. A review made before "new" stored it has it only as its parent folder's name."""
+    return state.get("project") or os.path.basename(os.path.dirname(os.path.abspath(review)))
 
 
 def latest_round(state):
@@ -312,7 +320,7 @@ def cmd_new(args):
     os.makedirs(review, mode=0o700, exist_ok=True)
     os.chmod(review, 0o700)
     leader, claude = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
-    save(review, {"topic": args.topic,
+    save(review, {"topic": args.topic, "project": args.project,
                   "people": [{"name": args.leader, "role": "leader", "token": leader},
                              {"name": "Claude", "role": "claude", "token": claude}],
                   "rounds": [], "comments": []})
@@ -855,9 +863,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path.startswith("/mockups/"):
             return self.send_mockup(url)
         if url.path in STATIC:   # page code and styles hold no review data
-            name, ctype = STATIC[url.path]
+            name, ctype, *policy = STATIC[url.path]
             with open(os.path.join(PAGE_DIR, name), "rb") as f:
-                return self.send(200, f.read(), ctype)
+                return self.send(200, f.read(), ctype, *policy)
         person = self.person(query)
         if person is None:
             return self.send(403, "This link is not valid.")
@@ -867,7 +875,8 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             latest = latest_round(state)
-            return self.send(200, json.dumps({"topic": state["topic"], **round_state(latest),
+            return self.send(200, json.dumps({"topic": state["topic"], "project": project_of(self.review, state),
+                                              **round_state(latest),
                                               "blocks": with_drawings(latest["blocks"], "d-"),
                                               "changes": latest.get("changes", []),
                                               "new": new_blocks(state),
