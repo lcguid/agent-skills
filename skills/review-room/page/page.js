@@ -46,6 +46,7 @@
   var pickTimes = {};      // question id -> when the server saved that pick and its note
   var noteDrafts = {};     // question id -> note text that is not saved yet, so a redraw keeps it
   var noteComments = {};   // question id -> true when Save posted the note as a comment on the card
+  var noteSaving = {};     // question id -> true while a Save of its note waits for the server
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
@@ -723,10 +724,15 @@
       showNoteState(foot.closest('[data-block]'), card);
     });
     save.addEventListener('click', function () {
+      noteSaving[card.id] = true;   // one Save at a time, also when a redraw makes a new button
       save.disabled = true;
       error.textContent = '';
       var saved = picks[card.id] ? sendPick(card, picks[card.id], error) : saveNoteAsComment(card, note, error);
-      saved.then(function () { showNoteState(foot.closest('[data-block]'), card); checkWaitingRound(); });
+      saved.then(function () {
+        delete noteSaving[card.id];
+        showNoteState(document.getElementById('b-' + card.id), card);
+        checkWaitingRound();
+      });
     });
     row.appendChild(note);
     row.appendChild(save);
@@ -738,7 +744,9 @@
 
   // Without a pick, Save posts the note as a comment on the card, by the comment path. The box then clears.
   function saveNoteAsComment(card, note, error) {
-    return postComment('/api/comments', { block: card.id, text: note.value }, function () {
+    var text = note.value;
+    return postComment('/api/comments', { block: card.id, text: text }, function () {
+      if (note.value !== text) return;   // text typed while the comment was sent stays in the box
       note.value = '';
       delete noteDrafts[card.id];
       noteComments[card.id] = true;
@@ -758,7 +766,7 @@
       : noteComments[card.id] && !box.value ? 'Saved as a comment'
       : notes[card.id] ? (time ? 'Saved ' + time : 'Saved') : '';
     state.dataset.state = unsaved ? 'unsaved' : 'saved';
-    node.querySelector('.save-note').disabled = !unsaved || (!picks[card.id] && !box.value.trim());
+    node.querySelector('.save-note').disabled = !!noteSaving[card.id] || !unsaved || (!picks[card.id] && !box.value.trim());
   }
 
   // Named texts of a question card, as a list of a name and its text each.
@@ -1742,10 +1750,9 @@
     return Array.prototype.some.call(document.querySelectorAll('textarea, input'), function (box) {
       if (!typing(box) || box.readOnly) return false;
       if (finalParts && box === finalParts.box) return box.value !== finalSaved;   // also text deleted, not saved
-      if (!box.value.trim()) return false;
       var card = box.closest('.d-foot') && box.closest('[data-block]');
-      if (card) return noteUnsaved(box, card.dataset.block);   // the note box of a question card
-      return true;
+      if (card) return noteUnsaved(box, card.dataset.block);   // the note box of a question card, also a note deleted
+      return !!box.value.trim();
     });
   }
 

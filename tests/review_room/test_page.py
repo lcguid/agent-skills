@@ -1552,7 +1552,9 @@ class ReviewPage(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(self.answers_when(lambda a: False), [("local", None)])
         self.assertEqual(self.page(self.note_state()), "Not saved")
-        self.press_save()
+        # Save waits for the server, so a second click cannot send the pick twice.
+        self.assertTrue(self.page("var save = block('q-tz').querySelector('.d-foot button.save-note'); save.click();"
+                                  " save.disabled"))
         self.assertEqual(self.answers_when(lambda a: a and a[0][1]), [("local", "Finance agreed.")])
         at = self.answers()[0]["at"]
         want = self.page(f"'Saved ' + new Date({json.dumps(at)}).toLocaleTimeString([], {{hour: '2-digit', minute: '2-digit'}})")
@@ -1605,6 +1607,17 @@ class ReviewPage(unittest.TestCase):
         self.page(f"{self.submit_button()}.click(); true")
         self.wait(f"{self.submit_dialog()}.open")
         self.assertIsNone(self.page(f"{self.submit_dialog()}.querySelector('.warn.unsaved')"))
+
+    def test_a_saved_note_deleted_from_the_box_holds_a_new_round_back(self):
+        self.decision_round()
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-tz", "option": "utc", "note": "Ask finance."})
+        self.wait(f"{self.note_box()}.value === 'Ask finance.'")
+        self.type_note("")
+        self.assertEqual(self.page(self.note_state()), "Not saved")
+        self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [self.decision()]}]},
+                     name="round2.json")
+        self.wait("document.getElementById('reload').textContent.indexOf('round 3') >= 0")   # the round waits
+        self.assertEqual(self.page(f"{self.note_box()}.value"), "")
 
     def test_a_redraw_keeps_the_unsaved_note_and_its_state(self):
         self.decision_round()
