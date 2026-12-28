@@ -174,6 +174,41 @@ class ReviewServer(unittest.TestCase):
         status, page = self.get(f"/?t={self.leader}")
         self.assertLess(page.index('<script src="/scales.js"></script>'), page.index('<script src="/page.js"></script>'))
 
+    def test_the_page_data_names_the_project_that_new_stored(self):
+        self.assertEqual(json.loads(self.get(f"/api/state?t={self.leader}")[1])["project"], "demo")
+
+    def test_a_review_made_before_the_project_was_stored_reads_it_from_its_folder_name(self):
+        # An old review is a fixture here: its state.json has no "project", like one made before #76.
+        old = os.path.join(self.home, "agent-skills", "old-topic")
+        os.makedirs(old)
+        with open(os.path.join(self.review, "state.json")) as f:
+            state = json.load(f)
+        del state["project"]
+        with open(os.path.join(old, "state.json"), "w") as f:
+            json.dump(state, f)
+        server = subprocess.Popen([sys.executable, "-I", CLI, "serve", "--review", old, "--port", "0"],
+                                  env=self.env, stdout=subprocess.PIPE, bufsize=0)
+        self.addCleanup(server.stdout.close)
+        self.addCleanup(server.wait, timeout=10)
+        self.addCleanup(server.terminate)
+        base = read_line(server.stdout).split()[1]
+        with urllib.request.urlopen(f"{base}/api/state?t={self.leader}", timeout=10) as r:
+            self.assertEqual(json.loads(r.read())["project"], "agent-skills")
+
+    def test_the_server_serves_the_tab_icon_from_its_own_files_for_both_browser_themes(self):
+        with urllib.request.urlopen(f"{self.base}/icon.svg", timeout=10) as r:   # no link: it holds no review data
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Type"), "image/svg+xml")
+            self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("default-src 'none'", r.headers.get("Content-Security-Policy", ""))   # no script, no fetch
+            icon = r.read().decode()
+        self.assertIn("<svg", icon)
+        self.assertIn("prefers-color-scheme: dark", icon)
+        self.assertNotIn("<script", icon)
+        self.assertNotRegex(icon.replace('xmlns="http://www.w3.org/2000/svg"', ""), r"https?:|//")   # no external request
+        page = self.get(f"/?t={self.leader}")[1].split("<body>")[0]
+        self.assertIn('<link rel="icon" href="/icon.svg" type="image/svg+xml">', page)
+
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)

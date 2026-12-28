@@ -13,7 +13,7 @@ This version publishes rounds of plain-English sections, paragraphs, list items,
 
 The page is a review workspace:
 
-- The top bar shows the topic, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
+- The browser tab shows the review's icon and "<topic> · <project>", for example "CSV export · agent-skills", so the leader tells review tabs apart. The top bar shows the topic, the project, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
 - The top bar also shows your status on every tab: "Waiting for you" in amber, with the reason and an optional link, or "Claude is working" with what you do. You set it with the `status` command (step 15). A click on "Waiting for you" or "Claude is working" opens the Progress tab.
 - The tabs are Review, Workflow and Progress. The Progress tab shows your status in full, then the timeline, then the ticket list (step 13). Without a linked spec issue, it says that no spec issue is linked yet.
 - When you publish a round, an open page shows it at once, without a click. If the reader is writing (a text box has the focus, or holds text that is not sent), a bar says that round N is there, and the round comes when the text is sent or cleared. The scroll position and the open thread stay.
@@ -58,7 +58,7 @@ Start one only after the user said "yes" to a review page (see When to Use). Gri
 python3 "$RR" new --topic "CSV export" --project "$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
 ```
 
-It prints `{"review": "<folder>", "leader_token": "<token>", "claude_token": "<token>"}`. Keep the folder as `REVIEW`. The commands below find the tokens themselves; never give the Claude token to anyone. The review data lives there, under `~/.review-room/`, outside the repository.
+It prints `{"review": "<folder>", "leader_token": "<token>", "claude_token": "<token>"}`. Keep the folder as `REVIEW`. The review keeps the project name for the page's tab title and top bar. The commands below find the tokens themselves; never give the Claude token to anyone. The review data lives there, under `~/.review-room/`, outside the repository.
 
 ### 2. Serve the page
 
@@ -618,7 +618,7 @@ The top bar of every page shows your status, so the leader always sees whether y
 - **While you work, set Working** with what you do, for example `--working "Building #54 and #55"`.
 - **When the leader answers, clear it** (`--clear`), or set Working at once if you go on working.
 - The reason is one line of at most 300 characters. A link must start with `https://` and goes only with `--waiting`; it opens in a new tab.
-- The leader reads "Waiting for you" in amber. An invited person reads "Claude waits for the leader". Without options, the command prints the status as JSON (`null` when there is none).
+- The leader reads "Waiting for you" in amber. An invited person reads "Claude waits for the leader". While you wait, the title of the leader's browser tab starts with "● Waiting", so the leader sees it in a background tab too. Without options, the command prints the status as JSON (`null` when there is none).
 - The status works after the review is finished too, for example while you build its tickets.
 
 ## Credits

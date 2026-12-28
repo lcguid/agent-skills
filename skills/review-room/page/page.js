@@ -2327,11 +2327,20 @@
     }
   }
 
+  // The browser tab's title: the topic and the project, so the leader tells review tabs apart. While Claude
+  // waits for the leader, the leader's tab starts with a marker, so the tab asks for attention even in the background.
+  var titleParts = { name: 'Review', waiting: false };
+  function showTitle() {
+    document.title = (titleParts.waiting ? '● Waiting · ' : '') + titleParts.name;
+  }
+
   // Claude's status in the top bar: Waiting for you (amber, with the reason and maybe a link that opens in
   // a new tab), or what Claude is working on, or nothing. Only the leader reads "Waiting for you".
   // In the top bar, the label is a button that opens the Progress tab.
   function renderStatus(status) {
     var box = document.getElementById('claude-status');
+    titleParts.waiting = !!status && status.kind === 'waiting' && me.role === 'leader';   // only the leader acts
+    showTitle();
     box.textContent = '';
     box.hidden = !status;
     if (status) statusLine(box, status, true);
@@ -2439,10 +2448,12 @@
     finalShown = '';
     finalSaved = '';
     finalParts = null;
-    document.title = state.topic + ' · review';
+    titleParts.name = state.topic + ' · ' + state.project;
+    showTitle();
     document.getElementById('topic').textContent = state.topic;
     var meta = document.getElementById('meta');
-    meta.textContent = (state.round ? 'Round ' + state.round : 'Nothing published yet') + ' · Reading as ' + me.name;
+    meta.textContent = state.project + ' · ' + (state.round ? 'Round ' + state.round : 'Nothing published yet') +
+      ' · Reading as ' + me.name;
     meta.appendChild(el('span', null, ''));
     meta.lastChild.id = 'meta-step';
     loadSeen('review-room:seen:' + location.host + ':' + state.topic + ':' + myLink);

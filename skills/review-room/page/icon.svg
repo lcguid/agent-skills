@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    .bubble { fill: #26418f; }
+    .tick { stroke: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      .bubble { fill: #9db3ff; }
+      .tick { stroke: #10131a; }
+    }
+  </style>
+  <path class="bubble" d="M16 3C8.8 3 3 8.1 3 14.5c0 3.4 1.6 6.4 4.2 8.5L6 29l6.6-3.2c1.1.2 2.2.3 3.4.3 7.2 0 13-5.1 13-11.6S23.2 3 16 3z"/>
+  <path class="tick" d="M10.5 14.8l3.8 3.7 7.2-7.6" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
