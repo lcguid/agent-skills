@@ -44,7 +44,12 @@ N=42                                                         # the issue number
 ROOT=$(git worktree list --porcelain | sed -n '1s/^worktree //p')   # the main checkout
 REPO=$(gh repo view --json nameWithOwner -q .nameWithOwner)
 BRANCH=$(git -C "$ROOT" for-each-ref --format='%(refname:short)' "refs/heads/*/$N-*" | head -1)
-WT=$(git worktree list --porcelain | awk -v b="branch refs/heads/$BRANCH" '/^worktree /{w=substr($0,10)} $0==b {print w}')
+WT=$(git worktree list --porcelain | while read -r key value; do     # the branch's worktree
+  case "$key $value" in
+    "worktree "*) path=$value ;;
+    "branch refs/heads/$BRANCH") echo "$path" ;;
+  esac
+done)
 ```
 
 `BRANCH` and `WT` are empty until Phase 2 creates them. If a later phase finds them empty, stop and find out why; never run a command with an empty value.
