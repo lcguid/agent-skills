@@ -3932,6 +3932,183 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.stage_command()["warning"], shown)
         self.assertIsNone(self.stage_command("--close", "build", "--result", "lcguid/agent-skills#86",
                                              "--focus", "Every ticket is built.")["warning"])
+    # To-dos: what waits for the leader on the Now tab. The server finds some from facts it already has
+    # (open question cards, a ready command, a pull request that waits for approval); Claude adds the rest.
+
+    def todos(self, token=None):
+        status, body = self.get(f"/api/todos?t={self.leader if token is None else token}")
+        self.assertEqual(status, 200, body)
+        return json.loads(body)["todos"]
+
+    def add_todo(self, text="Answer in the terminal: is the export daily?", token=None, **fields):
+        return self.post(f"/api/todos?t={self.claude if token is None else token}", {"text": text, **fields})
+
+    def clear_todo(self, todo_id, token=None):
+        return self.post(f"/api/todos/{todo_id}/clear?t={self.claude if token is None else token}", {})
+
+    def tick_todo(self, todo_id, token=None):
+        return self.post(f"/api/todos/{todo_id}/tick?t={self.leader if token is None else token}", {})
+
+    def todo_command(self, *args):
+        return json.loads(run("todo", "--review", self.review, *args, env=self.env))
+
+    def test_a_new_review_has_no_to_dos(self):
+        self.assertEqual(self.todos(), [])
+
+    def test_open_question_cards_are_one_found_to_do_that_leaves_when_every_card_has_a_pick(self):
+        self.publish_questions(self.question("q-format"), self.question("q-size"))
+        [todo] = self.todos()
+        self.assertEqual((todo["kind"], todo["found"], todo["text"], todo["questions"]),
+                         ("question", True, "Pick on 2 question cards in Review", ["q-format", "q-size"]))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-format", "option": "csv"})
+        [todo] = self.todos()
+        self.assertEqual((todo["text"], todo["questions"]), ("Pick on 1 question card in Review", ["q-size"]))
+        self.post(f"/api/answers?t={self.leader}", {"question": "q-size", "option": "xlsx"})
+        self.assertEqual(self.todos(), [])
+
+    def test_open_question_cards_are_no_to_do_when_the_leader_cannot_pick(self):
+        self.publish_questions()
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 201)
+        self.assertEqual(self.todos(), [])   # submitted: the leader picks again in the next round
+        self.publish_questions()
+        self.assertEqual(len(self.todos()), 1)
+        self.close_review()
+        self.assertEqual(self.todos(), [])   # a closed review takes no picks
+
+    def test_a_ready_command_is_a_found_to_do_that_leaves_when_the_step_moves(self):
+        self.ready("/to-spec", note="The design is clear.")
+        [todo] = self.todos()
+        self.assertEqual((todo["kind"], todo["found"], todo["text"], todo["command"]),
+                         ("command", True, "Type /to-spec in the terminal", "/to-spec"))
+        self.set_workflow("spec")
+        self.assertEqual(self.todos(), [])
+
+    def test_a_pull_request_that_waits_for_approval_is_a_found_to_do_until_github_says_otherwise(self):
+        self.gh_answers(self.timed_issue(10, prs=[self.pull(61)]),
+                        self.timed_issue(12, prs=[self.pull(63, decision="APPROVED")]))
+        self.link_spec()
+        self.tickets_when(lambda t: t["list"] is not None)
+        [todo] = self.todos()
+        self.assertEqual((todo["kind"], todo["found"], todo["text"], todo["link"]),
+                         ("approve", True, "Approve PR #61: Ticket 10",
+                          "https://github.com/lcguid/agent-skills/pull/61"))
+        self.gh_answers(self.timed_issue(10, prs=[self.pull(61, decision="APPROVED")]))
+        self.tickets_when(lambda t: len(t["list"]) == 1)
+        self.assertEqual(self.todos(), [])
+
+    def test_a_found_to_do_cannot_be_ticked_or_cleared(self):
+        self.ready("/to-spec")
+        [todo] = self.todos()
+        self.assertEqual(self.tick_todo(todo["id"])[0], 404)
+        self.assertEqual(self.clear_todo(todo["id"])[0], 404)
+        self.assertEqual(len(self.todos()), 1)
+
+    def test_claude_adds_a_to_do_with_a_kind_a_link_or_a_command(self):
+        status, body = self.add_todo("Approve PR #77: the note box gets Save", kind="approve",
+                                     link="https://github.com/lcguid/agent-skills/pull/77")
+        self.assertEqual(status, 201, body)
+        self.add_todo("Type /to-tickets 81 in the terminal", kind="command", command="/to-tickets 81")
+        self.add_todo("Answer in the terminal: is the export daily?")
+        shown = self.todos()
+        self.assertEqual([(t["kind"], t["found"], t["text"], t.get("link"), t.get("command")) for t in shown], [
+            ("approve", False, "Approve PR #77: the note box gets Save", "https://github.com/lcguid/agent-skills/pull/77", None),
+            ("command", False, "Type /to-tickets 81 in the terminal", None, "/to-tickets 81"),
+            ("answer", False, "Answer in the terminal: is the export daily?", None, None)])
+        self.assertEqual(len({t["id"] for t in shown}), 3)
+        self.assertEqual(self.todos(self.claude), shown)
+
+    def test_an_added_to_do_that_is_not_usable_is_refused(self):
+        for fields in [{"text": ""}, {"text": "two\nlines"}, {"text": "x" * 301}, {"kind": "dance"},
+                       {"kind": "approve"}, {"kind": "approve", "link": "http://example.com"},
+                       {"kind": "command"}, {"kind": "command", "command": ""},
+                       {"link": "javascript:alert(1)"}, {"command": "/to-spec"}]:
+            with self.subTest(fields):
+                status, body = self.post(f"/api/todos?t={self.claude}",
+                                         {"text": "A to-do.", **fields})
+                self.assertEqual(status, 400, body)
+        self.assertEqual(self.todos(), [])
+
+    def test_the_leaders_tick_ends_an_added_to_do_and_wakes_claude(self):
+        todo = json.loads(self.add_todo("Answer in the terminal: is the export daily?")[1])
+        self.assertEqual(self.events(self.claude), [])
+        self.assertEqual(self.tick_todo(todo["id"])[0], 200)
+        self.assertEqual(self.todos(), [])
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["todo"], event["text"]),
+                         ("todo_done", todo["id"], "Answer in the terminal: is the export daily?"))
+        self.assertEqual(self.tick_todo(todo["id"])[0], 404)   # a tick counts once
+        self.assertEqual(len(self.events(self.claude)), 1)
+
+    def test_claudes_clear_ends_an_added_to_do_and_wakes_nobody(self):
+        todo = json.loads(self.add_todo()[1])
+        self.assertEqual(self.clear_todo(todo["id"])[0], 200)
+        self.assertEqual((self.todos(), self.events(self.claude)), ([], []))
+
+    def test_a_new_to_do_never_takes_the_id_of_one_that_ended(self):
+        first = json.loads(self.add_todo("First.")[1])["id"]
+        self.clear_todo(first)
+        self.assertNotEqual(json.loads(self.add_todo("Second.")[1])["id"], first)
+
+    def test_to_dos_are_added_and_ticked_on_a_closed_review(self):
+        self.close_review()
+        todo = json.loads(self.add_todo("Approve PR #95", kind="approve",
+                                        link="https://github.com/lcguid/agent-skills/pull/95")[1])
+        self.assertEqual(self.tick_todo(todo["id"])[0], 200)
+
+    def test_only_the_leader_and_claude_read_the_to_dos(self):
+        ana = self.invite("Ana")
+        status, _ = self.get(f"/api/todos?t={ana}")
+        self.assertEqual(status, 403)
+        self.assertIn("read_todos", self.state(self.leader)["can"])
+        self.assertNotIn("read_todos", self.state(ana)["can"])
+
+    def test_the_to_do_permissions_are_in_the_can_list(self):
+        self.assertTrue({"add_todo", "clear_todo"} <= set(self.state(self.claude)["can"]))
+        self.assertNotIn("tick_todo", self.state(self.claude)["can"])
+        self.assertIn("tick_todo", self.state(self.leader)["can"])
+        self.assertFalse({"add_todo", "clear_todo"} & set(self.state(self.leader)["can"]))
+
+    def test_claudes_todo_command_adds_lists_and_clears_to_dos(self):
+        shown = self.todo_command("--add", "Approve PR #77", "--kind", "approve",
+                                  "--link", "https://github.com/lcguid/agent-skills/pull/77")
+        [todo] = shown["todos"]
+        self.assertEqual((todo["kind"], todo["text"]), ("approve", "Approve PR #77"))
+        shown = self.todo_command("--add", "Type /to-tickets 81", "--kind", "command", "--command", "/to-tickets 81")
+        self.assertEqual(shown["todos"][1]["command"], "/to-tickets 81")
+        self.assertEqual(self.todo_command()["todos"], shown["todos"])   # without options it lists them
+        shown = self.todo_command("--clear", todo["id"])
+        self.assertEqual([t["text"] for t in shown["todos"]], ["Type /to-tickets 81"])
+        refused = subprocess.run([sys.executable, "-I", CLI, "todo", "--review", self.review, "--command", "/x"],
+                                 env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--add", refused.stderr)
+
+    def test_the_wait_command_returns_the_leaders_tick(self):
+        todo = json.loads(self.add_todo()[1])
+        self.tick_todo(todo["id"])
+        self.assertEqual(json.loads(self.wait("--after", "0").stdout)["type"], "todo_done")
+
+    # The flow diagram colours a stage by its close, not by its place in the flow.
+
+    def test_the_flow_diagram_marks_closed_stages_as_done_and_open_ones_before_the_step_as_still_to_come(self):
+        self.close_stage("grill")
+        self.set_workflow("tickets")   # the spec stage is passed but not closed
+        tags, _ = self.flat(self.workflow()["drawing"])
+        marked = {}
+        for group in tags:
+            if group["tag"] == "g" and group["children"] and not isinstance(group["children"][0], str) \
+                    and group["children"][0]["tag"] == "rect":
+                words = "".join(c for t in group["children"][1:] for c in t["children"])
+                marked[words] = group["children"][0]["attrs"]["class"]
+        self.assertEqual(marked, {"Grill with docs": "service", "Spec issue": "box", "Tickets": "accent",
+                                  "Build": "box", "Review & merge": "box"})
+
+    def test_the_flow_diagram_of_a_review_whose_every_stage_closed_has_no_current_step(self):
+        self.close_every_stage()
+        tags, texts = self.flat(self.workflow()["drawing"])
+        classes = [t["attrs"].get("class") for t in tags if t["tag"] == "rect"]
+        self.assertEqual(classes, ["service"] * 5)
+        self.assertNotIn("You are here", texts)
 
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
@@ -3988,6 +4165,10 @@ class ReviewServer(unittest.TestCase):
         "reopen a stage": {"leader", "claude"},
         "close the review": {"claude"},
         "reopen the review": {"leader", "claude"},   # after it, the review is open again for the writes below
+        "read the to-dos": {"leader", "claude"},
+        "add a to-do": {"claude"},
+        "clear a to-do": {"claude"},
+        "tick a to-do": {"leader"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -4002,7 +4183,7 @@ class ReviewServer(unittest.TestCase):
             ("/api/state", ""), ("/api/comments", ""), ("/api/answers", ""), ("/api/notes", ""),
             ("/api/events", "&after=0"),
             ("/api/invites", ""), ("/api/votes", ""), ("/api/final", ""), ("/api/chat", ""),
-            ("/api/workflow", ""), ("/api/tickets", ""), ("/api/pictures", "")]]
+            ("/api/workflow", ""), ("/api/tickets", ""), ("/api/pictures", ""), ("/api/todos", "")]]
         activity = json.loads(self.get(f"/api/activity?t={self.leader}")[1])
         for person in activity["people"]:   # presence follows the clock, not the request under test
             del person["present"]
@@ -4030,6 +4211,8 @@ class ReviewServer(unittest.TestCase):
                 self.close_stage("build")
             if action == "reopen the review":   # a closed review to reopen on each call
                 self.close_review()
+            if action in ("clear a to-do", "tick a to-do"):   # a fresh added to-do to end on each call
+                todo = json.loads(self.add_todo(next(names))[1])["id"]
             if action == "apply a change":   # a fresh proposal to apply on each call
                 proposal = self.propose({"id": "us-1", "text": f"A story for {next(names)}."})
             calls = {
@@ -4093,6 +4276,10 @@ class ReviewServer(unittest.TestCase):
                 "reopen a stage": lambda: self.reopen_stage("build", token=token),
                 "close the review": lambda: self.close_review(token=token),
                 "reopen the review": lambda: self.reopen_review(token=token),
+                "read the to-dos": lambda: self.get(f"/api/todos?t={token}"),
+                "add a to-do": lambda: self.add_todo(next(names), token=token),
+                "clear a to-do": lambda: self.clear_todo(todo, token=token),
+                "tick a to-do": lambda: self.tick_todo(todo, token=token),
             }
             before = self.what_the_leader_sees()
             status, _ = calls[action]()

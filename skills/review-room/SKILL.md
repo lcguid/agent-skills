@@ -15,7 +15,7 @@ The page is a review workspace:
 
 - The browser tab shows the review's icon and "<topic> · <project>", for example "CSV export · agent-skills", so the leader tells review tabs apart. The top bar shows the topic, the project, the round and its state, and the workflow step. It also shows how many questions are decided, and the invited people with a done mark. The leader's main action is "Submit round to Claude". The buttons that change the round are under "Round options".
 - The top bar also shows your status on every tab: "Waiting for you" in amber, with the reason and an optional link, or "Claude is working" with what you do. You set it with the `status` command (step 15). A click on "Waiting for you" or "Claude is working" opens the Progress tab.
-- The tabs are Review, Workflow and Progress. The Progress tab shows your status in full, then the timeline, then the ticket list (step 13). Without a linked spec issue, it says that no spec issue is linked yet.
+- The tabs are Now, Review, Workflow and Progress. The Now tab opens first. It shows where the work is (the five stages), "Your turn" (every to-do of the leader, each with its button), "Claude is doing" (your status) and the closed stages with their result and focus (step 17). The Progress tab shows your status in full, then the timeline, then the ticket list (step 13). Without a linked spec issue, it says that no spec issue is linked yet. The address keeps the tab, for example `#review`, so a reload opens the same tab.
 - When you publish a round, an open page shows it at once, without a click. If the reader is writing (a text box has the focus, or holds text that is not sent), a bar says that round N is there, and the round comes when the text is sent or cleared. The scroll position and the open thread stay.
 - The left rail has three filters: "Needs you", "New in round N" and "Everything". Under them is a list of the sections. A dot marks an open question (amber), something new (blue) and comments (grey). Under the list are the keys the reader can use.
 - On a question card, the options have letters (A, B, C). The recommended option has a blue outline, and the card turns from amber to green when the leader picks. Each option shows the votes by name, its example, its ratings and its "Shortcomings". Each rating is a bar of 5 segments, coloured from red (1) to green (5), with the score and its anchor, for example "4 right, with a small gap". A click on a rating shows what its scale measures, what each score means, and your reason. The leader can add a note to the pick. The note box has a Save button and says "Not saved" until the leader presses it. With a pick, Save stores the note with the pick and the box says "Saved 14:05". Without a pick, Save posts the text as a comment on the card, so you read it with the comments. After the submit, your reply to the note shows under it on the card, in sepia, and the note and your reply become a thread.
@@ -102,7 +102,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, use Show me or dismiss a Show me request, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, reopen a closed stage or review, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, use Show me or dismiss a Show me request, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, reopen a closed stage or review, read or tick the leader's to-dos, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -357,7 +357,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16). `mismatch`: GitHub shows that the work is past the current stage (step 16).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16). `mismatch`: GitHub shows that the work is past the current stage (step 16). `todo_done`: the leader ticked a to-do that you added (step 17).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -638,6 +638,7 @@ The top bar of every page shows your status, so the leader always sees whether y
 
 - **While you work, set Working** with what you do, for example `--working "Building #54 and #55"`.
 - **When the leader answers, clear it** (`--clear`), or set Working at once if you go on working.
+- **Add a to-do too** (step 17), so the leader's "Your turn" lists it; the status holds one line, and the to-dos hold every request.
 - The reason is one line of at most 300 characters. A link must start with `https://` and goes only with `--waiting`; it opens in a new tab.
 - The leader reads "Waiting for you" in amber. An invited person reads "Claude waits for the leader". While you wait, the title of the leader's browser tab starts with "● Waiting", so the leader sees it in a background tab too. Without options, the command prints the status as JSON (`null` when there is none).
 - The status works after the review is finished too, for example while you build its tickets.
@@ -711,6 +712,31 @@ The warning, for code that reads it (`GET /api/workflow`, and the `stage` comman
 ```
 
 `since` is when the server wrote the event. The page draws the warning with one function, `stageWarning(warning)` in `page.js`; any other place that shows the warning (for example the Now tab) uses it too.
+The Workflow tab's diagram colours each closed stage green, wherever it is in the flow. A stage that the work passed but that you did not close stays grey, so a forgotten close shows.
+
+### 17. Keep the leader's to-dos true
+
+The Now tab's "Your turn" lists every to-do of the leader. The server finds three kinds by itself, and each one leaves when its fact changes. Do not add these again:
+
+- Open question cards in the latest round: "Pick on 2 question cards in Review", with Go. It leaves when every card has a pick, and it does not show while the leader cannot pick (a submitted round, a finished or a closed review).
+- A ready command: "Type /to-spec in the terminal", with Copy. It leaves when the step moves.
+- A ticket's pull request that waits for the leader's approval (step 13): "Approve PR #61: <title>", with Open PR. It leaves when GitHub says the pull request no longer waits.
+
+**Add a to-do for everything else that you need from the leader**, at the same time as you set "Waiting for you" (step 15). For example:
+
+```bash
+python3 "$RR" todo --review "$REVIEW" --add "Answer in the terminal: is the export daily?"
+python3 "$RR" todo --review "$REVIEW" --add "Approve PR #77: the note box gets Save" --kind approve --link https://github.com/lcguid/agent-skills/pull/77
+python3 "$RR" todo --review "$REVIEW" --add "Type /to-tickets 81 in the terminal" --kind command --command "/to-tickets 81"
+python3 "$RR" todo --review "$REVIEW" --clear t3
+python3 "$RR" todo --review "$REVIEW"
+```
+
+- `--kind` is `answer` (the default; Answer opens the `--link`, or the chat with Claude), `approve` (Open PR; it needs `--link`) or `command` (Copy; it needs `--command`). The text is one line of at most 300 characters. A link must start with `https://`.
+- Each added to-do has an id, for example `t3`. **Clear it as soon as it is done**, for example when the leader answered in the terminal. A found to-do cannot be cleared.
+- The leader ticks an added to-do with Done. That ends it, and the wait command prints a line such as `{"n": 12, "type": "todo_done", "todo": "t3", "kind": "answer", "text": "...", "at": "..."}`. Act on it at once.
+- Without options, the command prints `{"todos": [...]}`: the found to-dos first, then the added ones. Each has `id`, `found` (true or false), `kind` (`question`, `command`, `approve` or `answer`), `text`, and `link`, `command` or `questions` (the open card ids) when it has one. Only the leader and you read the to-dos; an invited person sees the Now tab without "Your turn".
+- To-dos work on a closed or finished review too, for example while you build its tickets.
 
 ## Credits
 

@@ -123,7 +123,7 @@ def ready_problem(payload):
 # The diagram roles (see diagrams.ROLES) that show where a step is, and the legend that names them. The page's
 # styles give each role its colour, so the legend and the colours change together, here and in page.css.
 DONE, CURRENT, LATER = "service", "accent", "box"
-LEGEND = "Green: done. Blue, with a thick border: the current step. Grey: still to come."
+LEGEND = "Green: a closed stage. Blue, with a thick border: the current step. Grey: open."
 
 
 # The hand-drawn flow: one row of boxes, left to right, on a grid. See references/diagrams.md for the style.
@@ -132,22 +132,24 @@ ARROW = ('<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerW
          'orient="auto"><path class="arrowhead" d="M0 0L10 5L0 10z"/></marker></defs>')
 
 
-def flow_svg(step):
+def flow_svg(step, closed=()):
     """The flow as a hand-drawn SVG, which the diagrams module checks and draws like any diagram on the page.
 
-    Each step is a box with the class of its role: the steps before the current one are done, the current
-    step is the accent, and "You are here" stands under it. The page gives each role its colours, in the
-    light and the dark theme.
+    Each step is a box with the class of its role: a step whose stage is closed is done, wherever it is in the
+    flow; the current step is the accent, and "You are here" stands under it; every other step is still open.
+    When the current step's stage is closed too, no step is current. The page gives each role its colours,
+    in the light and the dark theme.
     """
-    here = STEP_IDS.index(step)
+    here = None if step in closed else STEP_IDS.index(step)
     width = 2 * MARGIN + len(STEPS) * BOX_W + (len(STEPS) - 1) * GAP
     middle = TOP + BOX_H // 2
+    title = "The workflow. Every stage is closed." if here is None else f"The workflow. The current step is {name(step)}."
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {TOP + BOX_H + 40}">',
-             f"<title>{escape(f'The workflow. The current step is {name(step)}.')}</title>", ARROW]
+             f"<title>{escape(title)}</title>", ARROW]
     for i, s in enumerate(STEPS):
         x = MARGIN + i * (BOX_W + GAP)
         centre = x + BOX_W // 2
-        role = DONE if i < here else CURRENT if i == here else LATER
+        role = DONE if s.id in closed else CURRENT if i == here else LATER
         parts.append(f'<text class="small muted" x="{centre}" y="{TOP - 12}" text-anchor="middle" '
                      f'dominant-baseline="central">Step {i + 1}</text>')
         parts.append(f'<g><rect class="{role}" x="{x}" y="{TOP}" width="{BOX_W}" height="{BOX_H}" rx="6"/>'
@@ -162,10 +164,11 @@ def flow_svg(step):
     return "".join(parts) + "</svg>"
 
 
-def view(workflow):
-    """What every reader of the page receives: the steps, where the work is, and the drawing of the flow."""
+def view(workflow, closed=()):
+    """What every reader of the page receives: the steps, where the work is, and the drawing of the flow.
+    closed holds the steps whose stage is closed."""
     step = workflow["step"]
-    drawing, _ = diagrams.drawing({"svg": flow_svg(step)}, "wf-")
+    drawing, _ = diagrams.drawing({"svg": flow_svg(step, closed)}, "wf-")
     following = next_step(step)
     return {"steps": [s._asdict() for s in STEPS],
             "step": step, "name": name(step), "next": following, "next_name": following and name(following),

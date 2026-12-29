@@ -28,6 +28,7 @@ import project  # noqa: E402
 import spec_issue  # noqa: E402
 import stages  # noqa: E402
 import tickets  # noqa: E402
+import todos  # noqa: E402
 import workflow  # noqa: E402
 
 PAGE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "page")
@@ -100,6 +101,10 @@ PERMISSIONS = {
     "close_stage": ({"claude"}, "Only Claude closes a stage, with its result. The leader can reopen it."),
     "close_review": ({"claude"}, "Only Claude closes a review, with its result. The leader can reopen it."),
     "reopen": ({"leader", "claude"}, "Only the leader and Claude reopen a closed stage or a closed review."),
+    "read_todos": ({"leader", "claude"}, "Only the leader and Claude read the to-dos. They are the leader's."),
+    "add_todo": ({"claude"}, "Only Claude adds a to-do. The page finds the others by itself."),
+    "clear_todo": ({"claude"}, "Only Claude clears a to-do. The leader ticks it."),
+    "tick_todo": ({"leader"}, "Only the leader ticks a to-do."),
     # The Home of the project. Only the project's own leader link has the role "home"; no link of a review
     # has it, so a review link never opens the Home, and the Home link is not a link into any review.
     "read_home": ({"home"}, "This link opens one review, not the Home. Open the review with it."),
@@ -756,11 +761,16 @@ def closed_stages(state):
     return state.setdefault("stages", {})
 
 
+def flow_view(state):
+    """The workflow step as every reader sees it; the diagram marks the closed stages as done."""
+    return workflow.view(workflow_of(state), stages.closed_steps(closed_stages(state)))
+
+
 def workflow_page(state):
     """The workflow bar and the Workflow tab: the step, the stages, the tickets, the end of the review, and
     Claude's status."""
     flow = workflow_of(state)
-    return {**workflow.view(flow), "stages": stages.view(closed_stages(state), flow["step"]),
+    return {**flow_view(state), "stages": stages.view(closed_stages(state), flow["step"]),
             "closed": state.get("closed"), "warning": warning_view(state), "tickets": tickets_page(state),
             "finished": finished_view(state), "status": state.get("status")}
 
@@ -805,6 +815,21 @@ def warning_view(state):
     clears at once when the stage moves."""
     found, kept = mismatch_of(state), state.get("warning")
     return {**found, "since": kept["since"]} if same_mismatch(kept, found) else None
+
+
+def open_cards(state):
+    """The ids of the question cards in the latest round that wait for the leader's pick: none while the leader
+    cannot pick (a submitted round, a finished or a closed review)."""
+    if not may({"role": "leader"}, "pick", writing_round(state)):
+        return []
+    picked = {answer["question"] for answer in current_answers(state)}
+    return [b["id"] for b in walk(latest_round(state)["blocks"]) if b["type"] == "question" and b["id"] not in picked]
+
+
+def todos_page(state):
+    """Every to-do, found and added, as the leader and Claude read it."""
+    found = todos.found(open_cards(state), workflow_of(state)["ready"], tickets_page(state).get("list"))
+    return {"todos": todos.view(found, state.get("todos", []))}
 
 
 def track_tickets(review, wake, elsewhere):
@@ -1157,6 +1182,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps(pictures_view(state)), "application/json")
+        if url.path == "/api/todos":
+            if not self.allowed(person, "read_todos"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(todos_page(state)), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -1281,6 +1312,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.close_review(person, payload)
         if url.path == "/api/review/reopen":
             return self.reopen_review(person)
+        if url.path == "/api/todos":
+            return self.add_todo(person, payload)
+        match = re.fullmatch(r"/api/todos/([^/]+)/(clear|tick)", url.path)
+        if match:
+            return self.end_todo(person, unquote(match.group(1)), match.group(2))
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
         if match:
             return self.apply_proposal(person, unquote(match.group(1)))
@@ -1406,7 +1442,7 @@ class Handler(BaseHTTPRequestHandler):
             flow.update(checklist=[{"text": line["text"].strip(), "done": line["done"]}
                                    for line in payload.get("checklist", [])])
             save(self.review, state)
-        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+        return self.send(200, json.dumps(flow_view(state)), "application/json")
 
     def close_stage(self, person, payload):
         """Claude closes a stage with its result and a focus line; a closed stage may close again with a new
@@ -1489,6 +1525,45 @@ class Handler(BaseHTTPRequestHandler):
             append_event(self.review, {"type": "reopen", "stage": stage})
         return workflow_page(state)
 
+    def add_todo(self, person, payload):
+        """Claude adds a to-do that only it knows, for the leader's "Your turn"."""
+        if not self.allowed(person, "add_todo"):
+            return None
+        problem = todos.add_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            added = state.setdefault("todos", [])
+            if len(added) >= todos.MAX_TODOS:
+                return self.send(409, f"There are already {todos.MAX_TODOS} open to-dos. Clear the ones that are done.")
+            number = state.get("todo_next", 1)   # a counter, so an id never comes back
+            state["todo_next"] = number + 1
+            todo = todos.record(payload, f"t{number}", now())
+            added.append(todo)
+            save(self.review, state)
+        return self.send(201, json.dumps({**todo, "found": False}), "application/json")
+
+    def end_todo(self, person, todo_id, how):
+        """Claude clears an added to-do, or the leader ticks it; the leader's tick adds a line to the event
+        log, so it wakes Claude. A found to-do ends only when its fact changes."""
+        if not self.allowed(person, "clear_todo" if how == "clear" else "tick_todo"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            added = state.get("todos", [])
+            todo = next((t for t in added if t["id"] == todo_id), None)
+            if todo is None:
+                return self.send(404, f"There is no added to-do {todo_id!r}. "
+                                      "A found to-do leaves by itself when its fact changes.")
+            added.remove(todo)
+            save(self.review, state)
+            if how == "tick":
+                append_event(self.review, {"type": "todo_done", "todo": todo["id"], "kind": todo["kind"],
+                                           "text": todo["text"]})
+            shown = todos_page(state)
+        return self.send(200, json.dumps(shown), "application/json")
+
     def prepare_step(self, person, payload):
         """The leader asks Claude to prepare the next step: a line in the event log wakes Claude, and the
         page shows that Claude is working until Claude says the step is ready."""
@@ -1528,7 +1603,7 @@ class Handler(BaseHTTPRequestHandler):
                 ready["note"] = payload["note"].strip()
             flow.update(preparing=False, ready=ready)
             save(self.review, state)
-        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+        return self.send(200, json.dumps(flow_view(state)), "application/json")
 
     def stop_waiting(self, person, payload):
         """The leader stops waiting for Claude to prepare the next step, for example when the Claude session
@@ -1547,7 +1622,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(409, "Claude is not preparing the next step now.")
             flow["preparing"] = False
             save(self.review, state)
-        return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+        return self.send(200, json.dumps(flow_view(state)), "application/json")
 
     def link_tickets(self, person, payload):
         """Claude names the spec issue whose sub-issues the Workflow tab lists. The tracker reads them at once."""
@@ -2455,6 +2530,22 @@ def cmd_stage(args):
                      ensure_ascii=False))
 
 
+def cmd_todo(args):
+    """Add a to-do for the leader, or clear one; then print every to-do, found and added, as JSON."""
+    if (args.kind or args.link or args.todo_command) and args.add is None:
+        sys.exit("--kind, --link and --command go with --add, for example: "
+                 "--add \"Approve PR #77\" --kind approve --link https://github.com/owner/name/pull/77")
+    if args.add is not None:
+        payload = {"text": args.add}
+        for field, value in (("kind", args.kind), ("link", args.link), ("command", args.todo_command)):
+            if value:
+                payload[field] = value
+        request(args.review, "claude", "/api/todos", payload)
+    elif args.clear:
+        request(args.review, "claude", f"/api/todos/{quote(args.clear, safe='')}/clear", {})
+    call(args.review, "claude", "/api/todos")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -2663,8 +2754,21 @@ def main(argv=None):
     p.add_argument("--result", help="the result: an https:// link, or an issue as owner/name#number")
     p.add_argument("--focus", help="one line: what the stage was about")
     p.set_defaults(func=cmd_stage)
+    p = sub.add_parser("todo", help="add a to-do to the leader's \"Your turn\", or clear one; print every to-do "
+                                    "as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--add", metavar="TEXT", help="one line: what the leader does, for example "
+                                                      "\"Answer in the terminal: is the export daily?\"")
+    action.add_argument("--clear", metavar="ID", help="clear the added to-do with this id, for example t3")
+    p.add_argument("--kind", choices=todos.KINDS, help="with --add: approve (Open PR), command (Copy) or answer "
+                                                      "(Answer; the default)")
+    p.add_argument("--link", help="with --add: the https:// page where the leader acts; an approve to-do needs it")
+    p.add_argument("--command", dest="todo_command",
+                   help="with --add --kind command: the exact command the leader types")
+    p.set_defaults(func=cmd_todo)
     p = sub.add_parser("wait", help="wait for the leader's next submit, ask, Show me, chat message, \"Prepare the next "
-                                    "step\" or reopen and print it (Claude's command)")
+                                    "step\", reopen or ticked to-do and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")

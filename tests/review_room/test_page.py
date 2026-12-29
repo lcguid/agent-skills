@@ -88,6 +88,13 @@ class ReviewPage(unittest.TestCase):
         self.browser.open(f"{self.base}/?t={self.leader}")
         self.browser.wait_for("document.querySelector('[data-block=\"us-1\"]') !== null")
 
+    def open_review(self, link):
+        """Open a link, then its Review tab, the tab these tests read. The Now tab opens first."""
+        self.browser.open(link)
+        self.browser.wait_for("(function () { var t = document.getElementById('topic');"
+                              " if (!t || t.textContent === 'Loading…') return false;"
+                              " document.getElementById('tab-review').click(); return true; })()")
+
     def page(self, expression):
         return self.browser.js(HELPERS + expression)
 
@@ -1039,6 +1046,136 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("but the stage is still Build.", self.wait(f"!!{tab} && {tab}.textContent"))
         self.stage("--close", "build", "--result", "lcguid/agent-skills#86", "--focus", "Every ticket is built.")
         self.wait(f"!{rail} && !{tab}")
+
+    # The Now tab: it opens first, with where we are, Your turn, what Claude is doing and the closed stages.
+
+    def open_now(self, link=None):
+        self.browser.open(link or f"{self.base}/?t={self.leader}")
+        self.wait("!!document.getElementById('now-where')")
+
+    def now_text(self, part):
+        return f"(document.getElementById('{part}') ? document.getElementById('{part}').textContent : '')"
+
+    TODOS = "Array.from(document.querySelectorAll('#your-turn .todo'))"
+
+    def test_the_now_tab_opens_first_and_the_review_workflow_and_progress_tabs_stay(self):
+        self.open_now()
+        tabs = self.page("Array.from(document.querySelectorAll('.tabs [role=tab]')).map(function (t) {"
+                         " return [t.textContent, t.getAttribute('aria-selected')]; })")
+        self.assertEqual(tabs, [["Now", "true"], ["Review", "false"], ["Workflow", "false"], ["Progress", "false"]])
+        self.assertEqual(self.page("[document.getElementById('now-tab').hidden, document.getElementById('review-tab').hidden]"),
+                         [False, True])
+        self.assertIn("Where we are: Grill with docs · step 1 of 5", self.page(self.now_text("now-where")))
+        self.assertEqual(self.page("document.querySelector('#now-where [aria-current=step]').textContent"),
+                         "Grill with docs")
+        self.page("document.getElementById('tab-review').click(); true")
+        self.wait("!document.getElementById('review-tab').hidden && document.getElementById('now-tab').hidden")
+        self.assertEqual(self.page("location.hash"), "#review")   # a reload opens the same tab
+        self.page("window.beforeReload = true; setTimeout(function () { location.reload(); }, 0); true")
+        self.wait("!window.beforeReload && document.readyState === 'complete' && !!document.getElementById('now-where')"
+                  " && !document.getElementById('review-tab').hidden && document.getElementById('now-tab').hidden")
+
+    def test_with_nothing_open_your_turn_says_all_done(self):
+        self.open_now()
+        self.wait(f"{self.now_text('your-turn')}.indexOf('All done. Nothing is waiting for you.') >= 0")
+        self.assertIn("Nothing now.", self.page(self.now_text("now-doing")))
+        self.assertIsNone(self.page("document.getElementById('now-closed')"))
+
+    def test_open_question_cards_are_a_to_do_whose_go_shows_the_first_open_card(self):
+        self.open_questions_round()
+        self.open_now()
+        self.wait(f"{self.TODOS}.length === 1")
+        self.assertEqual(self.page(f"{self.TODOS}[0].querySelector('.todo-text').textContent"),
+                         "Pick on 3 question cards in Review")
+        self.assertIn("Your turn · 1", self.page(self.now_text("your-turn")))
+        self.page(f"{self.TODOS}[0].querySelector('button').click(); true")
+        self.wait("!document.getElementById('review-tab').hidden && document.activeElement === block('q-1')")
+        self.pick_on_page("q-1", "a")
+        self.pick_on_page("q-2", "a")
+        self.pick_on_page("q-3", "a")
+        self.page("document.getElementById('tab-now').click(); true")
+        self.wait(f"{self.now_text('your-turn')}.indexOf('All done.') >= 0")
+
+    def test_a_ready_command_is_a_to_do_with_copy(self):
+        run("workflow", "--review", self.review, "--ready", "/to-spec", env=self.env)
+        self.open_now()
+        self.wait(f"{self.TODOS}.length === 1")
+        row = self.page(f"[{self.TODOS}[0].querySelector('.todo-text').textContent,"
+                        f" {self.TODOS}[0].querySelector('code').textContent,"
+                        f" {self.TODOS}[0].querySelector('button').textContent]")
+        self.assertEqual(row, ["Type /to-spec in the terminal", "/to-spec", "Copy"])
+
+    def test_claudes_added_to_dos_show_their_buttons_and_the_leaders_done_wakes_claude(self):
+        run("todo", "--review", self.review, "--add", "Approve PR #77: the note box gets Save", "--kind", "approve",
+            "--link", "https://github.com/lcguid/agent-skills/pull/77", env=self.env)
+        run("todo", "--review", self.review, "--add", "Yes or no on the text change", env=self.env)
+        self.open_now()
+        self.wait(f"{self.TODOS}.length === 2")
+        rows = self.page(f"{self.TODOS}.map(function (r) {{ var go = r.querySelector('.todo-go');"
+                         " return [r.querySelector('.todo-text').textContent, go.textContent, go.getAttribute('href'),"
+                         " go.getAttribute('target'), r.querySelector('button[aria-label^=\"Done\"]') !== null]; })")
+        self.assertEqual(rows, [
+            ["Approve PR #77: the note box gets Save", "Open PR", "https://github.com/lcguid/agent-skills/pull/77",
+             "_blank", True],
+            ["Yes or no on the text change", "Answer", None, None, True]])
+        self.page(f"{self.TODOS}[1].querySelector('.todo-go').click(); true")   # Answer opens the chat with Claude
+        self.wait("!document.getElementById('review-tab').hidden && !document.getElementById('chat').hidden")
+        self.page("document.getElementById('tab-now').click(); true")
+        self.page(f"{self.TODOS}[1].querySelector('button[aria-label^=\"Done\"]').click(); true")
+        self.wait(f"{self.TODOS}.length === 1")
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["text"]), ("todo_done", "Yes or no on the text change"))
+
+    def test_an_invited_person_sees_the_stages_but_not_the_leaders_to_dos(self):
+        run("todo", "--review", self.review, "--add", "Approve PR #77", "--kind", "approve",
+            "--link", "https://github.com/lcguid/agent-skills/pull/77", env=self.env)
+        self.open_now(self.invite_link("Ana"))
+        self.wait("!!document.getElementById('now-doing')")
+        self.assertIsNone(self.page("document.getElementById('your-turn')"))
+
+    def test_claude_is_doing_shows_the_status_and_closed_stages_show_their_result_and_focus(self):
+        run("status", "--review", self.review, "--working", "Building #80 and #7", env=self.env)
+        self.stage("--close", "grill", "--result", "lcguid/agent-skills#86", "--focus", "The design of the stages.")
+        self.open_now()
+        self.wait(f"{self.now_text('now-doing')}.indexOf('Building #80 and #7') >= 0 && !!document.getElementById('now-closed')")
+        closed = self.page(self.now_text("now-closed"))
+        self.assertIn("✓ Grill with docs closed", closed)
+        self.assertIn("The design of the stages.", closed)
+        self.assertEqual(self.page("document.querySelector('#now-closed a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.assertIn("Where we are: Spec issue · step 2 of 5", self.page(self.now_text("now-where")))
+        self.assertEqual(self.page("document.querySelector('#now-where li[data-stage=grill]').textContent"),
+                         "✓ Grill with docs")
+
+    def test_a_closed_review_says_so_on_the_now_tab_and_shows_no_next_open_question(self):
+        self.open_questions_round()
+        self.open_review(f"{self.base}/?t={self.leader}")
+        self.wait("document.getElementById('next-question').textContent.indexOf('Next open question') >= 0")
+        self.stage("--close-review", "--result", "lcguid/agent-skills#86", "--focus", "Spec #86 holds it.")
+        self.wait("!document.getElementById('closed-banner').hidden")
+        self.wait("document.getElementById('next-question').textContent === ''")
+        self.page("document.getElementById('tab-now').click(); true")
+        self.wait(f"{self.now_text('now-where')}.indexOf('Where we are: the review is closed') >= 0")
+        self.assertIn("Spec #86 holds it.", self.page(self.now_text("now-where")))
+        self.wait(f"{self.now_text('your-turn')}.indexOf('All done.') >= 0")   # no card waits for a pick
+
+    def test_the_now_tab_reads_in_the_light_and_the_dark_theme_and_on_a_phone(self):
+        run("todo", "--review", self.review, "--add", "Approve PR #77", "--kind", "approve",
+            "--link", "https://github.com/lcguid/agent-skills/pull/77", env=self.env)
+        self.open_now()
+        self.wait(f"{self.TODOS}.length === 1")
+
+        def colours():
+            return self.page(f"(function () {{ var r = {self.TODOS}[0], s = getComputedStyle(r), g = getComputedStyle(r.querySelector('.todo-go'));"
+                             " return [s.backgroundColor, s.borderTopColor, g.backgroundColor, g.color]; })()")
+        self.theme("light")
+        light = colours()
+        self.theme("dark")
+        dark = colours()
+        for before, after in zip(light, dark):
+            self.assertNotEqual(before, after)
+        self.size(390, 844)
+        self.assertFalse(self.page("document.documentElement.scrollWidth > window.innerWidth"))
 
     # The platform pass: a poll redraw gives the reader back the focus, the text cursor, a half-typed
     # comment and the scroll position; every colour token resolves in both themes.

@@ -88,6 +88,11 @@ def after_close(closed, step):
     return step
 
 
+def closed_steps(closed):
+    """The workflow steps whose stage is closed."""
+    return {STEP_OF[stage] for stage in closed}
+
+
 def all_closed(closed):
     return all(stage in closed for stage in STAGE_IDS)
 
