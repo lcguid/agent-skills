@@ -13,14 +13,22 @@
     <h1 id="project">Loading…</h1>
     <p class="meta">Project home</p>
   </div>
+  <div class="tabs" role="tablist" aria-label="Views">
+    <button type="button" role="tab" id="tab-now" aria-controls="now-tab" aria-selected="true">Now</button>
+    <button type="button" role="tab" id="tab-reviews" aria-controls="reviews-tab" aria-selected="false" tabindex="-1">Reviews</button>
+    <button type="button" role="tab" id="tab-progress" aria-controls="progress-tab" aria-selected="false" tabindex="-1">Progress</button>
+  </div>
 </header>
-<main class="home-main">
+<p class="hint home-note" id="home-note" role="status"></p>
+<section class="now-tab" id="now-tab" role="tabpanel" aria-labelledby="tab-now"></section>
+<main class="home-main" id="reviews-tab" role="tabpanel" aria-labelledby="tab-reviews" hidden>
   <section class="home-card" aria-labelledby="reviews-title">
     <h2 id="reviews-title">Reviews</h2>
-    <p class="hint" id="home-note" role="status"></p>
     <ul class="review-list" id="reviews"></ul>
   </section>
 </main>
+<section class="workflow-tab progress-tab" id="progress-tab" role="tabpanel" aria-labelledby="tab-progress" hidden></section>
+<script src="/common.js"></script>
 <script src="/home.js"></script>
 </body>
 </html>

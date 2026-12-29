@@ -29,7 +29,7 @@ The work that a set of reviews belongs to, usually one repository. Its reviews s
 _Avoid_: Workspace, repo (a project may span more than one)
 
 **Home**:
-The page of a project at `/` on its one review server. It lists every review of the project, with a link into each. Only the project's own leader link opens it; a review's links, and an invited person's link, never do.
+The page of a project at `/` on its one review server. Its tabs are Now (it opens first: Your turn for every topic, the topics in flight as lanes, what Claude is doing, and the closed topics), Reviews (every review, with a link into each) and Progress (the tickets of every lane on one timeline). Only the project's own leader link opens it; a review's links, and an invited person's link, never do.
 _Avoid_: Dashboard, index, lobby
 
 **Round**:
@@ -168,8 +168,20 @@ _Avoid_: Dashboard, progress meter (the meter in the top bar counts decided ques
 The tab of the review page that opens first, before Review, Workflow and Progress: where we are (the five stages), Your turn, what Claude is doing, and the closed stages with their result and focus.
 _Avoid_: Home (the Home is one page for every review of a project), dashboard, room
 
+**Tracked batch**:
+A lane of the Home backed by one GitHub issue and its sub-issues, for example a list of fixes in issue #81. Claude adds it with the `batch` command. It has stages, to-dos, Claude's status and tickets (the sub-issues) like a review, but no document, so it takes no round.
+_Avoid_: Epic, milestone, project (a project holds every review and batch)
+
+**Lane**:
+One topic in flight on the Home's Now tab: a review or a tracked batch, with its five stages. A topic whose review is closed leaves the lanes and shows under Closed topics.
+_Avoid_: Row, swimlane, card
+
+**Tab**:
+One view of a page, picked in its top bar: Now, Review, Workflow and Progress on a review page; Now, Reviews and Progress on the Home. A tab keeps its name in the address, for example `#progress`.
+_Avoid_: Room (the review room is the whole skill), view, page (a page holds tabs)
+
 **Your turn**:
-The list of every to-do on the Now tab, each with its button: Open PR, Copy, Go (to the question card) or Answer. With no to-do, it says "All done. Nothing is waiting for you."
+The list of every to-do on the Now tab, each with its button: Open PR, Copy, Go (to the question card) or Answer. On the Home, Your turn holds the to-dos of every lane, each with its topic in front. With no to-do, it says "All done. Nothing is waiting for you."
 _Avoid_: Inbox, tasks, Waiting for you (that is Claude's status in the top bar)
 
 **To-do**:

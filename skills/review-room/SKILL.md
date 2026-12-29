@@ -62,7 +62,7 @@ It prints `{"review": "<folder>", "leader_token": "<token>", "claude_token": "<t
 
 ### 2. Serve the page
 
-One server serves every review of a project on one port. The Home is at `/`: it lists each review of the project, with a link into it. Each review is under `/r/<review folder>/`, for example `/r/csv-export/`, and keeps its own secret links and its own data folder.
+One server serves every review of a project on one port. The Home is at `/`. Its Now tab opens first and covers every topic of the project: Your turn (every to-do of every review and tracked batch, with the topic in front), Topics in flight (one lane per review or batch, with its five stages), Claude is doing, and Closed topics. Its Reviews tab lists each review with a link into it, and its Progress tab shows the tickets of every lane on one timeline. Each review is under `/r/<review folder>/`, for example `/r/csv-export/`, and keeps its own secret links and its own data folder.
 
 Run the server in the background, so the session stays free:
 
@@ -737,6 +737,20 @@ python3 "$RR" todo --review "$REVIEW"
 - The leader ticks an added to-do with Done. That ends it, and the wait command prints a line such as `{"n": 12, "type": "todo_done", "todo": "t3", "kind": "answer", "text": "...", "at": "..."}`. Act on it at once.
 - Without options, the command prints `{"todos": [...]}`: the found to-dos first, then the added ones. Each has `id`, `found` (true or false), `kind` (`question`, `command`, `approve` or `answer`), `text`, and `link`, `command` or `questions` (the open card ids) when it has one. Only the leader and you read the to-dos; an invited person sees the Now tab without "Your turn".
 - To-dos work on a closed or finished review too, for example while you build its tickets.
+- The Home's Now tab shows the to-dos of every review and tracked batch, with the topic in front. The leader can tick an added to-do there too; the tick goes to its review and wakes you the same way.
+
+### 18. Track a batch of work that has no review
+
+Some work has no document to review, for example a list of fixes in one GitHub issue with sub-issues. Add it to the Home as a **tracked batch**, so the leader sees it as a lane next to the reviews:
+
+```bash
+python3 "$RR" batch --project agent-skills --topic "Mockup fixes" --repo lcguid/agent-skills --issue 81
+```
+
+- It prints `{"review": <folder>, "leader_token": ..., "claude_token": ..., "issue": <link>}`. Keep the folder: use it as `--review` for the batch's other commands. The project's server shows the batch on the Home at its next refresh; it needs no `serve`.
+- The sub-issues of the issue are the batch's tickets. The server reads them from GitHub every minute, like a spec issue's tickets (step 13), and the Home's Progress tab shows them on the timeline. A pull request that waits for the leader's approval becomes a to-do by itself.
+- Keep its stages, to-dos and status true with the same commands as for a review: `stage` (step 16), `todo` (step 17) and `status` (step 15). For example, close `grill`, `spec` and `tickets` with the issue as their result when the fixes are already listed, and the Build stage counts the tickets that are done.
+- A batch has no document: `publish` refuses it. When the work is over, close it with `stage --close-review`; it then shows under Closed topics.
 
 ## Credits
 
