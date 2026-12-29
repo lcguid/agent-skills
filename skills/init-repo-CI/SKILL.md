@@ -236,7 +236,7 @@ jobs:
           # An EXISTING test file that this PR modifies, renames or deletes
           # (tests-as-a-control). New test files need no note.
           TEST_PAT='(^|/)(tests?|__tests__|specs?)/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.[a-z]+$|(^|/)test_[^/]*\.py$'
-          changed=$(git diff --name-status "$BASE_SHA...$HEAD_SHA" | awk -F'\t' '$1 ~ /^(M|D|R|T)/ {print $2}' | grep -E "$TEST_PAT" || true)
+          changed=$(git diff --name-status "$BASE_SHA...$HEAD_SHA" | grep -E '^[MDRT]' | cut -f2 | grep -E "$TEST_PAT" || true)
           if [ -z "$changed" ]; then echo "No existing test changed."; exit 0; fi
           echo "Existing tests changed:"; echo "$changed"
           # Ignore HTML comments, so the template's own hint never counts.
@@ -664,7 +664,8 @@ Issues are the one queue that people and agents share. Labels carry the state; t
 
 ```bash
 create_label() {  # name, description — create only if missing; never overwrite
-  gh label list --limit 200 --json name -q '.[].name' | grep -qxF "$1" || gh label create "$1" --description "$2"
+  local name desc; read -r name desc <<<"$*"
+  gh label list --limit 200 --json name -q '.[].name' | grep -qxF "$name" || gh label create "$name" --description "$desc"
 }
 create_label needs-triage    "Not evaluated yet"
 create_label needs-info      "Waiting on the reporter"
