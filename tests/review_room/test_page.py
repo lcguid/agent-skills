@@ -1,9 +1,11 @@
-"""review-room: tests at seam 2, the page in headless Chromium.
+"""review-room: tests at seam 2, the page in a headless browser.
 
 Only behavior that exists only in the browser is tested here: a comment saved
 on the page appears in place, under the item it is about, and Claude's reply
 appears there too. Each test starts a real server and a real browser.
-Locally a missing browser is a skip; in CI it is a failure, so seam 2 runs there.
+The browser is Chromium, or headless Firefox when local Chromium cannot load a
+page from 127.0.0.1 (see browser.py). Locally a missing browser is a skip; in CI
+it is a failure, so seam 2 runs there.
 """
 import datetime
 import json
@@ -25,9 +27,8 @@ import browser
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLI = os.path.join(REPO, "skills", "review-room", "scripts", "review_room.py")
 FAKE_GH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_gh")
-BROWSER = browser.find()
-if BROWSER is None and os.environ.get("CI"):
-    raise RuntimeError("no Chromium found in CI")
+BROWSER = browser.choose()   # in CI: Chromium, or an error
+print(f"page tests use {BROWSER or 'no browser: skipped'}", file=sys.stderr)
 
 ROUND = {"blocks": [{"id": "stories", "type": "section", "title": "User stories",
                      "text": "What the leader needs.", "blocks": [
@@ -61,7 +62,7 @@ def read_line(stream, timeout=10):
     return stream.readline().decode() if ready else ""
 
 
-@unittest.skipIf(BROWSER is None, "no Chromium found")
+@unittest.skipIf(BROWSER is None, "no browser found")
 class ReviewPage(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="review-room-test-")
@@ -82,7 +83,7 @@ class ReviewPage(unittest.TestCase):
         with open(round_file, "w") as f:
             json.dump(ROUND, f)
         run("publish", "--review", self.review, "--file", round_file, env=self.env)
-        self.browser = browser.Browser(BROWSER)
+        self.browser = BROWSER.start()
         self.addCleanup(self.browser.close)
         self.browser.open(f"{self.base}/?t={self.leader}")
         self.browser.wait_for("document.querySelector('[data-block=\"us-1\"]') !== null")
