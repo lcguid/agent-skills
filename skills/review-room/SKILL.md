@@ -348,7 +348,7 @@ If the leader submits without a final input, nothing is checked, and the comment
 
 ### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a Show me request, a chat message from the leader, each Apply, each "Prepare the next step" and each Reopen add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a Show me request, a chat message from the leader, each Apply, each "Prepare the next step" and each Reopen add a line too. So does the server's GitHub check, when it finds a mismatch. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -357,7 +357,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16). `mismatch`: GitHub shows that the work is past the current stage (step 16).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -688,6 +688,29 @@ The data, for code that reads it (`GET /api/workflow`; `GET /api/state` has `clo
 ```
 
 `stages` always lists the five stages in order. `closed` is `null` while the review is open; when it is closed, it holds `result`, `url`, `focus`, `at` and `stage` (the stage whose close closed the review, or `null`).
+
+**The server checks each stage against GitHub.** On each read of the spec issue's tickets (step 13, every minute), the server compares the current stage with what GitHub shows, in code. It runs no other `gh` call and needs no turn from you. GitHub shows that the work is past a stage when:
+
+- a ticket has a merged pull request: the stage is at least `build`;
+- every ticket is merged or closed: the stage is at least `merge`;
+- the spec issue is closed: every stage is closed.
+
+When the current stage is behind (for example, every ticket is merged while the stage is still Build), that is a **mismatch**. The rail and the Workflow tab show a warning in amber, and the wait command prints one line, for example `{"n": 12, "type": "mismatch", "stage": "build", "name": "Build", "fact": "all_done", "text": "All 4 tickets of lcguid/agent-skills#86 are done, but the stage is still Build.", "url": "https://github.com/lcguid/agent-skills/issues/86", "at": "..."}`. The server writes that line once; it writes no new line while the same mismatch stays. When the wait command prints a `mismatch` line:
+
+1. Look at GitHub. If the stage is really over, close it with its result, as above. The warning clears at once.
+2. If GitHub is wrong (for example, a ticket was closed by mistake), fix GitHub, or tell the leader in the chat. The warning clears at the next read.
+
+A stage ahead of GitHub is no mismatch: you may know more than GitHub. A closed review, or a review with no linked spec issue, is never checked. `fact` is `pr_merged`, `all_done` or `spec_closed`.
+
+The warning, for code that reads it (`GET /api/workflow`, and the `stage` command's JSON), is `null`, or:
+
+```json
+{"warning": {"stage": "build", "name": "Build", "fact": "all_done",
+             "text": "All 4 tickets of lcguid/agent-skills#86 are done, but the stage is still Build.",
+             "url": "https://github.com/lcguid/agent-skills/issues/86", "since": "2026-12-28T10:00:00Z"}}
+```
+
+`since` is when the server wrote the event. The page draws the warning with one function, `stageWarning(warning)` in `page.js`; any other place that shows the warning (for example the Now tab) uses it too.
 
 ## Credits
 
