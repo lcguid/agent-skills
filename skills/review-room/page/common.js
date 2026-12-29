@@ -67,11 +67,12 @@
   // The GitHub check's warning (wf.warning): GitHub shows that the work is past the current stage, for
   // example every ticket is merged while the stage is still Build. The server wrote the sentence; the page
   // adds the link of the spec issue. One function, so every place that shows the warning shows it the same way.
-  function stageWarning(warning) {
+  // A tracked batch on the Home names its issue with label: it has no spec issue.
+  function stageWarning(warning, label) {
     var box = el('p', 'stage-warning', warning.text + ' ');
     box.setAttribute('role', 'status');
     box.dataset.stage = warning.stage;
-    box.appendChild(githubLink(warning.url, 'Open the spec issue'));
+    box.appendChild(githubLink(warning.url, label || 'Open the spec issue'));
     return box;
   }
 
@@ -135,12 +136,26 @@
              label: ticket.state_name + (est ? ' · est. ' + hhmm(est) : '') };
   }
 
+  // A ticket with a "lane" (the Home's timeline of every topic) goes in its lane's group: the lanes keep the
+  // order of the list, and each group starts with a row that names its lane.
   function drawTimeline(box, list) {
     var now = new Date();
+    var lanes = [];
+    list.forEach(function (t) { if (t.lane !== undefined && lanes.indexOf(t.lane) < 0) lanes.push(t.lane); });
     var rows = list.map(function (t) { return { ticket: t, bar: barOf(t, now) }; }).sort(function (a, b) {
       var sa = a.bar.start ? a.bar.start.getTime() : Infinity, sb = b.bar.start ? b.bar.start.getTime() : Infinity;
-      return (sa === sb ? 0 : sa < sb ? -1 : 1) || a.ticket.number - b.ticket.number;
+      return lanes.indexOf(a.ticket.lane) - lanes.indexOf(b.ticket.lane) ||
+        (sa === sb ? 0 : sa < sb ? -1 : 1) || a.ticket.number - b.ticket.number;
     });
+    var tickets = rows.length;
+    rows = rows.reduce(function (all, r) {
+      var last = all[all.length - 1];
+      if (lanes.length && (!last || last.ticket.lane !== r.ticket.lane)) {
+        all.push({ lane: r.ticket.lane, ticket: r.ticket, bar: {} });
+      }
+      all.push(r);
+      return all;
+    }, []);
     var starts = rows.filter(function (r) { return r.bar.start; }).map(function (r) { return r.bar.start.getTime(); });
     var t0 = new Date(starts.length ? Math.min.apply(null, starts) : now.getTime());
     t0.setMinutes(0, 0, 0);
@@ -150,7 +165,8 @@
     function x(d) { return TL.x0 + Math.max(0, Math.min(1, (d.getTime() - t0.getTime()) / span)) * (TL.x1 - TL.x0); }
     var bottom = TL.top + TL.row * rows.length;
     var drawing = svgNode('svg', { viewBox: '0 0 ' + TL.width + ' ' + (bottom + 30), role: 'img' });
-    drawing.appendChild(svgNode('title', {}, 'Build progress of ' + rows.length + ' tickets, until now ' + hhmm(now)));
+    drawing.appendChild(svgNode('title', {}, 'Build progress of ' + tickets + ' tickets' +
+      (lanes.length ? ' in ' + lanes.length + ' topics' : '') + ', until now ' + hhmm(now)));
 
     var hours = Math.ceil(span / 3600000), step = Math.max(1, Math.floor(hours / 8)), lastDay = '';
     for (var tick = new Date(t0); tick.getTime() <= t1; tick.setHours(tick.getHours() + step)) {
@@ -168,6 +184,11 @@
 
     rows.forEach(function (r, i) {
       var y = TL.top + i * TL.row, bar = r.bar, t = r.ticket;
+      if (r.lane !== undefined) {
+        var head = svgNode('g', { 'class': 'tl-lane', 'data-lane': r.lane });
+        head.appendChild(svgNode('text', { x: 10, y: y + 19, 'class': 'strong' }, r.lane));
+        return drawing.appendChild(head);
+      }
       var row = svgNode('g', { 'class': 'tl-row', 'data-ticket': t.number, 'data-bar': bar.kind,
         'aria-label': '#' + t.number + ' ' + t.title });
       row.appendChild(svgNode('title', {}, '#' + t.number + ' ' + t.title));
