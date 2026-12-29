@@ -712,7 +712,7 @@ def finished_view(state):
     return finished and {**finished, "url": tickets.issue_url(finished["repo"], finished["spec"])}
 
 
-def finished_problem(state):
+def ended_problem(state):
     """Why the review takes no new round or submit, or None. A 409 problem."""
     finished = finished_view(state)
     if finished:
@@ -1003,7 +1003,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, problem)
             with LOCK:
                 state = load(self.review)
-                problem = finished_problem(state)
+                problem = ended_problem(state)
                 if problem:
                     return self.send(409, problem)
                 number = len(state["rounds"]) + 1
@@ -1095,7 +1095,7 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             if not state["rounds"]:
                 return self.send(409, "There is no round to submit yet.")
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             latest = latest_round(state)
@@ -1444,7 +1444,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, "A change of the round state needs the \"round\" number that the leader read.")
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state) or stale_round(state, number, after_submit=True)
+            problem = ended_problem(state) or stale_round(state, number, after_submit=True)
             if problem:
                 return self.send(409, problem)
             latest = latest_round(state)
@@ -1468,7 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, "A choice for the next round needs the \"round\" number that the leader read.")
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state) or stale_round(state, number, after_submit=True)
+            problem = ended_problem(state) or stale_round(state, number, after_submit=True)
             if problem:
                 return self.send(409, problem)
             latest = latest_round(state)
@@ -1653,7 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             ask = next((c for c in state.get("comments", []) if c["id"] == ask_id and is_ask(c)), None)
@@ -1695,7 +1695,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             pictures = state.setdefault("pictures", [])
@@ -1725,7 +1725,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, "A picture is a \"diagram\" or \"mockups\", not both.")
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             question, request, refused = picture_target(state, payload, "mockups")
@@ -1752,7 +1752,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             request = next((r for r in state.get("show_me", []) if r["id"] == request_id), None)
@@ -1776,7 +1776,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            problem = finished_problem(state)
+            problem = ended_problem(state)
             if problem:
                 return self.send(409, problem)
             round_ = submitted_round(state)
