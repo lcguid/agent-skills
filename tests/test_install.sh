@@ -73,6 +73,56 @@ for src in "$REPO_ROOT"/skills/*/scripts/*; do
   done
 done
 
+# --- Switching clones: links into the previous clone do not stay behind ---
+# A re-clone or a move leaves ~/.claude/skills linked to the old clone. A skill
+# the new clone does not have would keep loading from the old one. Each pool is
+# a fixture clone: skills/ plus scripts/install.sh, as a real clone has.
+make_clone() {   # make_clone <dir> <skill>...
+  local dir="$1"; shift
+  mkdir -p "$dir/scripts"
+  echo "# stub" > "$dir/scripts/install.sh"
+  for s in "$@"; do
+    mkdir -p "$dir/skills/$s"
+    printf -- '---\nname: %s\ndescription: Use when testing.\n---\n' "$s" > "$dir/skills/$s/SKILL.md"
+  done
+}
+REAL_HOME="$HOME"
+export HOME="$TEST_HOME/switch-home"
+mkdir -p "$HOME/.claude/skills"
+CLONE_A="$TEST_HOME/clone-a"; CLONE_B="$TEST_HOME/clone-b"
+make_clone "$CLONE_A" shared only-in-a
+make_clone "$CLONE_B" shared only-in-b
+SK="$HOME/.claude/skills"
+
+# Things the user made that are not an agent-skills clone must stay as they are.
+mkdir -p "$TEST_HOME/elsewhere/skills/mine"
+echo "x" > "$TEST_HOME/elsewhere/skills/mine/SKILL.md"
+ln -s "$TEST_HOME/elsewhere/skills/mine" "$SK/mine"
+ln -s "$TEST_HOME/gone/skills/lost" "$SK/lost"            # broken, not a clone
+mkdir -p "$SK/handmade"; echo "x" > "$SK/handmade/SKILL.md"  # a real directory
+
+AGENT_SKILLS_DIR="$CLONE_A" "$INSTALL" --global >/dev/null
+assert_symlink_target "$SK/only-in-a" "$CLONE_A/skills/only-in-a"
+
+out=$(AGENT_SKILLS_DIR="$CLONE_B" "$INSTALL" --global)
+assert_symlink_target "$SK/shared" "$CLONE_B/skills/shared"
+assert_symlink_target "$SK/only-in-b" "$CLONE_B/skills/only-in-b"
+if [[ ! -L "$SK/only-in-a" && ! -e "$SK/only-in-a" ]]; then _pass; else _fail "link into the previous clone stayed: only-in-a"; fi
+if grep -q "only-in-a" <<<"$out"; then _pass; else _fail "installer should list the link it removed" "got: $out"; fi
+# The old clone itself is not touched.
+assert_file_exists "$CLONE_A/skills/only-in-a/SKILL.md"
+assert_symlink_target "$SK/mine" "$TEST_HOME/elsewhere/skills/mine"
+assert_symlink_target "$SK/lost" "$TEST_HOME/gone/skills/lost"
+if [[ -d "$SK/handmade" && ! -L "$SK/handmade" ]]; then _pass; else _fail "a real directory was removed or replaced"; fi
+assert_file_exists "$SK/handmade/SKILL.md"
+
+# And back again: the other direction prunes too.
+AGENT_SKILLS_DIR="$CLONE_A" "$INSTALL" --global >/dev/null
+assert_symlink_target "$SK/shared" "$CLONE_A/skills/shared"
+if [[ ! -L "$SK/only-in-b" ]]; then _pass; else _fail "link into the previous clone stayed: only-in-b"; fi
+assert_symlink_target "$SK/mine" "$TEST_HOME/elsewhere/skills/mine"
+export HOME="$REAL_HOME"
+
 # --- Refuses a name an installed plugin already owns ---
 mkdir -p "$HOME/.claude/plugins/cache/mp/fakepower/1.0.0/skills/ship-it"
 echo "x" > "$HOME/.claude/plugins/cache/mp/fakepower/1.0.0/skills/ship-it/SKILL.md"
