@@ -869,13 +869,14 @@
     body.appendChild(choices);
   }
 
-  // Under a question card: Claude's pictures of it, each marked New in the round it came, and the
-  // Show me requests that still wait for Claude.
+  // On a question card, before its options: Claude's pictures of it, each marked New in the round it
+  // came, and the Show me requests that still wait for Claude. The reader sees them before choosing.
   function drawPictures() {
     questions.forEach(function (card) {
       var node = document.getElementById('b-' + card.id);
-      if (!node) return;
-      var old = node.querySelector(':scope > .pictures');
+      var body = node && node.querySelector(':scope > .body');
+      if (!body) return;
+      var old = body.querySelector(':scope > .pictures');
       if (old) old.remove();
       var pictures = showMe.pictures.filter(function (p) { return p.question === card.id && p.round <= shownRound; });
       var waiting = showMe.requests.filter(function (r) { return r.question === card.id && r.state === 'waiting'; });
@@ -891,7 +892,7 @@
         if (can.dismiss_show_me) line.appendChild(dismissButton(r));
         box.appendChild(line);
       });
-      node.insertBefore(box, node.querySelector(':scope > .explains'));
+      body.insertBefore(box, body.querySelector(':scope > .options'));
     });
   }
 
@@ -942,25 +943,63 @@
   }
 
   // One mockup: its screenshot as a plain image, never the mockup itself, and Open live.
-  // Without a screenshot, Open live is all there is.
+  // A click on the screenshot opens it full size. Without a screenshot, Open live is all there is.
   function renderMockup(m) {
     var item = el('div', 'mockup');
     item.appendChild(el('p', 'mockup-title', m.title));
     if (m.screenshot) {
-      var img = el('img', 'shot');
-      img.src = base + m.screenshot;
-      img.alt = 'Screenshot of ' + m.title;
-      img.loading = 'lazy';
-      img.decoding = 'async';
-      item.appendChild(img);
+      var zoom = el('button', 'shot-open');
+      zoom.type = 'button';
+      zoom.setAttribute('aria-label', 'Show the screenshot of ' + m.title + ' full size');
+      zoom.appendChild(screenshot(m, 'lazy'));
+      zoom.addEventListener('click', function () { openScreenshot(m); });
+      item.appendChild(zoom);
     }
     if (m.caption) item.appendChild(el('p', 'caption', m.caption));
-    var open = el('button', 'ghost', 'Open live');
+    var open = el('button', 'open-live', 'Open live');
     open.type = 'button';
     open.setAttribute('aria-label', 'Open live: ' + m.title);
     open.addEventListener('click', function () { openLive(m); });
     item.appendChild(open);
     return item;
+  }
+
+  function screenshot(m, loading) {
+    var img = el('img', 'shot');
+    img.src = base + m.screenshot;
+    img.alt = 'Screenshot of ' + m.title;
+    img.loading = loading;
+    img.decoding = 'async';
+    return img;
+  }
+
+  // A mockup's screenshot at its full size, in a dialog that scrolls when the image is larger than the
+  // screen. Esc, Close or a click outside the dialog closes it.
+  function openScreenshot(m) {
+    var dialog = document.getElementById('shot-dialog');
+    dialog.textContent = '';
+    var head = el('div', 'live-head');
+    head.appendChild(el('h2', null, m.title));
+    var close = el('button', null, 'Close');
+    close.type = 'button';
+    close.addEventListener('click', function () { dialog.close(); });
+    head.appendChild(close);
+    dialog.appendChild(head);
+    var view = el('div', 'shot-view');
+    view.appendChild(screenshot(m, 'eager'));
+    dialog.appendChild(view);
+    dialog.onclose = function () { dialog.textContent = ''; };
+    if (!dialog.open) dialog.showModal();
+    close.focus();
+  }
+
+  // A click on the shade around a modal dialog lands on the dialog element itself, outside its box.
+  function closeOnClickOutside(dialog) {
+    dialog.addEventListener('click', function (e) {
+      if (e.target !== dialog) return;
+      var r = dialog.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close();
+    });
   }
 
   // Open live: the mockup runs only in a locked frame (ADR-0008). sandbox="allow-scripts" without
@@ -3070,6 +3109,7 @@
   setUpSelection();
   setUpLayout();
   setUpKeys();
+  closeOnClickOutside(document.getElementById('shot-dialog'));
   ['focusout', 'input', 'submit'].forEach(function (type) { document.addEventListener(type, checkWaitingRound); });
   // The picks come before the first draw, so a card never shows as open for a moment when it is decided.
   Promise.all([api('/api/state'), api('/api/answers')])
