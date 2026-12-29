@@ -2662,6 +2662,7 @@
     card.id = id;
     var head = el('h2', null, title);
     head.id = id + '-title';
+    head.tabIndex = -1;
     card.setAttribute('aria-labelledby', head.id);
     card.appendChild(head);
     return card;
@@ -2776,6 +2777,7 @@
       done.disabled = true;
       api('/api/todos/' + encodeURIComponent(t.id) + '/tick', {})
         .then(function () { return refreshTodos(); })
+        .then(function () { document.getElementById('your-turn-title').focus(); })   // the row is gone
         .catch(function (err) { status.textContent = err.message; done.disabled = false; });
     });
     return done;

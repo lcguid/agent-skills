@@ -4024,7 +4024,8 @@ class ReviewServer(unittest.TestCase):
         for fields in [{"text": ""}, {"text": "two\nlines"}, {"text": "x" * 301}, {"kind": "dance"},
                        {"kind": "approve"}, {"kind": "approve", "link": "http://example.com"},
                        {"kind": "command"}, {"kind": "command", "command": ""},
-                       {"link": "javascript:alert(1)"}, {"command": "/to-spec"}]:
+                       {"link": "javascript:alert(1)"}, {"command": "/to-spec"},
+                       {"kind": "command", "command": "/to-spec", "link": "https://example.com"}]:
             with self.subTest(fields):
                 status, body = self.post(f"/api/todos?t={self.claude}",
                                          {"text": "A to-do.", **fields})
@@ -4095,6 +4096,7 @@ class ReviewServer(unittest.TestCase):
 
     def test_the_flow_diagram_marks_closed_stages_as_done_and_open_ones_before_the_step_as_still_to_come(self):
         self.close_stage("grill")
+        self.close_stage("build")   # closed ahead of the step: still green
         self.set_workflow("tickets")   # the spec stage is passed but not closed
         tags, _ = self.flat(self.workflow()["drawing"])
         marked = {}
@@ -4104,7 +4106,9 @@ class ReviewServer(unittest.TestCase):
                 words = "".join(c for t in group["children"][1:] for c in t["children"])
                 marked[words] = group["children"][0]["attrs"]["class"]
         self.assertEqual(marked, {"Grill with docs": "service", "Spec issue": "box", "Tickets": "accent",
-                                  "Build": "box", "Review & merge": "box"})
+                                  "Build": "service", "Review & merge": "box"})
+        self.assertEqual(self.workflow()["legend"],
+                         "Green: a closed stage. Blue, with a thick border: the current step. Grey: open.")
 
     def test_the_flow_diagram_of_a_review_whose_every_stage_closed_has_no_current_step(self):
         self.close_every_stage()

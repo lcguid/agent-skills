@@ -40,6 +40,8 @@ def add_problem(payload):
         return "A \"command\" to-do needs the one-line \"command\" that the leader types, for example \"/to-tickets 81\"."
     if kind != "command" and "command" in payload:
         return "Only a \"command\" to-do has a \"command\"."
+    if kind == "command" and "link" in payload:
+        return "A \"command\" to-do has no \"link\": the leader types the command."
     return None
 
 

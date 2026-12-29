@@ -1124,7 +1124,7 @@ class ReviewPage(unittest.TestCase):
         self.wait("!document.getElementById('review-tab').hidden && !document.getElementById('chat').hidden")
         self.page("document.getElementById('tab-now').click(); true")
         self.page(f"{self.TODOS}[1].querySelector('button[aria-label^=\"Done\"]').click(); true")
-        self.wait(f"{self.TODOS}.length === 1")
+        self.wait(f"{self.TODOS}.length === 1 && document.activeElement.id === 'your-turn-title'")   # focus stays here
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["text"]), ("todo_done", "Yes or no on the text change"))
 
