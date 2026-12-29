@@ -31,6 +31,8 @@ import urllib.request
 
 CHROMIUMS = ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable")
 FIREFOXES = ("firefox",)
+# The keys key() can press: the WebDriver key value and the Windows key code DevTools needs.
+KEYS = {"Escape": ("\ue00c", 27)}
 
 
 class Choice:
@@ -168,6 +170,20 @@ class Chromium:
             raise RuntimeError(f"page script failed: {result['exceptionDetails']}")
         return result["result"].get("value")
 
+    def key(self, name):
+        """Press and release one key as a reader does, so the browser itself acts on it
+        (Escape closes a modal dialog). Only the keys in KEYS."""
+        code = KEYS[name][1]
+        for kind in ("rawKeyDown", "keyUp"):
+            self.send("Input.dispatchKeyEvent", {"type": kind, "key": name, "code": name,
+                                                 "windowsVirtualKeyCode": code})
+
+    def click_at(self, x, y):
+        """A real mouse click at a point of the viewport, in CSS pixels."""
+        self.send("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+        for kind in ("mousePressed", "mouseReleased"):
+            self.send("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})
+
     def wait_for(self, expression, timeout=10):
         """Wait until the expression is truthy in the page; return its value, or fail."""
         end = time.monotonic() + timeout
@@ -297,6 +313,24 @@ class Firefox:
         if "err" in out:
             raise RuntimeError(f"page script failed: {out['err']}")
         return out["ok"]
+
+    def key(self, name):
+        """Press and release one key, with WebDriver actions (see Chromium.key)."""
+        value = KEYS[name][0]
+        self._actions({"type": "key", "id": "keyboard",
+                       "actions": [{"type": "keyDown", "value": value}, {"type": "keyUp", "value": value}]})
+
+    def click_at(self, x, y):
+        """A real mouse click at a point of the viewport, in CSS pixels."""
+        self._actions({"type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"},
+                       "actions": [{"type": "pointerMove", "x": round(x), "y": round(y), "origin": "viewport"},
+                                   {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]})
+
+    def _actions(self, source):
+        try:
+            self._call("POST", self.session + "/actions", {"actions": [source]})
+        finally:
+            self._call("DELETE", self.session + "/actions")
 
     wait_for = Chromium.wait_for
 
