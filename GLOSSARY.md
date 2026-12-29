@@ -126,7 +126,15 @@ _Avoid_: Send, publish (Claude publishes; the leader submits)
 
 **Finish**:
 The end of a review: Claude writes its result as one spec issue, and the review takes no more writes.
-_Avoid_: Close, archive
+_Avoid_: Archive, close (a close records a result that already exists; a finish writes the spec issue)
+
+**Stage**:
+One of the five parts of the work: grill, spec, tickets, build and merge. Each stage is open, current or closed. The current stage is the workflow step. Claude closes a stage when its result exists; Claude or the leader reopens it, and the leader's reopen wakes Claude.
+_Avoid_: Phase, step (the step is the workflow's name for the current stage), room
+
+**Closed** (stage or review):
+A closed stage holds its **result** (one https link, or an issue as owner/name#number, for example lcguid/agent-skills#86), its **focus** (one line on what the stage was about) and the time it closed. A review is closed when its last open stage closes, or when Claude closes it: it shows a Closed banner with the result and the focus, takes no comment, reply, pick or vote, and stays readable.
+_Avoid_: Done, archived, finished (finished is the end with a spec issue)
 
 **Estimate**:
 When Claude expects a ticket to be done. Claude sets it with a command when the ticket starts; a ticket past its estimate and not done is late.
