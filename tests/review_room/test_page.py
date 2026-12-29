@@ -362,6 +362,15 @@ class ReviewPage(unittest.TestCase):
         with urllib.request.urlopen(f"{self.base}/api/state?t={self.leader}", timeout=10) as r:
             return json.loads(r.read())
 
+    def state_when(self, ready):
+        """The server state once ready(state) is true, or as it is after 5 s."""
+        for _ in range(50):
+            got = self.state()
+            if ready(got):
+                break
+            time.sleep(0.1)
+        return got
+
     def test_the_leader_closes_and_reopens_comments_with_a_button_in_the_bar(self):
         self.assertIn("Comments are open.", self.page(self.bar_text()))
         self.press_in_bar("Close comments")
@@ -414,7 +423,9 @@ class ReviewPage(unittest.TestCase):
         self.wait("!!document.querySelector('#bar .next-round input:checked')")
         self.tick_in_bar("Keep the round blind")
         self.wait("document.querySelectorAll('#bar .next-round input:checked').length === 2")
-        self.assertEqual(self.state()["next_round"], {"comments": "closed", "blind": True})
+        # A box shows its tick at once; the server has the choice only when each request lands.
+        chosen = {"comments": "closed", "blind": True}
+        self.assertEqual(self.state_when(lambda s: s["next_round"] == chosen)["next_round"], chosen)
         self.publish(ROUND)
         self.open_as_invited()
         shown = self.wait(f"{self.bar_text()}.indexOf('Comments are closed.') >= 0 && {self.bar_text()}")
