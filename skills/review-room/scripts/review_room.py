@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
 import mockups  # noqa: E402
+import project  # noqa: E402
 import spec_issue  # noqa: E402
 import stages  # noqa: E402
 import tickets  # noqa: E402
@@ -99,12 +100,16 @@ PERMISSIONS = {
     "close_stage": ({"claude"}, "Only Claude closes a stage, with its result. The leader can reopen it."),
     "close_review": ({"claude"}, "Only Claude closes a review, with its result. The leader can reopen it."),
     "reopen": ({"leader", "claude"}, "Only the leader and Claude reopen a closed stage or a closed review."),
+    # The Home of the project. Only the project's own leader link has the role "home"; no link of a review
+    # has it, so a review link never opens the Home, and the Home link is not a link into any review.
+    "read_home": ({"home"}, "This link opens one review, not the Home. Open the review with it."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
 # An ask and a Show me request are the leader's, so closed comments do not stop them; a submitted round,
 # a finished review and a closed review do.
+OLDER_SERVER_CHECK_S = 3   # how long the server trusts its last check for an older server of a review
 ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask", "show_me"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
@@ -123,6 +128,7 @@ REOPEN_WAKES = {"leader"}
 # The page files that the server sends without a link: code, the rating scales, styles and the bundled reading font
 # (Atkinson Hyperlegible Next, SIL Open Font License; the licence is fonts/OFL.txt next to the files).
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
+          "/home.js": ("home.js", "text/javascript; charset=utf-8"),
           "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
           "/scales.js": ("scales.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8"),
@@ -326,6 +332,8 @@ def cmd_new(args):
     if os.path.exists(state_path(review)):
         sys.exit(f"A review for this topic already exists: {review}\n"
                  "Serve it with: review_room.py serve --review <that folder>")
+    # A new project folder is the owner's only: it holds the Home link (project.json) and every review.
+    os.makedirs(os.path.dirname(review), mode=0o700, exist_ok=True)
     os.makedirs(review, mode=0o700, exist_ok=True)
     os.chmod(review, 0o700)
     leader, claude = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
@@ -757,15 +765,19 @@ def workflow_page(state):
             "finished": finished_view(state), "status": state.get("status")}
 
 
-def track_tickets(review, wake):
-    """The ticket tracker: read the spec issue's tickets with gh on a timer, off the request path.
+def track_tickets(review, wake, elsewhere):
+    """The ticket tracker of one review: read the spec issue's tickets with gh on a timer, off the request path.
 
     gh runs without LOCK, so no request waits for GitHub. A result for a spec issue that Claude changed
     in the meantime is dropped. wake starts a refresh at once, for example when Claude links a spec issue.
+    While elsewhere() names an older server of the review, that server writes the review, so this one skips.
     """
     while True:
         wake.clear()   # before the read: a link that Claude makes during the read starts the next one at once
         try:
+            if elsewhere(review):
+                wake.wait(TICKETS_EVERY_S)
+                continue
             with LOCK:
                 linked = load(review).get("tickets")
             if linked:
@@ -841,12 +853,123 @@ def give_statuses(state, round_):
 
 
 class Handler(BaseHTTPRequestHandler):
+    project = None   # the project folder; each request sets self.review to the folder of the review it is in
     review = None
-    wake_tracker = threading.Event()   # set it, and the ticket tracker refreshes at once
-    seen = {}   # link id -> time.monotonic() of the last "the page is open" from that link; kept in memory only
+    trackers = {}    # review folder -> the event that makes its ticket tracker refresh at once
+    seen = {}   # (review folder, link id) -> time.monotonic() of the last "the page is open"; kept in memory only
+    older = {}  # review folder -> (time.monotonic() of the check, the URL of an older server of it, or None)
+    shared = threading.Lock()   # guards the three dicts above, apart from LOCK, so no request waits on a check
 
     def log_message(self, fmt, *args):
         pass
+
+    @classmethod
+    def elsewhere(cls, review):
+        """The URL of a server of an older version that still serves this review alone, or None. The check
+        runs at most every OLDER_SERVER_CHECK_S seconds for a review, and never under LOCK."""
+        with cls.shared:
+            checked = cls.older.get(review)
+        if checked and time.monotonic() - checked[0] < OLDER_SERVER_CHECK_S:
+            return checked[1]
+        with LOCK:
+            state = load(review)
+        url = project.older_server(review, state)
+        with cls.shared:
+            cls.older[review] = (time.monotonic(), url)
+        return url
+
+    @classmethod
+    def track(cls, review):
+        """Start the ticket tracker of a review once, when the server first meets the review."""
+        with cls.shared:
+            if review in cls.trackers:
+                return
+            cls.trackers[review] = threading.Event()
+        threading.Thread(target=track_tickets, args=(review, cls.trackers[review], cls.elsewhere), daemon=True).start()
+
+    def enter(self, name, query):
+        """Make the review with this route name the one this request is in. Return True, or send why not."""
+        review = project.review_folder(self.project, name)
+        if review is None:
+            self.send(404, "Not found.")
+            return False
+        self.review = review
+        url = self.elsewhere(review)
+        if url is not None:
+            if self.person(query) is None:
+                self.send(403, "This link is not valid.")
+            else:
+                self.send(409, f"This review is still served by its own server at {url}. Open it there, "
+                               "or stop that server and reload this page.")
+            return False
+        self.track(review)
+        return True
+
+    def route(self, url):
+        """For a path inside a review (/r/<name>/...): enter the review and return the url with the path in the
+        review; None when the path is outside every review; False when a refusal was sent."""
+        match = project.ROUTE.fullmatch(url.path)
+        if match is None:
+            return None
+        if not self.enter(match.group(1), parse_qs(url.query)):
+            return False
+        return url._replace(path=match.group(2) or "/")
+
+    def home_person(self, token):
+        """Who a link at the root is: the Home's leader {"role": "home"}, a person of one review of the
+        project with "review" set to the review's route name, or None. Each token is compared in constant time."""
+        if not token or not token.isascii():
+            return None
+        if secrets.compare_digest(project.leader_token(self.project), token):
+            return {"name": "Leader", "role": "home"}
+        for name in project.reviews(self.project):
+            with LOCK:
+                people = load(os.path.join(self.project, name))["people"]
+            person = next((p for p in people if secrets.compare_digest(p["token"], token)), None)
+            if person is not None:
+                return None if person.get("revoked") else {**person, "review": name}
+        return None
+
+    def get_home(self, url):
+        """The Home of the project at /, and its data. A review's link at / goes on to its own review."""
+        if url.path not in ("/", "/api/home"):
+            return self.send(404, "Not found.")
+        token = (parse_qs(url.query).get("t") or [""])[0]
+        person = self.home_person(token)
+        if person is None:
+            return self.send(403, "This link is not valid.")
+        if url.path == "/" and person["role"] != "home":   # a link from before the Home, or an invited link
+            return self.redirect(f"/r/{person['review']}/?t={quote(token, safe='')}")
+        if not self.allowed(person, "read_home"):
+            return None
+        if url.path == "/":
+            with open(os.path.join(PAGE_DIR, "home.html"), "rb") as f:
+                return self.send(200, f.read(), "text/html; charset=utf-8")
+        return self.send(200, json.dumps(self.home_view()), "application/json")
+
+    def home_view(self):
+        """What the Home shows: each review of the project with its topic, its latest round and the leader's
+        link into it. A review that an older server still serves links to that server."""
+        shown, name_of_project = [], os.path.basename(self.project)
+        for name in project.reviews(self.project):
+            review = os.path.join(self.project, name)
+            with LOCK:
+                state = load(review)
+            name_of_project = project_of(review, state)
+            leader = next((p["token"] for p in state["people"] if p["role"] == "leader"), None)
+            older = self.elsewhere(review)
+            shown.append({"slug": name, "topic": state["topic"], "round": latest_round(state)["number"],
+                          "finished": bool(state.get("finished")), "elsewhere": older is not None,
+                          "link": leader and (f"{older}/?t={leader}" if older else f"/r/{name}/?t={leader}")})
+        return {"project": name_of_project, "reviews": shown}
+
+    def redirect(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")   # the URL holds the secret link
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def person(self, query):
         token = (query.get("t") or [""])[0]
@@ -888,7 +1011,10 @@ class Handler(BaseHTTPRequestHandler):
             name, ctype, *policy = STATIC[url.path]
             with open(os.path.join(PAGE_DIR, name), "rb") as f:
                 return self.send(200, f.read(), ctype, *policy)
-        return self.get_review(url)
+        inside = self.route(url)
+        if inside is None:
+            return self.get_home(url)
+        return inside and self.get_review(inside)
 
     def get_review(self, url):
         """A GET inside the review: its page, its data and its mockups. url.path is the path in the review."""
@@ -1001,7 +1127,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, data, ctype, policy)
 
     def do_POST(self):
-        return self.post_review(urlparse(self.path))
+        inside = self.route(urlparse(self.path))
+        if inside is None:
+            return self.send(404, "Not found.")   # the Home takes no writes
+        return inside and self.post_review(inside)
 
     def post_review(self, url):
         """A POST inside the review. url.path is the path in the review."""
@@ -1069,7 +1198,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/presence":
             if not self.allowed(person, "presence"):
                 return None
-            Handler.seen[link_id(person)] = time.monotonic()
+            with Handler.shared:
+                Handler.seen[(self.review, link_id(person))] = time.monotonic()
             return self.send(200, json.dumps({"present": True}), "application/json")
         if url.path == "/api/invites":
             return self.add_invite(person, payload)
@@ -1379,7 +1509,7 @@ class Handler(BaseHTTPRequestHandler):
             state["tickets"] = tickets.link(state.get("tickets"), payload["repo"], payload["spec"])
             save(self.review, state)
             shown = tickets_page(state)
-        self.wake_tracker.set()
+        self.trackers[self.review].set()
         return self.send(200, json.dumps(shown), "application/json")
 
     def estimate_ticket(self, person, payload):
@@ -1657,7 +1787,9 @@ class Handler(BaseHTTPRequestHandler):
         """The activity panel: each comment, reply and vote, newest first, and the people with a link,
         with who is done reviewing the latest round and who has the page open now."""
         latest = latest_round(state)
-        now_, seen = time.monotonic(), dict(Handler.seen)
+        with Handler.shared:
+            seen = {by: at for (review, by), at in Handler.seen.items() if review == self.review}
+        now_ = time.monotonic()
         people = [{"name": p["name"], "role": p["role"], "by": link_id(p),
                    "done": p["role"] == "invited" and is_done(p, latest),
                    "present": link_id(p) in seen and now_ - seen[link_id(p)] <= PRESENT_S}
@@ -1927,8 +2059,20 @@ def new_reply(state, person, text):
 
 
 def server_url(review):
-    with open(os.path.join(review, "server.json"), encoding="utf-8") as f:
-        return json.load(f)["url"]
+    """The address of the review on its server: under /r/<folder> on the project's server, or the root of a
+    server of an older version while that server still serves this review alone."""
+    review = os.path.abspath(review)
+    try:
+        state = load(review)
+    except FileNotFoundError:
+        sys.exit(f"There is no review in {review}. Start one with: review_room.py new")
+    older = project.older_server(review, state)
+    if older:
+        return older
+    url = project.server_of(os.path.dirname(review))
+    if url is None:
+        sys.exit(f"No server serves this project yet. Start it with: review_room.py serve --review {review}")
+    return f"{url}/r/{os.path.basename(review)}"
 
 
 def token_of(review, role):
@@ -2270,15 +2414,40 @@ def cmd_wait(args):
 
 
 def cmd_serve(args):
-    Handler.review = args.review
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    url = f"http://127.0.0.1:{server.server_address[1]}"
-    with open(os.path.join(args.review, "server.json"), "w", encoding="utf-8") as f:
-        json.dump({"url": url}, f)
-    print(f"ready {url}", flush=True)
-    print(f"leader {url}/?t={token_of(args.review, 'leader')}", flush=True)
-    threading.Thread(target=track_tickets, args=(args.review, Handler.wake_tracker), daemon=True).start()
+    """Serve every review of the project on one port, or say where the project's server already runs.
+
+    It prints "ready <url>" (of the review with --review), "leader <link>" (the review's leader link with
+    --review, the Home link with --project) and "home <link>" (the Home link)."""
+    if args.review:
+        review = os.path.abspath(args.review)
+        if not os.path.isfile(state_path(review)):
+            sys.exit(f"There is no review in {review}. Start one with: review_room.py new")
+        folder = os.path.dirname(review)
+    else:
+        review, folder = None, os.path.join(home(), slug(args.project))
+        if not project.reviews(folder):
+            sys.exit(f"The project {args.project!r} has no review yet. Start one with: review_room.py new")
+    token = project.leader_token(folder)
+    url = project.runs(folder, token)
+    server = None
+    if url is None:   # no server of this project runs yet: start it
+        Handler.project = folder
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+        except OSError as e:
+            sys.exit(f"Port {args.port} is not free ({e.strerror}). Give another one with --port.")
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        project.record_server(folder, url)
+    base = f"{url}/r/{os.path.basename(review)}" if review else url
+    print(f"ready {base}", flush=True)
+    print(f"leader {base}/?t={token_of(review, 'leader')}" if review else f"leader {url}/?t={token}", flush=True)
+    print(f"home {url}/?t={token}", flush=True)
+    if server is None:
+        return 0
+    for name in project.reviews(folder):
+        Handler.track(os.path.join(folder, name))
     server.serve_forever()
+    return 0
 
 
 def main(argv=None):
@@ -2432,8 +2601,11 @@ def main(argv=None):
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")
     p.set_defaults(func=cmd_wait)
-    p = sub.add_parser("serve", help="serve the review page")
-    p.add_argument("--review", required=True)
+    p = sub.add_parser("serve", help="serve the Home and every review of the project on one port; when the "
+                                     "project's server runs already, print its links and exit")
+    which = p.add_mutually_exclusive_group(required=True)
+    which.add_argument("--review", help="a review folder: serve its project, and print this review's links")
+    which.add_argument("--project", help="a project name, as given to new: serve it, and print the Home link")
     p.add_argument("--port", type=int, default=8790)
     p.set_defaults(func=cmd_serve)
     args = parser.parse_args(argv)

@@ -5,6 +5,8 @@
 (function () {
   'use strict';
   var token = new URLSearchParams(location.search).get('t') || '';
+  // The review's path on the project's server, for example /r/csv-export: its data and mockups live under it.
+  var base = (location.pathname.match(/^\/r\/[a-z0-9-]+/) || [''])[0];
   var POLL_MS = 3000;
   var THEME_KEY = 'review-room:theme';
   var comments = [];       // the comments this reader receives, as the server sent them last
@@ -83,7 +85,7 @@
       init.headers = { 'Content-Type': 'application/json' };
       init.body = JSON.stringify(payload);
     }
-    return fetch(path + '?t=' + encodeURIComponent(token), init).then(function (r) {
+    return fetch(base + path + '?t=' + encodeURIComponent(token), init).then(function (r) {
       if (r.ok) return r.json();
       return r.text().then(function (msg) { throw new Error(msg || 'The server refused the request.'); });
     });
@@ -942,7 +944,7 @@
     item.appendChild(el('p', 'mockup-title', m.title));
     if (m.screenshot) {
       var img = el('img', 'shot');
-      img.src = m.screenshot;
+      img.src = base + m.screenshot;
       img.alt = 'Screenshot of ' + m.title;
       img.loading = 'lazy';
       img.decoding = 'async';
@@ -976,7 +978,7 @@
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.title = m.title;
-    frame.src = m.live;
+    frame.src = base + m.live;
     dialog.appendChild(frame);
     dialog.onclose = function () { dialog.textContent = ''; };
     if (!dialog.open) dialog.showModal();
