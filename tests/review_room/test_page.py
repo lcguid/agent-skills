@@ -2665,7 +2665,7 @@ class ReviewPage(unittest.TestCase):
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["question"], event["choice"]), ("show_me", "q-1", "diagram"))
 
-    def test_claudes_diagram_shows_under_its_card_marked_new_without_a_reload(self):
+    def test_claudes_diagram_shows_on_its_card_before_the_options_marked_new_without_a_reload(self):
         self.size(1440)
         self.open_questions_round()
         self.post(f"/api/show-me?t={self.leader}", {"question": "q-1", "choice": "diagram"})
@@ -2673,10 +2673,10 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
         self.attach_diagram("--request", self.show_me_requests()[0]["id"])
         self.wait(f"!!{box}.querySelector('.drawing svg')")   # without a reload
-        shown = self.page(f"(function () {{ var b = {box}, card = block('q-1').querySelector(':scope > .body');"
+        shown = self.page(f"(function () {{ var b = {box}, options = block('q-1').querySelector(':scope > .body > .options');"
                           " var svg = b.querySelector('.drawing svg');"
                           " return [b.querySelector('.mark').textContent, svg.namespaceURI, svg.querySelectorAll('rect').length,"
-                          " svg.getAttribute('aria-label'), b.getBoundingClientRect().top >= card.getBoundingClientRect().bottom,"
+                          " svg.getAttribute('aria-label'), b.getBoundingClientRect().bottom <= options.getBoundingClientRect().top + 0.5,"
                           " b.textContent.indexOf('Waiting for Claude') >= 0, b.textContent]; })()")
         self.assertEqual(shown[:6], ["New", "http://www.w3.org/2000/svg", 2, "Where the month ends", True, False])
         for want in ["Where the month ends", "Each store closes at midnight.", "Store"]:
