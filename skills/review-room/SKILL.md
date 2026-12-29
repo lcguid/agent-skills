@@ -82,7 +82,7 @@ It prints `{"id": "i1", "name": "Ana Lima", "role": "invited", "revoked": false,
 
 - The person's comments carry this name. Write it on one line, with at most 60 characters.
 - Two people with a working link cannot have the same name. "Claude" and the leader's name are taken too.
-- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, use Show me or dismiss a Show me request, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, or manage links. The server refuses those requests.
+- An invited person can read the page, comment on any block, reply to any comment, vote for one option of each question card, and mark "I'm done reviewing" for the round. They cannot pick an option, ask Claude about a block, use Show me or dismiss a Show me request, read the activity panel, read or edit the final input, submit the round, publish, close comments, make a round blind, choose the state of the next round, read the event log, use the chat, prepare the next workflow step, link the spec issue, reopen a closed stage or review, or manage links. The server refuses those requests.
 
 List every invited person, with the link and the state of each:
 
@@ -328,7 +328,7 @@ If the leader submits without a final input, nothing is checked, and the comment
 
 ### 8. Wait for the leader
 
-The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a Show me request, a chat message from the leader, each Apply, and each "Prepare the next step" add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
+The leader clicks "Submit round to Claude" on the page when the round is ready. The server records the submit for that round and adds one line to the review's event log. An ask, a Show me request, a chat message from the leader, each Apply, each "Prepare the next step" and each Reopen add a line too. Watch the log, so that the leader wakes you without a step in the terminal.
 
 Run the wait command in the background (in Claude Code, with `run_in_background`):
 
@@ -337,7 +337,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -509,13 +509,13 @@ The leader clicks "Improve this diagram" under a Mermaid diagram. It sends a cha
 
 The workflow step in the left rail shows where the work is in the mattpocock-skills flow. The steps, in order:
 
-| Step | `id` | The leader types |
-|---|---|---|
-| Grill with docs | `grill` | `/grill-with-docs` |
-| Spec issue | `spec` | `/to-spec` |
-| Tickets | `tickets` | `/to-tickets <spec issue>` |
-| Build | `build` | `/work-on <ticket>` |
-| Review & merge | `review` | `/push` |
+| Step | `id` | Stage (step 16) | The leader types |
+|---|---|---|---|
+| Grill with docs | `grill` | `grill` | `/grill-with-docs` |
+| Spec issue | `spec` | `spec` | `/to-spec` |
+| Tickets | `tickets` | `tickets` | `/to-tickets <spec issue>` |
+| Build | `build` | `build` | `/work-on <ticket>` |
+| Review & merge | `review` | `merge` | `/push` |
 
 These commands are user-only. **Never run them yourself.** The page shows each one with a Copy button, and the leader types it. The page never runs a command either.
 
@@ -535,6 +535,7 @@ python3 "$RR" workflow --review "$REVIEW" --file workflow.json
 
 - Set it again each time the state changes, for example after a round answers a question. Write each line in plain English, on one line.
 - A new `step` ends the working state and removes the command of the step before. The same `step` with a new checklist keeps them.
+- The step is the current stage (step 16). The server refuses a step whose stage is closed; reopen the stage first.
 - Without options, the command prints the workflow as JSON.
 
 When the leader clicks "Prepare the next step", the page shows "Claude is preparing the next step" and the wait command prints a line such as `{"n": 7, "type": "prepare", "step": "grill", "next": "spec", "at": "..."}`. Then:
@@ -620,6 +621,53 @@ The top bar of every page shows your status, so the leader always sees whether y
 - The reason is one line of at most 300 characters. A link must start with `https://` and goes only with `--waiting`; it opens in a new tab.
 - The leader reads "Waiting for you" in amber. An invited person reads "Claude waits for the leader". While you wait, the title of the leader's browser tab starts with "● Waiting", so the leader sees it in a background tab too. Without options, the command prints the status as JSON (`null` when there is none).
 - The status works after the review is finished too, for example while you build its tickets.
+
+### 16. Close each stage when its result exists
+
+The work has five stages: `grill`, `spec`, `tickets`, `build` and `merge`. Each one is `open`, `current` or `closed`. The current stage is the workflow step. The left rail and the Workflow tab tick each closed stage and link its result, so the leader sees what each stage produced.
+
+**Close a stage as soon as its result exists.** Do not leave it open by mistake. For example:
+
+- `grill`: the leader settled the design. Result: the spec issue, or the review page's decision round.
+- `spec`: the spec issue exists. Result: `lcguid/agent-skills#86`.
+- `tickets`: the tickets exist. Result: the spec issue that lists them.
+- `build`: every ticket has a pull request. Result: the last pull request, or the spec issue.
+- `merge`: every pull request is merged. Result: the last merged pull request.
+
+```bash
+python3 "$RR" stage --review "$REVIEW" --close spec --result lcguid/agent-skills#86 --focus "Stages, to-dos and the Home."
+python3 "$RR" stage --review "$REVIEW" --reopen spec
+python3 "$RR" stage --review "$REVIEW"
+```
+
+- `--result` is one `https://` link, or an issue as `owner/name#number`; the server makes the link of an issue. `--focus` is one line of at most 300 characters: what the stage was about.
+- Close a closed stage again to correct its result or focus.
+- When the current stage closes, the next open stage becomes current, and the workflow step moves with it, as with a new `step` in the `workflow` command: the checklist starts empty, and the ready command ends. Say again with `workflow --ready` what the leader types next.
+- Your own reopen wakes nobody. Without options, the command prints the stages as JSON.
+
+**The review closes when its last open stage closes**, with that stage's result and focus. You can also close it yourself, for example when the review's topic ends early:
+
+```bash
+python3 "$RR" stage --review "$REVIEW" --close-review --result https://github.com/lcguid/agent-skills/pull/95 --focus "Merged."
+python3 "$RR" stage --review "$REVIEW" --reopen-review
+```
+
+A closed review shows a Closed banner on the Review tab, with the result link and the focus. Nobody comments, replies, picks, votes, asks or submits, and you cannot publish a round. Everybody still reads everything. The chat and the workflow stay open.
+
+**The leader can reopen** a closed stage (Reopen on the Workflow tab) or the closed review (Reopen on the banner). That opens the review again, and the wait command prints a line such as `{"n": 9, "type": "reopen", "stage": "spec", "at": "..."}`. `stage` is `null` when the leader reopened a review that you closed yourself. When the close of a stage closed the review, the banner's Reopen reopens that stage too. A reopen of any stage opens a closed review again, also one that you closed yourself. Ask the leader in the chat what to change, then do the work of the stage again and close it with the new result.
+
+The data, for code that reads it (`GET /api/workflow`; `GET /api/state` has `closed` too):
+
+```json
+{"stages": [{"id": "grill", "name": "Grill with docs", "state": "closed",
+             "result": "lcguid/agent-skills#86", "url": "https://github.com/lcguid/agent-skills/issues/86",
+             "focus": "Stages, to-dos and the Home.", "at": "2026-12-28T10:00:00Z"},
+            {"id": "spec", "name": "Spec issue", "state": "current",
+             "result": null, "url": null, "focus": null, "at": null}],
+ "closed": null}
+```
+
+`stages` always lists the five stages in order. `closed` is `null` while the review is open; when it is closed, it holds `result`, `url`, `focus`, `at` and `stage` (the stage whose close closed the review, or `null`).
 
 ## Credits
 

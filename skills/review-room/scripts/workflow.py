@@ -43,6 +43,13 @@ def next_step(step):
     return STEP_IDS[at] if at < len(STEP_IDS) else None
 
 
+def move(flow, step):
+    """Make step the current step. A new step starts with no checklist, and ends the working state and the
+    command of the step before; the same step keeps them."""
+    if step != flow["step"]:
+        flow.update(step=step, checklist=[], preparing=False, ready=None)
+
+
 def name(step):
     return next(s.name for s in STEPS if s.id == step)
 

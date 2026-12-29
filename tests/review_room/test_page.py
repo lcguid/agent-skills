@@ -967,6 +967,58 @@ class ReviewPage(unittest.TestCase):
         self.assertIn("The review is finished.", self.page("document.getElementById('round-state').textContent"))
 
 
+    # Stages that close with a result, and the Closed banner of a closed review.
+
+    def stage(self, *args):
+        return json.loads(run("stage", "--review", self.review, *args, env=self.env))
+
+    def banner_text(self):
+        return "document.getElementById('closed-banner').textContent"
+
+    def test_a_closed_review_shows_a_banner_with_the_result_and_the_focus_and_takes_no_comment(self):
+        self.wait("!!marker('us-1') && document.getElementById('closed-banner').hidden")
+        self.stage("--close-review", "--result", "lcguid/agent-skills#86", "--focus", "Spec #86 holds the design.")
+        shown = self.wait(f"!document.getElementById('closed-banner').hidden && {self.banner_text()}")
+        self.assertIn("This review is closed.", shown)
+        self.assertIn("Spec #86 holds the design.", shown)
+        self.assertEqual(self.page("document.querySelector('#closed-banner a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.assertEqual(self.page("document.querySelector('#closed-banner a').textContent"), "lcguid/agent-skills#86")
+        self.wait("!marker('us-1')")   # comments close; the text stays readable
+        self.assertIn("Each story is one item.", self.page("document.getElementById('doc').textContent"))
+        self.wait("document.getElementById('round-state').textContent.indexOf('The review is closed.') >= 0")
+        self.assertEqual(self.page("!!document.getElementById('closed-banner').closest('#review-tab')"), True)
+        self.press_in("closed-banner", "Reopen")
+        self.wait("document.getElementById('closed-banner').hidden && !!marker('us-1')")
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["stage"]), ("reopen", None))
+
+    def test_an_invited_person_reads_the_banner_but_has_no_reopen(self):
+        self.stage("--close-review", "--result", "https://github.com/lcguid/agent-skills/pull/95", "--focus", "Merged.")
+        self.browser.open(self.invite_link("Ana"))
+        self.wait(f"!document.getElementById('closed-banner').hidden && {self.banner_text()}.indexOf('Merged.') >= 0")
+        self.assertIsNone(self.page("document.querySelector('#closed-banner button')"))
+
+    def test_closed_stages_are_ticked_with_their_result_in_the_rail_and_the_workflow_tab_and_the_leader_reopens_one(self):
+        self.stage("--close", "grill", "--result", "lcguid/agent-skills#86", "--focus", "The design of the stages.")
+        rail = "document.querySelector('#workflow li[data-stage=grill]')"
+        self.wait(f"{rail}.classList.contains('closed')")
+        self.assertEqual(self.page(f"{rail}.firstChild.textContent"), "✓ Grill with docs")
+        self.assertEqual(self.page(f"{rail}.querySelector('a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.assertEqual(self.page("document.querySelector('#workflow [aria-current=step]').textContent"), "Spec issue")
+        self.page("document.getElementById('tab-workflow').click(); true")
+        tab = "document.querySelector('#workflow-tab li[data-step=grill]')"
+        shown = self.wait(f"!!{tab}.querySelector('.stage-result') && {tab}.textContent")
+        self.assertIn("✓ Grill with docs", shown)
+        self.assertIn("The design of the stages.", shown)
+        self.assertEqual(self.page(f"{tab}.querySelector('.stage-result a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.page(f"{tab}.querySelector('button[aria-label=\"Reopen the stage Grill with docs\"]').click(); true")
+        self.wait(f"!{rail}.classList.contains('closed') && !{tab}.querySelector('.stage-result')")
+        event = json.loads(self.wait_command("--after", "0").stdout)
+        self.assertEqual((event["type"], event["stage"]), ("reopen", "grill"))
+
     # The platform pass: a poll redraw gives the reader back the focus, the text cursor, a half-typed
     # comment and the scroll position; every colour token resolves in both themes.
 

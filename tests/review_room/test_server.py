@@ -1042,9 +1042,9 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["attach_diagram", "chat", "clarify", "draft_final", "estimate_tickets", "finish", "link_tickets", "propose",
-                          "publish_mockup", "read", "read_activity", "read_events", "read_final", "reply", "reply_note", "set_status",
-                          "set_workflow"])
+                         ["attach_diagram", "chat", "clarify", "close_review", "close_stage", "draft_final", "estimate_tickets",
+                          "finish", "link_tickets", "propose", "publish_mockup", "read", "read_activity", "read_events",
+                          "read_final", "reopen", "reply", "reply_note", "set_status", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -3502,6 +3502,243 @@ class ReviewServer(unittest.TestCase):
         self.assertNotIn(b"CSV export", body)
         self.assertEqual(self.pictures(), before)
 
+    # Stages: the five stages of the work, each open, current or closed. Claude closes a stage with a result
+    # and a focus line; Claude or the leader reopens it. A closed review takes no writes but stays readable.
+
+    def stages(self, token=None):
+        return self.workflow(token)["stages"]
+
+    def close_stage(self, stage, result="lcguid/agent-skills#86", focus="The design of the stages.", token=None):
+        return self.post(f"/api/stages/close?t={self.claude if token is None else token}",
+                         {"stage": stage, "result": result, "focus": focus})
+
+    def reopen_stage(self, stage, token=None):
+        return self.post(f"/api/stages/reopen?t={self.leader if token is None else token}", {"stage": stage})
+
+    def close_review(self, result="https://github.com/lcguid/agent-skills/pull/95", focus="Stages close.", token=None):
+        return self.post(f"/api/review/close?t={self.claude if token is None else token}",
+                         {"result": result, "focus": focus})
+
+    def reopen_review(self, token=None):
+        return self.post(f"/api/review/reopen?t={self.leader if token is None else token}", {})
+
+    def stage_command(self, *args):
+        return json.loads(run("stage", "--review", self.review, *args, env=self.env))
+
+    def states_of(self, stages):
+        return [(s["id"], s["state"]) for s in stages]
+
+    def test_a_new_review_has_five_stages_and_the_first_one_is_current(self):
+        self.assertEqual(self.states_of(self.stages()), [("grill", "current"), ("spec", "open"), ("tickets", "open"),
+                                                         ("build", "open"), ("merge", "open")])
+        self.assertEqual([s["name"] for s in self.stages()],
+                         ["Grill with docs", "Spec issue", "Tickets", "Build", "Review & merge"])
+        self.assertIsNone(self.workflow()["closed"])
+        self.assertIsNone(self.state(self.leader)["closed"])
+
+    def test_the_workflow_step_is_the_current_stage(self):
+        self.set_workflow("review")
+        self.assertEqual(self.states_of(self.stages())[-1], ("merge", "current"))
+        self.set_workflow("tickets")
+        self.assertEqual([s["state"] for s in self.stages()], ["open", "open", "current", "open", "open"])
+
+    def test_claude_closes_a_stage_with_a_result_and_a_focus_and_every_reader_sees_it(self):
+        status, body = self.close_stage("grill", "lcguid/agent-skills#86", "The design of stages and to-dos.")
+        self.assertEqual(status, 200, body)
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, ana]:
+            grill = self.stages(token)[0]
+            self.assertEqual((grill["state"], grill["result"], grill["url"], grill["focus"]),
+                             ("closed", "lcguid/agent-skills#86", "https://github.com/lcguid/agent-skills/issues/86",
+                              "The design of stages and to-dos."))
+            self.assertRegex(grill["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_closing_the_current_stage_makes_the_next_open_stage_current(self):
+        self.close_stage("spec")
+        self.close_stage("grill")
+        self.assertEqual([s["state"] for s in self.stages()], ["closed", "closed", "current", "open", "open"])
+        self.assertEqual(self.workflow()["step"], "tickets")
+
+    def test_a_result_is_an_https_link_or_an_issue_reference(self):
+        self.assertEqual(self.close_stage("grill", "https://github.com/lcguid/agent-skills/pull/95")[0], 200)
+        self.assertEqual(self.stages()[0]["url"], "https://github.com/lcguid/agent-skills/pull/95")
+        for result in ["", "#86", "http://example.com", "javascript:alert(1)", "lcguid/agent-skills#x",
+                       "https://a.b/" + "x" * 600, None, 86]:
+            with self.subTest(result=result):
+                status, body = self.close_stage("spec", result)
+                self.assertEqual(status, 400, body)
+        self.assertEqual(self.stages()[1]["state"], "current")   # not closed: the grill's close made it current
+
+    def test_a_close_needs_a_known_stage_and_a_one_line_focus(self):
+        for stage, focus in [("deploy", "A focus."), ("review", "A focus."), ("grill", ""), ("grill", "Two\nlines"),
+                             ("grill", "x" * 301), ("grill", None)]:
+            with self.subTest(stage=stage, focus=focus):
+                self.assertEqual(self.close_stage(stage, focus=focus)[0], 400)
+        self.assertEqual(self.stages()[0]["state"], "current")
+
+    def test_claude_closes_a_closed_stage_again_to_correct_its_result(self):
+        self.close_stage("grill", "lcguid/agent-skills#85")
+        self.close_stage("grill", "lcguid/agent-skills#86")
+        self.assertEqual(self.stages()[0]["result"], "lcguid/agent-skills#86")
+
+    def test_the_leaders_reopen_wakes_claude_through_the_event_log(self):
+        self.close_stage("grill")
+        status, body = self.reopen_stage("grill")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.stages()[0]["state"], "open")
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["stage"]), ("reopen", "grill"))
+        woke = self.wait("--after", "0")
+        self.assertEqual(json.loads(woke.stdout)["stage"], "grill")
+
+    def test_claudes_reopen_wakes_nobody(self):
+        self.close_stage("grill")
+        self.assertEqual(self.reopen_stage("grill", token=self.claude)[0], 200)
+        self.assertEqual(self.stages()[0]["state"], "open")
+        self.assertEqual(self.events(self.claude), [])
+
+    def test_only_a_closed_stage_can_be_reopened(self):
+        status, body = self.reopen_stage("spec")
+        self.assertEqual(status, 409)
+        self.assertIn("not closed", body)
+        self.assertEqual(self.reopen_stage("deploy")[0], 400)
+        self.assertEqual(self.events(self.claude), [])
+
+    def test_the_workflow_cannot_move_to_a_closed_stage(self):
+        self.close_stage("spec")
+        status, body = self.set_workflow("spec")
+        self.assertEqual(status, 409)
+        self.assertIn("Reopen", body)
+        self.reopen_stage("spec", token=self.claude)
+        self.assertEqual(self.set_workflow("spec")[0], 200)
+
+    def close_every_stage(self):
+        for stage in ["grill", "spec", "tickets", "build"]:
+            self.close_stage(stage)
+        return self.close_stage("merge", "https://github.com/lcguid/agent-skills/pull/95", "The last ticket merged.")
+
+    def test_closing_the_last_open_stage_closes_the_review_with_that_result(self):
+        self.publish_stories()
+        status, body = self.close_every_stage()
+        self.assertEqual(status, 200, body)
+        ana = self.invite("Ana")
+        for token in [self.leader, self.claude, ana]:
+            closed = self.state(token)["closed"]
+            self.assertEqual((closed["result"], closed["url"], closed["focus"], closed["stage"]),
+                             ("https://github.com/lcguid/agent-skills/pull/95",
+                              "https://github.com/lcguid/agent-skills/pull/95", "The last ticket merged.", "merge"))
+        self.assertEqual(self.workflow()["closed"]["stage"], "merge")
+        self.assertNotIn("current", [s["state"] for s in self.stages()])
+
+    def test_a_closed_review_refuses_comments_replies_picks_and_votes_but_allows_reads(self):
+        cid = self.publish_round_with_a_comment()
+        ana = self.invite("Ana")
+        status, body = self.close_review()
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self.try_to_write(self.leader, cid), (403, 403, 403))
+        self.assertEqual(self.try_to_write(ana, cid)[:2], (403, 403))
+        status, body = self.vote(ana, "csv")
+        self.assertEqual(status, 403)
+        self.assertIn("closed", body)
+        self.assertEqual(self.post(f"/api/comments/{cid}/replies?t={self.claude}", {"text": "Late."})[0], 403)
+        for token in [self.leader, self.claude, ana]:
+            self.assertFalse({"comment", "reply", "pick", "vote"} & set(self.state(token)["can"]))
+            self.assertEqual(len(self.comments(token)), 1)   # reading still works
+            self.assertEqual(self.get(f"/?t={token}")[0], 200)
+        self.assertEqual(self.answers(self.leader), [])
+
+    def test_a_closed_review_takes_no_new_round_and_no_submit(self):
+        self.publish_stories()
+        self.close_review()
+        status, body = self.post(f"/api/rounds?t={self.leader}", {"blocks": self.state(self.leader)["blocks"]})
+        self.assertEqual(status, 409)
+        self.assertIn("closed", body)
+        self.assertEqual(self.post(f"/api/submit?t={self.leader}", {"round": 1})[0], 409)
+        self.assertEqual(self.state(self.leader)["round"], 1)
+
+    def test_claude_closes_the_review_with_a_result_and_a_focus(self):
+        self.publish_stories()
+        self.close_review("lcguid/agent-skills#86", "Spec #86 holds the design.")
+        closed = self.state(self.invite("Ana"))["closed"]
+        self.assertEqual((closed["result"], closed["url"], closed["focus"], closed["stage"]),
+                         ("lcguid/agent-skills#86", "https://github.com/lcguid/agent-skills/issues/86",
+                          "Spec #86 holds the design.", None))
+        self.assertEqual(self.close_review("", "A focus.")[0], 400)
+        self.assertEqual(self.close_review("lcguid/agent-skills#86", "")[0], 400)
+
+    def test_the_leader_reopens_a_closed_review_and_people_write_again_and_claude_wakes(self):
+        cid = self.publish_round_with_a_comment()
+        self.close_review()
+        status, body = self.reopen_review()
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(self.state(self.leader)["closed"])
+        self.assertEqual(self.try_to_write(self.leader, cid), (201, 201, 201))
+        [event] = self.events(self.claude)
+        self.assertEqual((event["type"], event["stage"]), ("reopen", None))
+        self.assertEqual(self.reopen_review()[0], 409)   # it is open now
+
+    def test_reopening_a_stage_reopens_the_review_that_its_close_closed(self):
+        self.publish_stories()
+        self.close_every_stage()
+        self.reopen_stage("merge")
+        self.assertIsNone(self.state(self.leader)["closed"])
+        self.assertEqual(self.states_of(self.stages())[-1], ("merge", "current"))
+        self.close_stage("merge")
+        self.reopen_review()   # the banner's Reopen reopens the stage whose close closed the review
+        self.assertIsNone(self.state(self.leader)["closed"])
+        self.assertEqual(self.stages()[-1]["state"], "current")
+
+    def test_a_second_close_of_the_last_stage_corrects_the_banner_too(self):
+        self.publish_stories()
+        self.close_every_stage()
+        self.close_stage("merge", "lcguid/agent-skills#96", "The fix merged.")
+        closed = self.state(self.leader)["closed"]
+        self.assertEqual((closed["result"], closed["focus"], closed["stage"]),
+                         ("lcguid/agent-skills#96", "The fix merged.", "merge"))
+
+    def test_claude_closes_a_review_that_its_last_stage_closed_and_the_reopen_still_opens_that_stage(self):
+        self.publish_stories()
+        self.close_every_stage()
+        self.close_review("lcguid/agent-skills#86", "Spec #86 holds it all.")
+        self.assertEqual(self.state(self.leader)["closed"]["stage"], "merge")
+        self.reopen_review()
+        self.assertEqual(self.states_of(self.stages())[-1], ("merge", "current"))
+        self.assertEqual(self.set_workflow("review")[0], 200)
+
+    def test_a_close_that_moves_the_step_ends_the_command_ready_for_the_step_before(self):
+        self.ready("/to-spec")
+        self.close_stage("grill")
+        flow = self.workflow()
+        self.assertEqual((flow["step"], flow["ready"], flow["preparing"], flow["checklist"]), ("spec", None, False, []))
+
+    def test_the_stage_permissions_are_in_the_can_list(self):
+        ana = self.invite("Ana")
+        self.assertTrue({"close_stage", "close_review", "reopen"} <= set(self.state(self.claude)["can"]))
+        self.assertIn("reopen", self.state(self.leader)["can"])
+        self.assertFalse({"close_stage", "close_review"} & set(self.state(self.leader)["can"]))
+        self.assertFalse({"close_stage", "close_review", "reopen"} & set(self.state(ana)["can"]))
+
+    def test_claudes_stage_command_closes_reopens_and_prints_the_stages(self):
+        shown = self.stage_command("--close", "grill", "--result", "lcguid/agent-skills#86", "--focus", "The design.")
+        self.assertEqual((shown["stages"][0]["state"], shown["stages"][0]["result"]), ("closed", "lcguid/agent-skills#86"))
+        self.assertEqual(shown["stages"][1]["state"], "current")
+        shown = self.stage_command("--reopen", "grill")
+        self.assertEqual(shown["stages"][0]["state"], "open")
+        self.assertEqual(self.events(self.claude), [])   # Claude's own reopen wakes nobody
+        self.assertEqual(self.stage_command()["closed"], None)   # without options it prints the stages
+        refused = subprocess.run([sys.executable, "-I", CLI, "stage", "--review", self.review, "--close", "grill"],
+                                 env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("--result", refused.stderr)
+
+    def test_claudes_close_review_and_reopen_review_commands(self):
+        self.publish_stories()
+        shown = self.stage_command("--close-review", "--result", "lcguid/agent-skills#86", "--focus", "Done.")
+        self.assertEqual(shown["closed"]["url"], "https://github.com/lcguid/agent-skills/issues/86")
+        self.assertEqual(self.state(self.leader)["closed"]["focus"], "Done.")
+        shown = self.stage_command("--reopen-review")
+        self.assertIsNone(shown["closed"])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 
@@ -3553,6 +3790,10 @@ class ReviewServer(unittest.TestCase):
         "add a diagram to a card": {"claude"},
         "publish a mockup": {"claude"},
         "dismiss a Show me request": {"leader"},
+        "close a stage": {"claude"},
+        "reopen a stage": {"leader", "claude"},
+        "close the review": {"claude"},
+        "reopen the review": {"leader", "claude"},   # after it, the review is open again for the writes below
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -3591,6 +3832,10 @@ class ReviewServer(unittest.TestCase):
                 target = json.loads(self.post(f"/api/invites?t={self.leader}", {"name": next(names)})[1])["id"]
             if action == "dismiss a Show me request":   # a fresh waiting request to dismiss on each call
                 waiting = json.loads(self.show_me("mockup")[1])["id"]
+            if action == "reopen a stage":   # a fresh closed stage to reopen on each call
+                self.close_stage("build")
+            if action == "reopen the review":   # a closed review to reopen on each call
+                self.close_review()
             if action == "apply a change":   # a fresh proposal to apply on each call
                 proposal = self.propose({"id": "us-1", "text": f"A story for {next(names)}."})
             calls = {
@@ -3650,6 +3895,10 @@ class ReviewServer(unittest.TestCase):
                 "submit": lambda: self.post(f"/api/submit?t={token}", {"round": self.state(self.leader)["round"]}),
                 "reply to a note": lambda: self.reply_note(token=token),
                 "finish the review": lambda: self.finish_request(token=token),
+                "close a stage": lambda: self.close_stage("build", token=token),
+                "reopen a stage": lambda: self.reopen_stage("build", token=token),
+                "close the review": lambda: self.close_review(token=token),
+                "reopen the review": lambda: self.reopen_review(token=token),
             }
             before = self.what_the_leader_sees()
             status, _ = calls[action]()

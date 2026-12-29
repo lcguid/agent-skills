@@ -1396,7 +1396,8 @@
   function renderRoundState(state) {
     var slot = document.getElementById('round-state');
     if (!slot || !state.round) return;
-    var key = [state.comments, state.blind, state.submitted, state.finished, JSON.stringify(state.next_round)].join();
+    var key = [state.comments, state.blind, state.submitted, state.finished, !!state.closed,
+      JSON.stringify(state.next_round)].join();
     if (slot.firstChild && key === shownRoundState) return;
     shownRoundState = key;
     slot.textContent = '';
@@ -1404,8 +1405,9 @@
     var buttons = document.getElementById('round-buttons');   // in the "Round options" popover, next to the state
     choiceSlot.textContent = '';
     buttons.textContent = '';
-    if (state.finished) {
-      slot.appendChild(el('p', null, 'The review is finished. You can read the page; nobody comments, votes or picks now.'));
+    if (state.finished || state.closed) {
+      slot.appendChild(el('p', null, 'The review is ' + (state.finished ? 'finished' : 'closed') +
+        '. You can read the page; nobody comments, votes or picks now.'));
       return;
     }
     var said = state.submitted ? 'Round ' + state.round + ' is submitted. Claude answers it in the next round.'
@@ -1623,7 +1625,7 @@
     renderRoundState(state);
     shownDone = '';
     renderDone(state);
-    if (!can.submit || !state.round || state.finished) return;
+    if (!can.submit || !state.round || state.finished || state.closed) return;
     var error = el('p', 'error submit-part');
     error.setAttribute('role', 'alert');
     line.appendChild(error);
@@ -2132,16 +2134,71 @@
     return box;
   }
 
-  // The workflow bar at the top of every page: the current step, and what the next step needs.
+  // The result of a closed stage or review: a link that the server checked. The page checks it again:
+  // only an https link opens, in a new tab.
+  function resultLink(close) {
+    if (!/^https:\/\/\S+$/.test(close.url || '')) return el('span', null, close.result);
+    var a = el('a', null, close.result);
+    a.href = close.url;
+    a.rel = 'noopener noreferrer';
+    a.target = '_blank';
+    return a;
+  }
+
+  // "Reopen" for a closed stage, or for the closed review (stage null). The leader's reopen wakes Claude.
+  function reopenButton(stage, label) {
+    var box = el('span', 'reopen');
+    var error = el('span', 'error');
+    error.setAttribute('role', 'alert');
+    var button = el('button', null, 'Reopen');
+    button.type = 'button';
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', function () {
+      button.disabled = true;
+      (stage ? api('/api/stages/reopen', { stage: stage }) : api('/api/review/reopen', {}))
+        .then(function () { return Promise.all([refreshWorkflow(), checkRound()]); })
+        .catch(function (err) { error.textContent = err.message; button.disabled = false; });
+    });
+    box.appendChild(button);
+    box.appendChild(error);
+    return box;
+  }
+
+  // The Closed banner on the Review tab: the result of the review, its focus, and the leader's Reopen.
+  function renderClosedBanner(closed) {
+    var banner = document.getElementById('closed-banner');
+    banner.textContent = '';
+    banner.hidden = !closed;
+    if (!closed) return;
+    var head = el('p', 'closed-head');
+    head.appendChild(el('strong', null, 'This review is closed.'));
+    head.appendChild(document.createTextNode(' Result: '));
+    head.appendChild(resultLink(closed));
+    banner.appendChild(head);
+    banner.appendChild(el('p', 'closed-focus', closed.focus));
+    banner.appendChild(el('p', 'hint', 'You can read everything. Comments, votes and picks are closed.'));
+    if (can.reopen) banner.appendChild(reopenButton(null, 'Reopen the review'));
+  }
+
+  // The workflow bar at the top of every page: the current step, the stages, and what the next step needs.
+  // A closed stage is ticked, with its result.
   function renderWorkflowBar(wf) {
     var panel = document.getElementById('workflow');
     panel.textContent = '';
     var at = wf.steps.map(function (s) { return s.id; }).indexOf(wf.step);
     panel.appendChild(el('p', 'step-now', 'Step ' + (at + 1) + ' of ' + wf.steps.length + ': ' + wf.name));
     var steps = el('ol', 'steps');
-    wf.steps.forEach(function (s, i) {
-      var item = el('li', i < at ? 'past' : i === at ? 'current' : 'later', s.name);
-      if (i === at) item.setAttribute('aria-current', 'step');
+    wf.stages.forEach(function (s, i) {
+      var item = el('li', s.state === 'closed' ? 'closed' : s.state === 'current' ? 'current' : i < at ? 'past' : 'later',
+        s.state === 'closed' ? '✓ ' + s.name : s.name);
+      item.dataset.stage = s.id;
+      if (s.state === 'current') item.setAttribute('aria-current', 'step');
+      if (s.state === 'closed') {
+        item.title = s.focus;
+        var result = el('span', 'result');
+        result.appendChild(resultLink(s));
+        item.appendChild(result);
+      }
       steps.appendChild(item);
     });
     panel.appendChild(steps);
@@ -2163,15 +2220,24 @@
     panel.appendChild(drawingOf({ title: 'The workflow. The current step is ' + wf.name + '.', drawing: wf.drawing }));
     panel.appendChild(el('p', 'hint', wf.legend));
     var list = el('ol', 'flow-steps');
-    wf.steps.forEach(function (s) {
-      var item = el('li', s.id === wf.step ? 'current' : null);
+    wf.steps.forEach(function (s, i) {
+      var stage = wf.stages[i];
+      var current = stage.state === 'current';
+      var item = el('li', current ? 'current' : stage.state === 'closed' ? 'closed' : null);
       item.dataset.step = s.id;
-      var head = el('h3', null, s.name);
-      if (s.id === wf.step) {
+      var head = el('h3', null, (stage.state === 'closed' ? '✓ ' : '') + s.name);
+      if (current) {
         item.setAttribute('aria-current', 'step');
         head.appendChild(el('span', 'here', 'You are here'));
       }
       item.appendChild(head);
+      if (stage.state === 'closed') {
+        var closed = el('p', 'stage-result', 'Closed ' + when(stage.at) + '. Result: ');
+        closed.appendChild(resultLink(stage));
+        closed.appendChild(document.createTextNode('. ' + stage.focus));
+        if (can.reopen) closed.appendChild(reopenButton(stage.id, 'Reopen the stage ' + s.name));
+        item.appendChild(closed);
+      }
       item.appendChild(el('p', null, s.does));
       item.appendChild(el('p', 'label', 'You type:'));
       item.appendChild(commandLine(s.command));
@@ -2520,6 +2586,7 @@
       hearTickets(wf.tickets);
       keep(function () {
         renderStatus(wf.status);
+        renderClosedBanner(wf.closed);
         renderWorkflowBar(wf);
         renderWorkflowTab(wf);
         renderProgressTab(wf);
