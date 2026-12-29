@@ -2166,6 +2166,17 @@
     return box;
   }
 
+  // The GitHub check's warning (wf.warning): GitHub shows that the work is past the current stage, for
+  // example every ticket is merged while the stage is still Build. The server wrote the sentence; the page
+  // adds the link of the spec issue. One function, so every place that shows the warning shows it the same way.
+  function stageWarning(warning) {
+    var box = el('p', 'stage-warning', warning.text + ' ');
+    box.setAttribute('role', 'status');
+    box.dataset.stage = warning.stage;
+    box.appendChild(githubLink(warning.url, 'Open the spec issue'));
+    return box;
+  }
+
   // The Closed banner on the Review tab: the result of the review, its focus, and the leader's Reopen.
   function renderClosedBanner(closed) {
     var banner = document.getElementById('closed-banner');
@@ -2204,6 +2215,7 @@
       steps.appendChild(item);
     });
     panel.appendChild(steps);
+    if (wf.warning) panel.appendChild(stageWarning(wf.warning));
     if (wf.finished) panel.appendChild(renderFinished(wf.finished));
     if (wf.next) renderNextStep(panel, wf);
     else panel.appendChild(el('p', 'hint', 'This is the last step of the flow.'));
@@ -2221,6 +2233,7 @@
       'Click "Prepare the next step", and Claude makes ready what the next step needs.'));
     panel.appendChild(drawingOf({ title: 'The workflow. The current step is ' + wf.name + '.', drawing: wf.drawing }));
     panel.appendChild(el('p', 'hint', wf.legend));
+    if (wf.warning) panel.appendChild(stageWarning(wf.warning));
     var list = el('ol', 'flow-steps');
     wf.steps.forEach(function (s, i) {
       var stage = wf.stages[i];

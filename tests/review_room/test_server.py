@@ -3739,6 +3739,200 @@ class ReviewServer(unittest.TestCase):
         shown = self.stage_command("--reopen-review")
         self.assertIsNone(shown["closed"])
 
+    # The GitHub check: on each ticket refresh, the server compares the current stage with what GitHub
+    # shows. A mismatch is a warning on the page and one line in the event log, until it clears.
+
+    def gh_spec(self, spec_state, *nodes):
+        """What the fake gh prints from now on: the spec issue in this state, with these sub-issues."""
+        self.gh_answers(raw=json.dumps({"data": {"repository": {"issue": {
+            "state": spec_state, "subIssues": {"nodes": list(nodes)}}}}}))
+
+    def warning(self, token=None):
+        return self.workflow(token)["warning"]
+
+    def warning_when(self, check, timeout=10):
+        end = time.monotonic() + timeout
+        while True:
+            shown = self.warning()
+            if check(shown):
+                return shown
+            if time.monotonic() > end:
+                self.fail(f"the warning never reached the expected state: {shown}")
+            time.sleep(0.05)
+
+    def mismatches(self):
+        return [e for e in self.events(self.claude) if e["type"] == "mismatch"]
+
+    def every_ticket_done(self):
+        self.gh_spec("OPEN", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]),
+                     self.sub_issue(11, "Not needed", state="CLOSED"))
+
+    def test_a_new_review_has_no_warning_and_no_spec_issue_means_no_check(self):
+        self.assertIsNone(self.warning())
+        self.set_workflow("build")
+        time.sleep(0.5)   # a few timer ticks
+        self.assertIsNone(self.warning())
+        self.assertEqual(self.mismatches(), [])
+
+    def test_every_ticket_done_while_the_stage_says_build_shows_a_warning_and_writes_one_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        shown = self.warning_when(lambda w: w is not None)
+        self.assertEqual((shown["stage"], shown["name"], shown["fact"], shown["url"]),
+                         ("build", "Build", "all_done", "https://github.com/lcguid/agent-skills/issues/86"))
+        self.assertEqual(shown["text"], "All 2 tickets of lcguid/agent-skills#86 are done, but the stage is still Build.")
+        self.assertRegex(shown["since"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        for token in [self.claude, self.invite("Ana")]:
+            self.assertEqual(self.warning(token), shown)
+        time.sleep(0.6)   # several more refreshes find the same mismatch
+        [event] = self.mismatches()
+        self.assertEqual((event["stage"], event["fact"], event["text"], event["url"]),
+                         ("build", "all_done", shown["text"], shown["url"]))
+        woke = self.wait("--after", "0")   # the line wakes Claude, with no Claude turn before it
+        self.assertEqual(json.loads(woke.stdout)["type"], "mismatch")
+
+    def test_the_warning_clears_at_once_when_the_stage_moves_and_writes_no_new_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        self.warning_when(lambda w: w is not None)
+        self.close_stage("build", "lcguid/agent-skills#86", "Every ticket is built.")
+        self.assertIsNone(self.warning())   # merge is current now, and that matches GitHub
+        time.sleep(0.6)
+        self.assertIsNone(self.warning())
+        self.assertEqual(len(self.mismatches()), 1)
+
+    def test_a_mismatch_that_cleared_and_comes_back_writes_a_new_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        self.warning_when(lambda w: w is not None)
+        self.gh_spec("OPEN", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]),
+                     self.sub_issue(12, "One more", labels=["in-progress"]))   # GitHub changes: a ticket is not done
+        self.warning_when(lambda w: w is None)
+        time.sleep(0.3)   # the refresh records that the mismatch cleared
+        self.every_ticket_done()
+        self.warning_when(lambda w: w is not None)
+        self.assertEqual(len(self.mismatches()), 2)
+
+    def test_a_merged_pull_request_while_the_stage_says_tickets_is_a_mismatch(self):
+        self.set_workflow("tickets")
+        self.gh_spec("OPEN", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]),
+                     self.sub_issue(11, "Comments", prs=["OPEN"]))
+        self.link_spec(86)
+        shown = self.warning_when(lambda w: w is not None)
+        self.assertEqual((shown["stage"], shown["fact"]), ("tickets", "pr_merged"))
+        self.assertEqual(shown["text"], "Ticket #10 of lcguid/agent-skills#86 has a merged pull request, "
+                                        "but the stage is still Tickets.")
+        self.set_workflow("build")   # a step that matches GitHub clears it
+        self.assertIsNone(self.warning())
+
+    def test_a_closed_spec_issue_while_a_stage_is_still_open_is_a_mismatch(self):
+        self.set_workflow("review")
+        self.every_ticket_done()   # merge after every ticket is done: that matches
+        self.link_spec(86)
+        self.tickets_when(lambda t: t["list"] is not None)
+        time.sleep(0.3)
+        self.assertIsNone(self.warning())
+        self.gh_spec("CLOSED", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]))
+        shown = self.warning_when(lambda w: w is not None)
+        self.assertEqual((shown["stage"], shown["fact"]), ("merge", "spec_closed"))
+        self.assertEqual(shown["text"], "The spec issue lcguid/agent-skills#86 is closed, "
+                                        "but the stage is still Review & merge.")
+
+    def test_a_stage_that_matches_github_or_is_ahead_of_it_shows_no_warning(self):
+        self.set_workflow("build")
+        self.gh_spec("OPEN", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]),
+                     self.sub_issue(11, "Comments", prs=["OPEN"]))
+        self.link_spec(86)
+        self.tickets_when(lambda t: t["list"] is not None)
+        time.sleep(0.3)
+        self.assertIsNone(self.warning())
+        self.set_workflow("tickets")   # behind: a merged PR says the build started
+        self.warning_when(lambda w: w is not None)
+        self.set_workflow("review")    # ahead of GitHub: Claude may know more than GitHub, so no warning
+        self.assertIsNone(self.warning())
+        self.gh_spec("OPEN")           # a spec issue with no tickets yet proves nothing
+        self.set_workflow("grill")
+        time.sleep(0.5)
+        self.assertIsNone(self.warning())
+        self.assertEqual(len(self.mismatches()), 1)
+
+    def test_a_closed_review_shows_no_warning(self):
+        self.publish_stories()
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        self.warning_when(lambda w: w is not None)
+        self.close_review("lcguid/agent-skills#86", "Stopped early.")
+        self.assertIsNone(self.warning())
+
+    def test_the_check_reads_the_spec_issue_state_in_the_same_gh_query_and_adds_no_gh_call(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        self.warning_when(lambda w: w is not None)
+        time.sleep(0.5)
+        calls = self.gh_calls()
+        self.assertEqual({json.dumps(c) for c in calls}, {json.dumps(calls[0])})   # every call is the one refresh
+        query = next(a for a in calls[0] if a.startswith("query="))
+        self.assertRegex(query, r"issue\(number: \$number\) \{\s*state\b")
+
+    def test_a_failed_refresh_keeps_the_warning_and_writes_no_new_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        shown = self.warning_when(lambda w: w is not None)
+        self.gh_fails()
+        self.tickets_when(lambda t: t["error"] is not None)
+        self.assertEqual(self.warning(), shown)
+        self.assertEqual(len(self.mismatches()), 1)
+
+    def test_a_closed_spec_issue_wakes_claude_once_while_claude_closes_the_open_stages_one_by_one(self):
+        self.publish_stories()
+        self.set_workflow("build")
+        self.gh_spec("CLOSED", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]))
+        self.link_spec(86)
+        self.assertEqual(self.warning_when(lambda w: w is not None)["stage"], "build")
+        self.close_stage("build")
+        self.assertEqual(self.warning()["stage"], "merge")   # the same mismatch: the spec issue is still closed
+        for stage in ["grill", "spec", "tickets"]:
+            self.close_stage(stage)
+        time.sleep(0.6)
+        self.assertEqual(len(self.mismatches()), 1)
+        self.close_stage("merge")   # the last open stage
+        self.assertIsNone(self.warning())
+
+    def test_a_reopen_right_after_the_stage_moved_is_a_new_mismatch_with_a_new_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        first = self.warning_when(lambda w: w is not None)
+        self.close_stage("build")
+        self.reopen_stage("build", token=self.claude)
+        self.set_workflow("build")   # before the next refresh: the mismatch cleared, and now it is back
+        self.warning_when(lambda w: w is not None and len(self.mismatches()) == 2)
+        self.assertEqual(self.warning()["stage"], first["stage"])
+
+    def test_a_ticket_in_another_repository_is_named_with_its_repository(self):
+        self.set_workflow("tickets")
+        self.gh_spec("OPEN", self.sub_issue(3, "Elsewhere", state="CLOSED", prs=["MERGED"], repo="other/place"),
+                     self.sub_issue(11, "Comments"))
+        self.link_spec(86)
+        self.assertEqual(self.warning_when(lambda w: w is not None)["text"],
+                         "Ticket other/place#3 of lcguid/agent-skills#86 has a merged pull request, "
+                         "but the stage is still Tickets.")
+
+    def test_claudes_stage_command_prints_the_warning(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        shown = self.warning_when(lambda w: w is not None)
+        self.assertEqual(self.stage_command()["warning"], shown)
+        self.assertIsNone(self.stage_command("--close", "build", "--result", "lcguid/agent-skills#86",
+                                             "--focus", "Every ticket is built.")["warning"])
+
         # The permission matrix: every role and every action that exists, allow and deny.
     # A refused request gets 403 and changes nothing that the leader can see.
 

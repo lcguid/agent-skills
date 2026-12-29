@@ -1019,6 +1019,27 @@ class ReviewPage(unittest.TestCase):
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["stage"]), ("reopen", "grill"))
 
+    # The GitHub check: a warning when GitHub shows that the work is past the current stage.
+
+    def test_a_stage_that_github_shows_is_over_gets_a_warning_in_the_rail_and_the_workflow_tab_until_it_closes(self):
+        step = os.path.join(self.home, "step.json")
+        with open(step, "w") as f:
+            json.dump({"step": "build", "checklist": []}, f)
+        run("workflow", "--review", self.review, "--file", step, env=self.env)
+        self.gh_answers((10, "Tracer bullet", ["MERGED"]), (11, "<img src=x onerror=alert(1)>", ["MERGED"]))
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "86", env=self.env)
+        rail = "document.querySelector('#workflow .stage-warning')"
+        shown = self.wait(f"!!{rail} && {rail}.textContent")
+        self.assertIn("All 2 tickets of lcguid/agent-skills#86 are done, but the stage is still Build.", shown)
+        self.assertEqual(self.page(f"{rail}.getAttribute('role')"), "status")
+        self.assertEqual(self.page(f"{rail}.querySelector('a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.page("document.getElementById('tab-workflow').click(); true")
+        tab = "document.querySelector('#workflow-tab .stage-warning')"
+        self.assertIn("but the stage is still Build.", self.wait(f"!!{tab} && {tab}.textContent"))
+        self.stage("--close", "build", "--result", "lcguid/agent-skills#86", "--focus", "Every ticket is built.")
+        self.wait(f"!{rail} && !{tab}")
+
     # The platform pass: a poll redraw gives the reader back the focus, the text cursor, a half-typed
     # comment and the scroll position; every colour token resolves in both themes.
 

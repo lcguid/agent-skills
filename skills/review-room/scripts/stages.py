@@ -25,6 +25,11 @@ STAGE_OF = dict(zip(workflow.STEP_IDS, STAGE_IDS))
 ISSUE_RE = re.compile(rf"({tickets.REPO_RE.pattern})#([1-9][0-9]{{0,8}})")
 
 
+# The GitHub check. Each fact that GitHub shows (see tickets.facts) proves that the work reached a stage:
+# a merged pull request means the build started; every ticket done means the build is over; a closed spec
+# issue means every stage is over (None). The first fact that is ahead of the current stage is the mismatch.
+REACHED = (("spec_closed", None), ("all_done", "merge"), ("pr_merged", "build"))
+
 OPEN = {"result": None, "url": None, "focus": None, "at": None}   # what an open stage shows of a close
 
 
@@ -102,3 +107,16 @@ def view(closed, step):
              "state": "closed" if stage in closed else "current" if stage == now else "open",
              **closed.get(stage, OPEN)}
             for stage in STAGE_IDS]
+
+
+def mismatch(closed, step, facts):
+    """The current stage when GitHub shows that the work is past it, or None. A stage ahead of GitHub is no
+    mismatch: Claude can know more than GitHub. The result is {"stage", "name", "fact", "text"}."""
+    now = current(closed, step)
+    if now is None:
+        return None
+    for fact, reached in REACHED:
+        if fact in facts and (reached is None or STAGE_IDS.index(now) < STAGE_IDS.index(reached)):
+            name = workflow.name(step)
+            return {"stage": now, "name": name, "fact": fact, "text": f"{facts[fact]}, but the stage is still {name}."}
+    return None

@@ -31,6 +31,7 @@ WAITS_FOR_LEADER = {None, "REVIEW_REQUIRED"}
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
+      state
       subIssues(first: %d) {
         nodes {
           number title state closedAt
@@ -157,7 +158,8 @@ def ticket(node):
 
 
 def parse(text):
-    """The tickets in `gh`'s answer, or raise ValueError with what is wrong."""
+    """The spec issue in `gh`'s answer: {"list": its tickets, "spec_closed": True when the issue is closed}.
+    Raise ValueError with what is wrong."""
     try:
         answer = json.loads(text)
     except ValueError:
@@ -174,11 +176,11 @@ def parse(text):
     nodes = (issue.get("subIssues") or {}).get("nodes")
     if not isinstance(nodes, list):
         raise ValueError("GitHub sent no list of sub-issues.")
-    return [t for t in map(ticket, nodes) if t is not None]
+    return {"list": [t for t in map(ticket, nodes) if t is not None], "spec_closed": issue.get("state") == "CLOSED"}
 
 
 def fetch(repo, spec, timeout=GH_TIMEOUT_S):
-    """Read the tickets of the spec issue: (list, None) on success, (None, why) on a failure."""
+    """Read the spec issue and its tickets: (what parse() returns, None) on success, (None, why) on a failure."""
     gh = shutil.which("gh")
     if gh is None:
         return None, "The gh command is not installed on the leader's machine."
@@ -203,16 +205,37 @@ def link(tracker, repo, spec):
     """Point the tracker at a spec issue. A new spec issue starts with no list; the same one keeps its list."""
     if tracker and (tracker.get("repo"), tracker.get("spec")) == (repo, spec):
         return tracker
-    return {"repo": repo, "spec": spec, "list": None, "updated": None, "error": None, "failed": None}
+    return {"repo": repo, "spec": spec, "list": None, "spec_closed": False, "updated": None, "error": None,
+            "failed": None}
 
 
 def record(tracker, result, at):
     """Keep the result of one refresh. A failure keeps the last list and says when it failed."""
-    tickets_, error = result
+    found, error = result
     if error is None:
-        tracker.update(list=tickets_, updated=at, error=None, failed=None)
+        tracker.update(list=found["list"], spec_closed=found["spec_closed"], updated=at, error=None, failed=None)
     else:
         tracker.update(error=error, failed=at)
+
+
+def facts(tracker):
+    """What GitHub showed at the last refresh that worked, as {fact: the sentence that says it}. The facts are
+    "spec_closed" (the spec issue is closed), "all_done" (every ticket is merged or closed) and "pr_merged" (a
+    ticket has a merged pull request). None hold before the first refresh that worked."""
+    if not tracker or tracker.get("list") is None:
+        return {}
+    spec, found = f"{tracker['repo']}#{tracker['spec']}", {}
+    if tracker.get("spec_closed"):
+        found["spec_closed"] = f"The spec issue {spec} is closed"
+    listed = tracker["list"]
+    if listed and all(t["state"] in DONE_STATES for t in listed):
+        found["all_done"] = (f"The only ticket of {spec} is done" if len(listed) == 1
+                             else f"All {len(listed)} tickets of {spec} are done")
+    merged = next((t for t in listed if t["state"] == "merged"), None)
+    if merged:
+        name = f"#{merged['number']}" if merged["repo"] == tracker["repo"] else f"{merged['repo']}#{merged['number']}"
+        found["pr_merged"] = f"Ticket {name} of {spec} has a merged pull request"
+    return found
 
 
 def estimate_key(repo, number):

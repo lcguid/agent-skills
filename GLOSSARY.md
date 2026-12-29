@@ -144,6 +144,10 @@ _Avoid_: Phase, step (the step is the workflow's name for the current stage), ro
 A closed stage holds its **result** (one https link, or an issue as owner/name#number, for example lcguid/agent-skills#86), its **focus** (one line on what the stage was about) and the time it closed. A review is closed when its last open stage closes, or when Claude closes it: it shows a Closed banner with the result and the focus, takes no comment, reply, pick or vote, and stays readable.
 _Avoid_: Done, archived, finished (finished is the end with a spec issue)
 
+**Mismatch** (GitHub check):
+The current stage is behind what GitHub shows, for example every ticket is merged while the stage is still Build. The server checks it in code on each ticket refresh, with no LLM. A mismatch shows as a warning and writes one line to the event log, which wakes Claude; it clears when the stage moves or GitHub changes.
+_Avoid_: Drift, error (nothing failed; the stage is behind), alert
+
 **Estimate**:
 When Claude expects a ticket to be done. Claude sets it with a command when the ticket starts; a ticket past its estimate and not done is late.
 _Avoid_: Deadline, due date, ETA
