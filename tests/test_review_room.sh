@@ -5,5 +5,5 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out=$(PYTHONDONTWRITEBYTECODE=1 python3 -I -m unittest discover -s "$REPO_ROOT/tests/review_room" -p 'test_*.py' 2>&1) && rc=0 || rc=$?
-if [[ $rc -eq 0 ]]; then tail -3 <<<"$out"; else printf '%s\n' "$out"; fi
+if [[ $rc -eq 0 ]]; then grep '^page tests use ' <<<"$out" || true; tail -3 <<<"$out"; else printf '%s\n' "$out"; fi
 exit "$rc"

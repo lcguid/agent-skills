@@ -69,6 +69,14 @@ Two suites, both pure bash — no `jq`/`yq` needed:
   intact, that the bundled scripts run from the installed location, and that
   they stay free of `yq`/`jq`/`just` dependencies.
 
+The review-room page tests (`test_review_room_page.sh` and
+`tests/review_room/test_page.py`) need a headless browser. They use Chromium
+when it can load a page from `127.0.0.1`. If it cannot, they use headless
+Firefox through `geckodriver`, found on the `PATH` or named by the
+`GECKODRIVER` environment variable. For example, on NixOS:
+`nix shell nixpkgs#geckodriver -c bash tests/run.sh`. The run prints the
+browser it used. CI uses Chromium only.
+
 Add a skill → `test_skills.sh` covers it automatically. There is nothing to
 register.
 
