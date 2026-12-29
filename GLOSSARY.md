@@ -24,6 +24,10 @@ _Avoid_: Process skill
 One topic that Claude's work is reviewed on, with one page and one link for all its rounds.
 _Avoid_: Session, room, page (the page shows a review; it is not the review)
 
+**Home**:
+The page of a project at `/` on its one review server. It lists every review of the project, with a link into each. Only the project's own leader link opens it; a review's links, and an invited person's link, never do.
+_Avoid_: Dashboard, index, lobby
+
 **Round**:
 One version of the living document that Claude publishes, which the leader submits back to Claude once. When Claude grills on a review page, one grilling round is one round.
 _Avoid_: Iteration, revision, version
