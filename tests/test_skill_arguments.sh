@@ -30,7 +30,7 @@ if grep -q '\$[0-9]' "$FAKE/SKILL.md"; then _pass; else _fail "the lint pattern 
 # ship-it's setup block must still find the worktree of the ticket's branch.
 # Run the block itself, from the SKILL.md, in a scratch repository.
 SHIP="$POOL/ship-it/SKILL.md"
-block=$(awk '/^N=42 /{f=1} f{print} f && /^WT=/{exit}' "$SHIP" | grep -v '^REPO=')
+block=$(awk '/^N=42 /{f=1} f && /^```/{exit} f{print}' "$SHIP" | grep -v '^REPO=')
 if [[ "$block" == *"WT="* ]]; then _pass; else _fail "ship-it: setup block with N= and WT= not found"; fi
 
 SCRATCH="$FAKE/repo"
