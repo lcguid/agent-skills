@@ -367,7 +367,7 @@ The leader clicks "Ask" on a block and writes a question. When the wait command 
 2. Answer one ask. The clarification shows under the block, and in the ask's thread, without a reload:
 
    ```bash
-   python3 "$RR" clarify --review "$REVIEW" --ask c4 --text "Yes. A refund counts in the month it is paid back. For example, a \$40 refund on 3 May shows as -\$40 in May."
+   python3 "$RR" clarify --review "$REVIEW" --ask c4 --text "Yes. A refund counts in the month it is paid back. For example, a refund of 40 euros on 3 May shows as minus 40 euros in May."
    ```
 
 3. Start the wait command again, with `--after` set to the `n` of the line you handled.
