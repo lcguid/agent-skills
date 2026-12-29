@@ -51,6 +51,10 @@
   var noteSaving = {};     // question id -> true while a Save of its note waits for the server
   var questions = [];      // the question cards of the round, in document order
   var lastVisited = null;  // the card "Next open question" went to last
+  var reviewClosed = false;   // the review is closed: no card waits for a pick
+  var nowWf = null;        // the workflow page that the Now tab shows, as the server sent it last
+  var nowTodos = null;     // the to-dos of "Your turn", or null for a reader who does not receive them
+  var lastTodos = '';
   var lastWorkflow = '';   // the workflow as the bar and the tab draw it now, so a poll redraws only on a change
   var showMe = { requests: [], pictures: [] };   // the Show me requests and the pictures on the cards
   var lastPictures = '';
@@ -1004,7 +1008,7 @@
     var slot = document.getElementById('next-question');
     if (!slot) return;
     slot.textContent = '';
-    if (!questions.length) return;
+    if (!questions.length || reviewClosed) return;
     var open = openQuestions();
     if (!open.length) {
       slot.appendChild(el('p', 'done', 'Every question has an answer.'));
@@ -1015,13 +1019,19 @@
     next.addEventListener('click', function () {
       var from = questions.map(function (c) { return c.id; }).indexOf(lastVisited);
       var later = open.filter(function (c) { return questions.indexOf(c) > from; });
-      var card = later[0] || open[0];
-      lastVisited = card.id;
-      var node = document.getElementById('b-' + card.id);
-      node.scrollIntoView({ block: 'center' });
-      node.focus({ preventScroll: true });
+      goToCard((later[0] || open[0]).id);
     });
     slot.appendChild(next);
+  }
+
+  // Show a question card in the Review tab, in the middle of the screen, with the focus on it.
+  function goToCard(id) {
+    selectTab(document.getElementById('tab-review'));
+    var node = document.getElementById('b-' + id);
+    if (!node) return;
+    lastVisited = id;
+    node.scrollIntoView({ block: 'center' });
+    node.focus({ preventScroll: true });
   }
 
   function renderSection(block) {
@@ -2055,11 +2065,20 @@
   function commandLine(command) {
     var row = el('div', 'command');
     var code = el('code', null, command);
-    var copy = el('button', null, 'Copy');
-    copy.type = 'button';
-    copy.setAttribute('aria-label', 'Copy the command ' + command);
     var status = el('span', 'hint copied');
     status.setAttribute('role', 'status');
+    row.appendChild(code);
+    row.appendChild(copyButton(command, code, status));
+    row.appendChild(status);
+    return row;
+  }
+
+  // Copy for a command: it puts the command on the clipboard, or, without the clipboard, selects the
+  // command's code element. The status element says which one happened.
+  function copyButton(command, code, status, cls) {
+    var copy = el('button', cls || null, 'Copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', 'Copy the command ' + command);
     copy.addEventListener('click', function () {
       function selectIt() {
         var range = document.createRange();
@@ -2071,10 +2090,7 @@
       if (!navigator.clipboard || !navigator.clipboard.writeText) return selectIt();
       navigator.clipboard.writeText(command).then(function () { status.textContent = 'Copied.'; }, selectIt);
     });
-    row.appendChild(code);
-    row.appendChild(copy);
-    row.appendChild(status);
-    return row;
+    return copy;
   }
 
   // What the next step needs, and the next-step button, the working state, or the command to type.
@@ -2599,7 +2615,9 @@
       if (text === lastWorkflow) return;
       lastWorkflow = text;
       hearTickets(wf.tickets);
+      nowWf = wf;
       keep(function () {
+        renderNowTab();
         renderStatus(wf.status);
         renderClosedBanner(wf.closed);
         renderWorkflowBar(wf);
@@ -2609,8 +2627,200 @@
     });
   }
 
-  // Tabs: Review, Workflow and Progress in the top bar, and Threads, Activity and Chat in the rail.
-  // The arrow keys move between the tabs of one list.
+  // The Now tab, which opens first: where the work is (the five stages), Your turn (every to-do with its
+  // button), what Claude is doing, and the closed stages with their result and focus. The server finds and
+  // keeps the to-dos; only the leader and Claude receive them.
+  function refreshTodos() {
+    if (!can.read_todos) {
+      if (nowTodos === null) return Promise.resolve();
+      nowTodos = null;
+      lastTodos = '';
+      return Promise.resolve(keep(renderNowTab));
+    }
+    return api('/api/todos').then(function (data) {
+      var text = JSON.stringify(data.todos);
+      if (text === lastTodos) return;
+      lastTodos = text;
+      nowTodos = data.todos;
+      keep(renderNowTab);
+    });
+  }
+
+  function renderNowTab() {
+    var panel = document.getElementById('now-tab');
+    if (!nowWf) return;
+    panel.textContent = '';
+    panel.appendChild(whereWeAre(nowWf));
+    if (nowTodos) panel.appendChild(yourTurn(nowTodos));
+    panel.appendChild(claudeIsDoing(nowWf));
+    var closed = nowWf.stages.filter(function (s) { return s.state === 'closed'; });
+    if (closed.length) panel.appendChild(closedStagesCard(closed));
+  }
+
+  function nowCard(id, title) {
+    var card = el('section', 'now-card');
+    card.id = id;
+    var head = el('h2', null, title);
+    head.id = id + '-title';
+    head.tabIndex = -1;
+    card.setAttribute('aria-labelledby', head.id);
+    card.appendChild(head);
+    return card;
+  }
+
+  // Where we are: the current stage and its place, and the five stages; a closed stage is ticked.
+  function whereWeAre(wf) {
+    var current = wf.stages.filter(function (s) { return s.state === 'current'; })[0];
+    var title = wf.closed ? 'Where we are: the review is closed'
+      : current ? 'Where we are: ' + current.name + ' · step ' + (wf.stages.indexOf(current) + 1) + ' of ' + wf.stages.length
+      : 'Where we are: every stage is closed';
+    var card = nowCard('now-where', title);
+    var list = el('ol', 'stage-pills');
+    wf.stages.forEach(function (s) {
+      var item = el('li', s.state, (s.state === 'closed' ? '✓ ' : '') + s.name);
+      item.dataset.stage = s.id;
+      if (s.state === 'current' && !wf.closed) item.setAttribute('aria-current', 'step');
+      list.appendChild(item);
+    });
+    card.appendChild(list);
+    if (wf.warning) card.appendChild(stageWarning(wf.warning));
+    if (wf.closed) {
+      var result = el('p', 'now-result', 'Result: ');
+      result.appendChild(resultLink(wf.closed));
+      result.appendChild(document.createTextNode('. ' + wf.closed.focus));
+      card.appendChild(result);
+    }
+    return card;
+  }
+
+  // Your turn: every to-do, each with its button. With none: "All done."
+  function yourTurn(list) {
+    var card = nowCard('your-turn', list.length ? 'Your turn · ' + list.length : 'Your turn');
+    if (!list.length) {
+      card.appendChild(el('p', 'all-done', 'All done. Nothing is waiting for you.'));
+      return card;
+    }
+    var rows = el('ul', 'todos');
+    list.forEach(function (t) { rows.appendChild(todoRow(t)); });
+    card.appendChild(rows);
+    return card;
+  }
+
+  // One to-do: its text, then its button. A command shows as code, and Copy copies it.
+  function todoRow(t) {
+    var row = el('li', 'todo');
+    row.dataset.todo = t.id;
+    row.dataset.kind = t.kind;
+    var text = el('span', 'todo-text');
+    var code = null;
+    if (t.command) {
+      var at = t.text.indexOf(t.command);
+      code = el('code', null, t.command);
+      if (at < 0) {
+        text.appendChild(document.createTextNode(t.text + ' '));
+        text.appendChild(code);
+      } else {
+        text.appendChild(document.createTextNode(t.text.slice(0, at)));
+        text.appendChild(code);
+        text.appendChild(document.createTextNode(t.text.slice(at + t.command.length)));
+      }
+    } else {
+      text.textContent = t.text;
+    }
+    row.appendChild(text);
+    var status = el('span', 'hint copied');
+    status.setAttribute('role', 'status');
+    var actions = el('span', 'todo-actions');
+    var action = todoAction(t, code, status);
+    if (action) actions.appendChild(action);
+    if (!t.found && can.tick_todo) actions.appendChild(tickButton(t, status));
+    row.appendChild(actions);
+    row.appendChild(status);
+    return row;
+  }
+
+  // The button of a to-do: Open PR, Copy, Go (to the card) or Answer (its link, or the chat with Claude).
+  function todoAction(t, code, status) {
+    if (t.kind === 'command') return copyButton(t.command, code, status, 'todo-go');
+    if (t.kind === 'question') {
+      var go = el('button', 'todo-go', 'Go');
+      go.type = 'button';
+      go.setAttribute('aria-label', 'Go to the first open question card');
+      go.addEventListener('click', function () { goToCard(t.questions[0]); });
+      return go;
+    }
+    var label = t.kind === 'approve' ? 'Open PR' : 'Answer';
+    if (/^https:\/\/\S+$/.test(t.link || '')) {
+      var a = el('a', 'todo-go', label);
+      a.href = t.link;
+      a.rel = 'noopener noreferrer';
+      a.target = '_blank';
+      return a;
+    }
+    if (t.kind !== 'answer' || !can.chat) return null;
+    var answer = el('button', 'todo-go', label);
+    answer.type = 'button';
+    answer.setAttribute('aria-label', 'Answer in the chat with Claude');
+    answer.addEventListener('click', function () {
+      selectTab(document.getElementById('tab-review'));
+      openRail('chat');
+      if (chatParts) chatParts.box.focus();
+    });
+    return answer;
+  }
+
+  // Done: the leader ticks a to-do that Claude added. The tick wakes Claude.
+  function tickButton(t, status) {
+    var done = el('button', null, 'Done');
+    done.type = 'button';
+    done.setAttribute('aria-label', 'Done: ' + t.text);
+    done.addEventListener('click', function () {
+      done.disabled = true;
+      api('/api/todos/' + encodeURIComponent(t.id) + '/tick', {})
+        .then(function () { return refreshTodos(); })
+        .then(function () { document.getElementById('your-turn-title').focus(); })   // the row is gone
+        .catch(function (err) { status.textContent = err.message; done.disabled = false; });
+    });
+    return done;
+  }
+
+  // Claude is doing: Claude's status, and the next step that Claude prepares.
+  function claudeIsDoing(wf) {
+    var card = nowCard('now-doing', 'Claude is doing');
+    var rows = el('ul', 'doing');
+    if (wf.status) {
+      var line = el('li', 'claude-status');
+      statusLine(line, wf.status, false);
+      rows.appendChild(line);
+    }
+    if (wf.preparing) rows.appendChild(el('li', 'claude-status', 'Preparing the next step, ' + wf.next_name + '.'));
+    if (!rows.children.length) rows.appendChild(el('li', 'hint', 'Nothing now. Claude has not said what it is doing.'));
+    card.appendChild(rows);
+    return card;
+  }
+
+  // Closed stages: each one with its date, its result and the line on its focus.
+  function closedStagesCard(closed) {
+    var card = nowCard('now-closed', 'Closed stages');
+    var rows = el('ul', 'closed-stages');
+    closed.forEach(function (s) {
+      var row = el('li');
+      row.dataset.stage = s.id;
+      var head = el('p', 'closed-line', '✓ ' + s.name + ' closed ');
+      head.appendChild(timeOf(s.at));
+      head.appendChild(document.createTextNode(' · Result: '));
+      head.appendChild(resultLink(s));
+      row.appendChild(head);
+      row.appendChild(el('p', 'closed-focus', s.focus));
+      rows.appendChild(row);
+    });
+    card.appendChild(rows);
+    return card;
+  }
+
+  // Tabs: Now, Review, Workflow and Progress in the top bar, and Threads, Activity and Chat in the rail.
+  // The arrow keys move between the tabs of one list. The address keeps the top-bar tab (#review, for
+  // example), so a reload and a shared link open the same tab.
   function tabsOf(tab) {
     return Array.prototype.filter.call(tab.closest('[role=tablist]').querySelectorAll('[role=tab]'),
       function (t) { return !t.hidden; });
@@ -2623,6 +2833,9 @@
       t.tabIndex = on ? 0 : -1;
       document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
     });
+    if (tab.closest('.tabs') && location.hash !== '#' + tab.id.slice(4)) {
+      history.replaceState(null, '', '#' + tab.id.slice(4));
+    }
   }
 
   // A rail tab that this reader may not use is hidden, with its panel.
@@ -2638,6 +2851,8 @@
   }
 
   function setUpTabs() {
+    var first = location.hash.length > 1 && document.getElementById('tab-' + location.hash.slice(1));
+    if (first && first.closest('.tabs')) selectTab(first);
     Array.prototype.forEach.call(document.querySelectorAll('[role=tab]'), function (tab) {
       tab.addEventListener('click', function () { selectTab(tab); });
       tab.addEventListener('keydown', function (e) {
@@ -2671,6 +2886,8 @@
     })(state.blocks);
     lastActivity = '';
     lastWorkflow = '';   // what the reader may do decides the next-step button
+    lastTodos = '';
+    reviewClosed = !!state.closed;
     finalShown = '';
     finalSaved = '';
     finalParts = null;
@@ -2869,6 +3086,7 @@
     .then(refreshFinal)
     .then(refreshChat)
     .then(refreshWorkflow)
+    .then(refreshTodos)
     .then(refreshPictures)
     .then(function () { setInterval(function () {
       sayOpen().catch(function () {});
@@ -2880,6 +3098,7 @@
       refreshFinal().catch(function () {});
       refreshChat().catch(function () {});
       refreshWorkflow().catch(function () {});
+      refreshTodos().catch(function () {});
       refreshPictures().catch(function () {});
     }, POLL_MS); })
     .catch(function (e) { document.getElementById('topic').textContent = e.message; });

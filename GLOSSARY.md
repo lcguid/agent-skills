@@ -161,5 +161,17 @@ One short line in the top bar of the review page: Waiting for you (what the lead
 _Avoid_: Presence, state (the state of a round is something else)
 
 **Progress tab**:
-The third tab of the review page, after Review and Workflow: Claude's status in full, then the timeline, then the ticket list. The status in the top bar opens it.
+The last tab of the review page, after Now, Review and Workflow: Claude's status in full, then the timeline, then the ticket list. The status in the top bar opens it.
 _Avoid_: Dashboard, progress meter (the meter in the top bar counts decided questions)
+
+**Now tab**:
+The tab of the review page that opens first, before Review, Workflow and Progress: where we are (the five stages), Your turn, what Claude is doing, and the closed stages with their result and focus.
+_Avoid_: Home (the Home is one page for every review of a project), dashboard, room
+
+**Your turn**:
+The list of every to-do on the Now tab, each with its button: Open PR, Copy, Go (to the question card) or Answer. With no to-do, it says "All done. Nothing is waiting for you."
+_Avoid_: Inbox, tasks, Waiting for you (that is Claude's status in the top bar)
+
+**To-do**:
+One thing the leader must do. A **found** to-do comes from a fact the server already has: open question cards in the latest round, a command that is ready to type, or a ticket's pull request that waits for the leader's approval; it leaves by itself when its fact changes, and nobody ticks it. An **added** to-do is one that only Claude knows, for example "Answer in the terminal"; Claude adds it with a text, a kind and maybe a link or a command, and clears it; the leader ticks it with Done, which wakes Claude.
+_Avoid_: Task, ticket (a ticket is a GitHub issue), action item

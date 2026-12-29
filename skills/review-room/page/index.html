@@ -18,7 +18,8 @@
   </div>
   <p class="claude-status" id="claude-status" role="status" hidden></p>
   <div class="tabs" role="tablist" aria-label="Views">
-    <button type="button" role="tab" id="tab-review" aria-controls="review-tab" aria-selected="true">Review</button>
+    <button type="button" role="tab" id="tab-now" aria-controls="now-tab" aria-selected="true">Now</button>
+    <button type="button" role="tab" id="tab-review" aria-controls="review-tab" aria-selected="false" tabindex="-1">Review</button>
     <button type="button" role="tab" id="tab-workflow" aria-controls="workflow-tab" aria-selected="false" tabindex="-1">Workflow</button>
     <button type="button" role="tab" id="tab-progress" aria-controls="progress-tab" aria-selected="false" tabindex="-1">Progress</button>
   </div>
@@ -39,7 +40,8 @@
     <div class="notice" id="done-mark" role="status"></div>
   </div>
 </header>
-<div class="workspace" id="review-tab" role="tabpanel" aria-labelledby="tab-review">
+<section class="now-tab" id="now-tab" role="tabpanel" aria-labelledby="tab-now"></section>
+<div class="workspace" id="review-tab" role="tabpanel" aria-labelledby="tab-review" hidden>
   <nav class="outline" id="outline" popover aria-label="Sections and filters">
     <div class="filters" id="filters" role="group" aria-label="Show">
       <button type="button" data-filter="needs" aria-pressed="false"><span class="label">Needs you</span> <span class="count"></span></button>

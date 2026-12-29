@@ -130,6 +130,7 @@
   .rail { display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line); font-size: .9375rem; }
   .centre { min-width: 0; padding: 1.5rem clamp(1rem, 3vw, 2.5rem) 4rem; }
   #doc, .final { max-width: 52rem; margin-inline: auto; }
+  .now-tab { max-width: 55rem; margin: 0 auto; padding: 1.25rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
   .workflow-tab { max-width: 53.75rem; margin: 0 auto; padding: 1.5rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
   .progress-tab { max-width: 64rem; }
   .drawer-left, .drawer-right, .close-rail { display: none; }
@@ -804,6 +805,47 @@
     & .meta { color: var(--muted); font-size: .9375rem; }
     & .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: .875rem; }
   }
+
+  /* The Now tab: cards for where we are, Your turn, what Claude is doing, and the closed stages. Amber marks
+     what waits for the leader, green what is closed, ink blue the current stage. */
+  .now-card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: .875rem 1rem; margin: 0 0 .875rem;
+    & h2 { font-size: 1rem; margin: 0 0 .625rem; }
+    & ul, & ol { list-style: none; margin: 0; padding: 0; }
+    & p { margin: 0; }
+  }
+  .stage-pills {
+    display: flex; flex-wrap: wrap; gap: .375rem;
+    & li { padding: .25rem .625rem; border: 1px solid var(--line-strong); border-radius: 999px; font-size: .8125rem; color: var(--muted); }
+    & li.closed { border-color: var(--done); color: var(--done); }
+    & li.current { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+  }
+  .now-result { margin-top: .625rem !important; overflow-wrap: anywhere; }
+  .todo {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .625rem; margin: .375rem 0; padding: .5rem .625rem;
+    border: 1px solid var(--open); border-radius: 8px; background: var(--open-soft);
+    & .todo-text { flex: 1 1 16rem; overflow-wrap: anywhere; }
+    & code { padding: 0 .25rem; font: .875rem/1.5 var(--mono); }
+    & .todo-actions {
+      display: flex; align-items: center; gap: .375rem; margin-left: auto;
+      & > * { padding: .1875rem .625rem; border-radius: 6px; font-size: .8125rem; line-height: 1.4; }
+    }
+    & .copied { flex-basis: 100%; font-size: .8125rem; &:empty { display: none; } }
+  }
+  .todo-go {
+    display: inline-block; padding: .1875rem .625rem; border: 1px solid var(--open); border-radius: 6px;
+    background: var(--open); color: var(--surface); font-size: .8125rem; font-weight: 700; line-height: 1.4; text-decoration: none;
+    &:hover { border-color: var(--ink); }
+  }
+  .all-done { color: var(--done); font-weight: 700; }
+  .doing li, .closed-stages li { padding: .375rem 0; border-bottom: 1px solid var(--line); &:last-child { border-bottom: 0; } }
+  .doing .claude-status {
+    padding: .375rem 0; border-width: 0 0 1px; border-color: var(--line); border-radius: 0; font-size: 1rem; color: var(--ink);
+    &[data-kind=waiting] { padding-inline: .5rem; border: 1px solid var(--open); border-radius: 8px; }
+    &::before { content: "● "; color: var(--claude); }
+  }
+  .closed-line { overflow-wrap: anywhere; &::first-letter { color: var(--done); } }
+  .closed-focus { color: var(--muted); font-size: .9375rem; }
 }
 
 /* Diagrams: colour by role, from the tokens in base. The text uses the page's font. */
