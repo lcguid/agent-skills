@@ -2591,7 +2591,7 @@ class ReviewPage(unittest.TestCase):
                   " return i && i.complete && i.naturalWidth === 48; })")
         seen = self.page(f"{shots}.map(function (m) {{ var i = m.querySelector('img'), r = m.getBoundingClientRect();"
                          " return [m.querySelector('.mockup-title').textContent, i.getAttribute('alt'),"
-                         " /^\\/mockups\\/[0-9a-f]{32}\\.png$/.test(i.getAttribute('src')), r.top, r.left,"
+                         " /^\\/r\\/csv-export\\/mockups\\/[0-9a-f]{32}\\.png$/.test(i.getAttribute('src')), r.top, r.left,"
                          " m.textContent.indexOf('Open live') >= 0]; })")
         self.assertEqual([s[0] for s in seen], ["Option A", "Option B", "Option C"])
         self.assertEqual([s[1] for s in seen], ["Screenshot of Option A", "Screenshot of Option B", "Screenshot of Option C"])
@@ -2621,7 +2621,7 @@ class ReviewPage(unittest.TestCase):
                  "t('cookie', function () { return document.cookie; });"
                  "t('storage', function () { return localStorage.length; });"
                  "r.referrer = document.referrer; r.origin = self.origin;"
-                 f"fetch('/api/state?t={self.leader}').then(function (x) {{ return x.text(); }})"
+                 f"fetch('/r/csv-export/api/state?t={self.leader}').then(function (x) {{ return x.text(); }})"
                  ".then(function (x) { r.fetch = 'read: ' + x.slice(0, 60); }, function () { r.fetch = 'blocked'; })"
                  ".then(function () { parent.postMessage(r, '*'); });"
                  "</script>")
@@ -2636,7 +2636,7 @@ class ReviewPage(unittest.TestCase):
                           " src: document.querySelector('dialog[open] iframe').getAttribute('src'),"
                           " title: document.querySelector('dialog[open] iframe').getAttribute('title') }")
         self.assertEqual(frame["sandbox"], "allow-scripts")
-        self.assertRegex(frame["src"], r"^/mockups/[0-9a-f]{32}$")   # its own route, with no link
+        self.assertRegex(frame["src"], r"^/r/csv-export/mockups/[0-9a-f]{32}$")   # its own route in its review, with no link
         self.assertEqual(frame["title"], "The probe")
         probe_seen = self.wait("window.probe")
         self.assertEqual(probe_seen["origin"], "null")   # an opaque origin, not the page's

@@ -62,13 +62,33 @@ It prints `{"review": "<folder>", "leader_token": "<token>", "claude_token": "<t
 
 ### 2. Serve the page
 
+One server serves every review of a project on one port. The Home is at `/`: it lists each review of the project, with a link into it. Each review is under `/r/<review folder>/`, for example `/r/csv-export/`, and keeps its own secret links and its own data folder.
+
 Run the server in the background, so the session stays free:
 
 ```bash
-python3 "$RR" serve --review "$REVIEW" --port 0
+python3 "$RR" serve --review "$REVIEW" --port 8790
 ```
 
-Its first line is `ready <url>`; its second is `leader <url>/?t=<token>` — the leader link. Give the leader link to the user. It is a secret: anyone who has it can act as the leader. To reach the page from another computer, the user opens an SSH tunnel to the port in `<url>`.
+It prints three lines:
+
+- `ready <url>` — the review's address, for example `http://127.0.0.1:8790/r/csv-export`.
+- `leader <url>/?t=<token>` — the leader link of this review.
+- `home <server>/?t=<token>` — the Home link of the project. The server makes it on its first start and keeps it in `project.json` in the project folder, readable only by the user.
+
+Give the Home link to the user the first time, and the review's leader link for each new review. Both are secrets: anyone who has one acts as the leader. The Home link opens only the Home; each review link opens only its own review. An invited person's link never opens the Home. To reach the pages from another computer, the user opens one SSH tunnel to the port in `<url>`.
+
+- If the project's server runs already, `serve` starts no second server. It prints the same three lines for this review and exits at once. So run `serve` for each new review; it never hurts.
+- `serve --project <name>` starts the project's server without naming a review; its `leader` line is then the Home link.
+- Every other command finds the project's server itself. If none runs, the command says so: run `serve` again.
+- A review that the server finds in the project folder is served at once, also one that `new` made after the server started.
+
+#### Reviews from before the Home (migration)
+
+Reviews made before the Home keep their folders, their data and their tokens. Nothing moves. For example, the old leader link `http://127.0.0.1:8792/?t=<token>` works on the project's server as `<server>/?t=<token>`: the server sends it on to `/r/<review folder>/?t=<token>`.
+
+- While the old server of a review still runs, it alone serves that review. The Home links to it, the project's server refuses the review with a message that names the old server, and your commands still go to the old server. So two servers never write the same review.
+- To move a review to the project's server, the user stops its old server. Never stop it yourself without the user's yes. The project's server then serves the review within a few seconds, and your commands follow.
 
 ### 3. Invite people
 

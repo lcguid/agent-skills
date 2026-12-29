@@ -780,6 +780,24 @@
     & dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; }
     & .late { margin-left: .375rem; font-weight: 700; color: var(--open); }
   }
+
+  /* The Home: the project's page. One column of cards under the top bar; each review is one line. */
+  body.home { min-height: 100dvh; }
+  .home-main { max-width: 52rem; margin: 0 auto; padding: 1.5rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
+  .home-card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 1rem var(--pad);
+    & h2 { font-size: 1.125rem; margin: 0 0 .5rem; }
+    & .hint:empty { display: none; }
+  }
+  .review-list { list-style: none; margin: 0; padding: 0; }
+  .review-line {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1rem; padding: .625rem 0;
+    border-top: 1px solid var(--line);
+    &:first-child { border-top: 0; }
+    & a { font-weight: 700; }
+    & .meta { color: var(--muted); font-size: .9375rem; }
+    & .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: .875rem; }
+  }
 }
 
 /* Diagrams: colour by role, from the tokens in base. The text uses the page's font. */
