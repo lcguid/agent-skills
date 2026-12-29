@@ -2174,6 +2174,65 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!{self.claude_status()}.hidden")
         self.assertEqual(self.page("document.title"), "CSV export · demo")
 
+    # The tab marker: changes that arrive while the tab is in the background count in the title, and the icon
+    # gets a green dot. The tests set the page's visibility state as a browser does when the reader changes tabs.
+
+    HIDE_TAB = ("Object.defineProperty(document, 'hidden', {configurable: true, get: function () { return true; }});"
+                " Object.defineProperty(document, 'visibilityState', {configurable: true, get: function () { return 'hidden'; }});"
+                " document.dispatchEvent(new Event('visibilitychange')); true")
+    SHOW_TAB = ("delete document.hidden; delete document.visibilityState;"
+                " document.dispatchEvent(new Event('visibilitychange')); true")
+    ICON = "document.querySelector('link[rel=icon]').getAttribute('href')"
+
+    def test_changes_received_while_the_tab_is_hidden_count_in_the_title_and_dot_the_icon_until_the_reader_looks(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.post(f"/api/asks?t={self.leader}", {"block": "us-2", "text": "Why invite people?"})
+        self.wait("threadText('us-1').indexOf('Which browser?') >= 0 && threadText('us-2').indexOf('Why invite') >= 0")
+        self.wait("document.title === 'CSV export · demo'")
+        self.page(self.HIDE_TAB)
+        comment = [c for c in self.comments() if c.get("kind") != "ask"][0]
+        run("reply", "--review", self.review, "--comment", comment["id"], "--text", "Any current browser.", env=self.env)
+        self.wait("document.title === '(1 new) CSV export · demo'")
+        self.assertEqual(self.page(self.ICON), "/icon-new.svg")
+        ask = [c for c in self.comments() if c.get("kind") == "ask"][0]
+        run("clarify", "--review", self.review, "--ask", ask["id"], "--text", "To share the review.", env=self.env)
+        self.wait("document.title === '(2 new) CSV export · demo'")
+        self.publish_round_two()
+        self.wait("document.title === '(3 new) CSV export · demo'")
+        self.page(self.SHOW_TAB)
+        self.wait("document.title === 'CSV export · demo'")
+        self.assertEqual(self.page(self.ICON), "/icon.svg")
+
+    def test_a_ticket_done_while_the_tab_is_hidden_counts_as_new(self):
+        self.live_tickets()
+        self.page(self.HIDE_TAB)
+        self.live_tickets(merge_11=True)
+        self.wait("document.title === '(1 new) CSV export · demo'")
+        self.assertEqual(self.page(self.ICON), "/icon-new.svg")
+
+    def test_a_change_received_while_the_reader_looks_at_the_tab_does_not_count(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait("threadText('us-1').indexOf('Which browser?') >= 0")
+        run("reply", "--review", self.review, "--comment", self.comments()[0]["id"], "--text", "Any.", env=self.env)
+        self.wait("threadText('us-1').indexOf('Any.') >= 0")
+        self.page(self.HIDE_TAB)
+        self.page(self.SHOW_TAB)
+        self.assertEqual(self.page("document.title"), "CSV export · demo")
+        self.assertEqual(self.page(self.ICON), "/icon.svg")
+
+    def test_waiting_for_the_leader_wins_over_the_count_and_the_dot(self):
+        self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
+        self.wait("threadText('us-1').indexOf('Which browser?') >= 0")
+        self.page(self.HIDE_TAB)
+        run("status", "--review", self.review, "--waiting", "Approve PR #61", env=self.env)
+        run("reply", "--review", self.review, "--comment", self.comments()[0]["id"], "--text", "Any.", env=self.env)
+        self.wait("threadText('us-1').indexOf('Any.') >= 0")
+        self.wait("document.title === '● Waiting · CSV export · demo'")
+        self.assertEqual(self.page(self.ICON), "/icon.svg")
+        run("status", "--review", self.review, "--clear", env=self.env)
+        self.wait("document.title === '(1 new) CSV export · demo'")   # the count kept going under the marker
+        self.assertEqual(self.page(self.ICON), "/icon-new.svg")
+
     def test_the_header_shows_the_project_next_to_the_round_and_the_tab_has_the_icon(self):
         self.assertIn("demo · Round 1", self.page("document.getElementById('meta').textContent"))
         self.assertEqual(self.page("document.querySelector('link[rel=icon]').getAttribute('href')"), "/icon.svg")

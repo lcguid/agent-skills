@@ -209,6 +209,21 @@ class ReviewServer(unittest.TestCase):
         page = self.get(f"/?t={self.leader}")[1].split("<body>")[0]
         self.assertIn('<link rel="icon" href="/icon.svg" type="image/svg+xml">', page)
 
+    def test_the_server_serves_the_tab_icon_with_a_green_dot_from_its_own_files(self):
+        with urllib.request.urlopen(f"{self.base}/icon-new.svg", timeout=10) as r:   # no link: it holds no review data
+            self.assertEqual(r.status, 200)
+            self.assertEqual(r.headers.get("Content-Type"), "image/svg+xml")
+            self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertIn("default-src 'none'", r.headers.get("Content-Security-Policy", ""))   # no script, no fetch
+            icon = r.read().decode()
+        with urllib.request.urlopen(f"{self.base}/icon.svg", timeout=10) as r:
+            plain = r.read().decode()
+        self.assertIn('class="dot"', icon)
+        self.assertNotIn('class="dot"', plain)
+        self.assertIn("prefers-color-scheme: dark", icon)
+        self.assertNotIn("<script", icon)
+        self.assertNotRegex(icon.replace('xmlns="http://www.w3.org/2000/svg"', ""), r"https?:|//")   # no external request
+
     def test_a_wrong_or_missing_link_is_refused(self):
         self.assertEqual(self.get("/?t=not-a-token")[0], 403)
         self.assertEqual(self.get("/")[0], 403)
