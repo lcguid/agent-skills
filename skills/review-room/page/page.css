@@ -805,11 +805,9 @@
     & .meta { color: var(--muted); font-size: .9375rem; }
     & .hint { flex-basis: 100%; margin: 0; color: var(--muted); font-size: .875rem; }
   }
-}
 
-/* The Now tab: cards for where we are, Your turn, what Claude is doing, and the closed stages. Amber marks
-   what waits for the leader, green what is closed, ink blue the current stage. */
-@layer components {
+  /* The Now tab: cards for where we are, Your turn, what Claude is doing, and the closed stages. Amber marks
+     what waits for the leader, green what is closed, ink blue the current stage. */
   .now-card {
     background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: .875rem 1rem; margin: 0 0 .875rem;
     & h2 { font-size: 1rem; margin: 0 0 .625rem; }
