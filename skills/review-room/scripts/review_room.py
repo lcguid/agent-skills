@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
 import mockups  # noqa: E402
 import spec_issue  # noqa: E402
+import stages  # noqa: E402
 import tickets  # noqa: E402
 import workflow  # noqa: E402
 
@@ -95,25 +96,30 @@ PERMISSIONS = {
     "attach_diagram": ({"claude"}, "Only Claude adds a diagram to a question card."),
     "publish_mockup": ({"claude"}, "Only Claude publishes a mockup on a question card."),
     "dismiss_show_me": ({"leader"}, "Only the leader dismisses a Show me request."),
+    "close_stage": ({"claude"}, "Only Claude closes a stage, with its result. The leader can reopen it."),
+    "close_review": ({"claude"}, "Only Claude closes a review, with its result. The leader can reopen it."),
+    "reopen": ({"leader", "claude"}, "Only the leader and Claude reopen a closed stage or a closed review."),
 }
 # The writes that the state of the latest round limits, on top of the table above. One rule for all
 # of them: an open round takes them from every role the table allows; in the states below, only from
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
-# An ask and a Show me request are the leader's, so closed comments do not stop them; a submitted round
-# and a finished review do.
+# An ask and a Show me request are the leader's, so closed comments do not stop them; a submitted round,
+# a finished review and a closed review do.
 ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask", "show_me"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
     "submitted": (set(), "Round {n} is submitted. You can write again when Claude publishes the next round."),
     "finished": (set(), "The review is finished, and its result is a spec issue. You can still read the page."),
+    "review_closed": (set(), "The review is closed. You can still read the page."),
 }
 COMMENT_STATES = ("open", "closed")
 LEFT_OUT_STATES = ("open", "added", "dismissed")   # a left-out point is undecided, in the final input, or not
 # The roles that read every comment of a blind round. Every other role reads only what it wrote there.
 SEES_BLIND_ROUNDS = {"leader", "claude"}
 # The roles whose chat message adds a line to the event log, so it wakes the Claude session.
-# Claude's own answer wakes nobody.
+# Claude's own answer wakes nobody. A reopen of a stage or of the review wakes Claude the same way.
 CHAT_WAKES = {"leader"}
+REOPEN_WAKES = {"leader"}
 # The page files that the server sends without a link: code, the rating scales, styles and the bundled reading font
 # (Atkinson Hyperlegible Next, SIL Open Font License; the licence is fonts/OFL.txt next to the files).
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
@@ -379,10 +385,17 @@ def may(person, action, round_):
 
 
 def write_state(round_):
-    """open, closed, submitted or finished: the state that decides who writes in the round."""
+    """open, closed, submitted, finished or review_closed: the state that decides who writes in the round."""
     if round_.get("finished"):
         return "finished"
+    if round_.get("review_closed"):
+        return "review_closed"
     return "submitted" if round_.get("submitted") else round_.get("comments", "open")
+
+
+def writing_round(state):
+    """The latest round as the permission rules see it: with "review_closed" while the review is closed."""
+    return {**latest_round(state), "review_closed": bool(state.get("closed"))}
 
 
 def round_state(round_):
@@ -713,10 +726,12 @@ def finished_view(state):
 
 
 def ended_problem(state):
-    """Why the review takes no new round or submit, or None. A 409 problem."""
+    """Why the review takes no new round or submit, or None: it is finished or closed. A 409 problem."""
     finished = finished_view(state)
     if finished:
         return f"The review is finished. Its result is the spec issue {finished['url']}."
+    if state.get("closed"):
+        return f"The review is closed. Its result is {state['closed']['result']}. A reopen opens it again."
     return None
 
 
@@ -729,9 +744,16 @@ def tickets_page(state):
     return tickets.view(state.get("tickets"), state.get("estimates"), now())
 
 
+def closed_stages(state):
+    return state.setdefault("stages", {})
+
+
 def workflow_page(state):
-    """The workflow bar and the Workflow tab: the step, the tickets, the end of the review, and Claude's status."""
-    return {**workflow.view(workflow_of(state)), "tickets": tickets_page(state),
+    """The workflow bar and the Workflow tab: the step, the stages, the tickets, the end of the review, and
+    Claude's status."""
+    flow = workflow_of(state)
+    return {**workflow.view(flow), "stages": stages.view(closed_stages(state), flow["step"]),
+            "closed": state.get("closed"), "tickets": tickets_page(state),
             "finished": finished_view(state), "status": state.get("status")}
 
 
@@ -842,7 +864,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         if action in ROUND_WRITES and state is None:
             raise ValueError(f"{action!r} needs the review state")
-        message = refusal(person, action, latest_round(state) if state else {})
+        message = refusal(person, action, writing_round(state) if state else {})
         if message is None:
             return True
         self.send(403, message)
@@ -878,6 +900,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             latest = latest_round(state)
+            writing = writing_round(state)
             return self.send(200, json.dumps({"topic": state["topic"], "project": project_of(self.review, state),
                                               **round_state(latest),
                                               "blocks": with_drawings(latest["blocks"], "d-"),
@@ -888,7 +911,8 @@ class Handler(BaseHTTPRequestHandler):
                                               "done": is_done(person, latest),
                                               "by": link_id(person),
                                               "finished": bool(state.get("finished")),
-                                              "can": sorted(a for a in PERMISSIONS if may(person, a, latest)),
+                                              "closed": state.get("closed"),
+                                              "can": sorted(a for a in PERMISSIONS if may(person, a, writing)),
                                               **({"next_round": next_round_state(latest)}
                                                  if may(person, "keep_state", latest) else {})}),
                              "application/json")
@@ -1064,6 +1088,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.finish_review(person, payload)
         if url.path == "/api/workflow/stop":
             return self.stop_waiting(person, payload)
+        if url.path == "/api/stages/close":
+            return self.close_stage(person, payload)
+        if url.path == "/api/stages/reopen":
+            return self.reopen_stage(person, payload)
+        if url.path == "/api/review/close":
+            return self.close_review(person, payload)
+        if url.path == "/api/review/reopen":
+            return self.reopen_review(person)
         match = re.fullmatch(r"/api/chat/([^/]+)/apply", url.path)
         if match:
             return self.apply_proposal(person, unquote(match.group(1)))
@@ -1181,6 +1213,9 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             state = load(self.review)
             flow = workflow_of(state)
+            problem = stages.closed_step_problem(closed_stages(state), payload["step"])
+            if problem:
+                return self.send(409, problem)
             if payload["step"] != flow["step"]:
                 flow.update(preparing=False, ready=None)
             flow.update(step=payload["step"],
@@ -1188,6 +1223,85 @@ class Handler(BaseHTTPRequestHandler):
                                    for line in payload.get("checklist", [])])
             save(self.review, state)
         return self.send(200, json.dumps(workflow.view(flow)), "application/json")
+
+    def close_stage(self, person, payload):
+        """Claude closes a stage with its result and a focus line; a closed stage may close again with a new
+        result. When the current stage closes, the next open stage becomes current. When the last open stage
+        closes, the review closes with the same result."""
+        if not self.allowed(person, "close_stage"):
+            return None
+        problem = stages.stage_problem(payload.get("stage")) or stages.close_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            closed = closed_stages(state)
+            closed[payload["stage"]] = stages.record(payload, now())
+            flow = workflow_of(state)
+            step = stages.after_close(closed, flow["step"])
+            if step != flow["step"]:   # as a new step from the workflow command; a command ready for it stays
+                flow.update(step=step, checklist=[], preparing=False,
+                            ready=flow["ready"] if (flow["ready"] or {}).get("step") == step else None)
+            if stages.all_closed(closed) and not state.get("closed"):
+                state["closed"] = {**closed[payload["stage"]], "stage": payload["stage"]}
+            save(self.review, state)
+            shown = workflow_page(state)
+        return self.send(200, json.dumps(shown), "application/json")
+
+    def reopen_stage(self, person, payload):
+        """Claude or the leader reopens a closed stage, and a closed review opens again."""
+        if not self.allowed(person, "reopen"):
+            return None
+        stage = payload.get("stage")
+        problem = stages.stage_problem(stage)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            if stage not in closed_stages(state):
+                return self.send(409, f"The stage {stage} is not closed.")
+            shown = self.reopen(person, state, stage)
+        return self.send(200, json.dumps(shown), "application/json")
+
+    def close_review(self, person, payload):
+        """Claude closes the review with its result and a focus line. Everyone still reads it; nobody writes."""
+        if not self.allowed(person, "close_review"):
+            return None
+        problem = stages.close_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            state["closed"] = {**stages.record(payload, now()), "stage": None}
+            save(self.review, state)
+            shown = workflow_page(state)
+        return self.send(200, json.dumps(shown), "application/json")
+
+    def reopen_review(self, person):
+        """Claude or the leader reopens a closed review. When the close of a stage closed it, that stage
+        opens again too."""
+        if not self.allowed(person, "reopen"):
+            return None
+        with LOCK:
+            state = load(self.review)
+            if not state.get("closed"):
+                return self.send(409, "The review is not closed.")
+            shown = self.reopen(person, state, state["closed"]["stage"])
+        return self.send(200, json.dumps(shown), "application/json")
+
+    def reopen(self, person, state, stage):
+        """Open the stage (None: no stage) and the review; the leader's reopen adds a line to the event log,
+        so it wakes Claude. Call it under LOCK; return the workflow page."""
+        closed = closed_stages(state)
+        closed.pop(stage, None)
+        flow = workflow_of(state)
+        if stage and stages.current(closed, flow["step"]) is None:   # every other stage is closed too
+            flow.update(step=stages.STEP_OF[stage], checklist=[], preparing=False, ready=None)
+        state.pop("closed", None)
+        save(self.review, state)
+        if person["role"] in REOPEN_WAKES:
+            append_event(self.review, {"type": "reopen", "stage": stage})
+        return workflow_page(state)
 
     def prepare_step(self, person, payload):
         """The leader asks Claude to prepare the next step: a line in the event log wakes Claude, and the
@@ -2105,6 +2219,26 @@ def cmd_finish(args):
     call(args.review, "claude", "/api/workflow")
 
 
+def cmd_stage(args):
+    """Close a stage with its result and focus, reopen a stage, close or reopen the review; then print the
+    stages and the close of the review as JSON."""
+    closing = args.close or args.close_review
+    if bool(closing) != (args.result is not None and args.focus is not None):
+        sys.exit("Give --result and --focus with --close or --close-review, and only then, for example: "
+                 "--close grill --result lcguid/agent-skills#86 --focus \"The design of the stages.\"")
+    if args.close:
+        request(args.review, "claude", "/api/stages/close",
+                {"stage": args.close, "result": args.result, "focus": args.focus})
+    elif args.close_review:
+        request(args.review, "claude", "/api/review/close", {"result": args.result, "focus": args.focus})
+    elif args.reopen:
+        request(args.review, "claude", "/api/stages/reopen", {"stage": args.reopen})
+    elif args.reopen_review:
+        request(args.review, "claude", "/api/review/reopen", {})
+    shown = json.loads(request(args.review, "claude", "/api/workflow"))
+    print(json.dumps({"stages": shown["stages"], "closed": shown["closed"]}, ensure_ascii=False))
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -2277,8 +2411,19 @@ def main(argv=None):
     p.add_argument("--title", required=True, help="the title of the spec issue")
     p.add_argument("--body-file", required=True, help="Markdown file: the spec, in the /to-spec layout")
     p.set_defaults(func=cmd_finish)
-    p = sub.add_parser("wait", help="wait for the leader's next submit, ask, Show me, chat message or \"Prepare the next "
-                                    "step\" and print it (Claude's command)")
+    p = sub.add_parser("stage", help="close a stage with its result, reopen it, or close or reopen the review; "
+                                     "print the stages as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--close", choices=stages.STAGE_IDS, help="close this stage; give --result and --focus")
+    action.add_argument("--reopen", choices=stages.STAGE_IDS, help="reopen this closed stage")
+    action.add_argument("--close-review", action="store_true", help="close the whole review; give --result and --focus")
+    action.add_argument("--reopen-review", action="store_true", help="reopen the closed review")
+    p.add_argument("--result", help="the result: an https:// link, or an issue as owner/name#number")
+    p.add_argument("--focus", help="one line: what the stage was about")
+    p.set_defaults(func=cmd_stage)
+    p = sub.add_parser("wait", help="wait for the leader's next submit, ask, Show me, chat message, \"Prepare the next "
+                                    "step\" or reopen and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")
