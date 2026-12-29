@@ -71,7 +71,7 @@
   // What the page shares with the Home: common.js, which loads first.
   var common = window.REVIEW_ROOM_COMMON;
   var SVG_NS = common.SVG_NS, el = common.el, buildDrawing = common.buildDrawing, copyButton = common.copyButton,
-      resultLink = common.resultLink, stageWarning = common.stageWarning, githubLink = common.githubLink,
+      resultLink = common.resultLink, httpsLink = common.httpsLink, todoText = common.todoText, stageWarning = common.stageWarning, githubLink = common.githubLink,
       when = common.when, timeOf = common.timeOf, drawTimeline = common.drawTimeline;
 
   function api(path, payload) {
@@ -2452,12 +2452,7 @@
     box.appendChild(head);
     box.appendChild(document.createTextNode(': '));
     // The server allows only an https link; the page checks it again and shows any other as plain text.
-    if (!/^https:\/\/\S+$/.test(status.link || '')) return box.appendChild(el('span', null, status.text));
-    var a = el('a', null, status.text);
-    a.href = status.link;
-    a.rel = 'noopener noreferrer';
-    a.target = '_blank';
-    box.appendChild(a);
+    box.appendChild(httpsLink(status.link, status.text));
   }
 
   function refreshWorkflow() {
@@ -2562,22 +2557,7 @@
     var row = el('li', 'todo');
     row.dataset.todo = t.id;
     row.dataset.kind = t.kind;
-    var text = el('span', 'todo-text');
-    var code = null;
-    if (t.command) {
-      var at = t.text.indexOf(t.command);
-      code = el('code', null, t.command);
-      if (at < 0) {
-        text.appendChild(document.createTextNode(t.text + ' '));
-        text.appendChild(code);
-      } else {
-        text.appendChild(document.createTextNode(t.text.slice(0, at)));
-        text.appendChild(code);
-        text.appendChild(document.createTextNode(t.text.slice(at + t.command.length)));
-      }
-    } else {
-      text.textContent = t.text;
-    }
+    var parts = todoText(t), text = parts.text, code = parts.code;
     row.appendChild(text);
     var status = el('span', 'hint copied');
     status.setAttribute('role', 'status');
@@ -2601,13 +2581,7 @@
       return go;
     }
     var label = t.kind === 'approve' ? 'Open PR' : 'Answer';
-    if (/^https:\/\/\S+$/.test(t.link || '')) {
-      var a = el('a', 'todo-go', label);
-      a.href = t.link;
-      a.rel = 'noopener noreferrer';
-      a.target = '_blank';
-      return a;
-    }
+    if (/^https:\/\/\S+$/.test(t.link || '')) return httpsLink(t.link, label, 'todo-go');
     if (t.kind !== 'answer' || !can.chat) return null;
     var answer = el('button', 'todo-go', label);
     answer.type = 'button';

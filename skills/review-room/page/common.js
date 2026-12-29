@@ -56,12 +56,34 @@
   // The result of a closed stage or review: a link that the server checked. The page checks it again:
   // only an https link opens, in a new tab.
   function resultLink(close) {
-    if (!/^https:\/\/\S+$/.test(close.url || '')) return el('span', null, close.result);
-    var a = el('a', null, close.result);
-    a.href = close.url;
+    return httpsLink(close.url, close.result);
+  }
+
+  // A link that the server checked, checked again: an https link opens in a new tab, with no referrer and no
+  // opener. Any other address shows as plain text.
+  function httpsLink(href, text, cls) {
+    if (!/^https:\/\/\S+$/.test(href || '')) return el('span', cls || null, text);
+    var a = el('a', cls || null, text);
+    a.href = href;
     a.rel = 'noopener noreferrer';
     a.target = '_blank';
     return a;
+  }
+
+  // The text of a to-do: its command, when it has one, shows as code inside the text, and Copy copies it.
+  // Returns the text element and the code element (or null).
+  function todoText(t) {
+    var text = el('span', 'todo-text');
+    if (!t.command) {
+      text.appendChild(document.createTextNode(t.text));
+      return { text: text, code: null };
+    }
+    var code = el('code', null, t.command);
+    var at = t.text.indexOf(t.command);
+    text.appendChild(document.createTextNode(at < 0 ? t.text + ' ' : t.text.slice(0, at)));
+    text.appendChild(code);
+    if (at >= 0) text.appendChild(document.createTextNode(t.text.slice(at + t.command.length)));
+    return { text: text, code: code };
   }
 
   // The GitHub check's warning (wf.warning): GitHub shows that the work is past the current stage, for
@@ -79,11 +101,7 @@
   // A link to GitHub that the server built. The page checks it again: only an https link to github.com.
   function githubLink(href, text) {
     if (!/^https:\/\/github\.com\/[A-Za-z0-9._\/-]+$/.test(href)) return el('span', null, text);
-    var a = el('a', null, text);
-    a.href = href;
-    a.rel = 'noopener noreferrer';
-    a.target = '_blank';
-    return a;
+    return httpsLink(href, text);
   }
 
   function when(at) {
@@ -221,6 +239,7 @@
 
   window.REVIEW_ROOM_COMMON = {
     SVG_NS: SVG_NS, el: el, buildDrawing: buildDrawing, copyButton: copyButton, resultLink: resultLink,
+    httpsLink: httpsLink, todoText: todoText,
     stageWarning: stageWarning, githubLink: githubLink, when: when, timeOf: timeOf, drawTimeline: drawTimeline
   };
 })();
