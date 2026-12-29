@@ -884,13 +884,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
-        query = parse_qs(url.query)
-        if url.path.startswith("/mockups/"):
-            return self.send_mockup(url)
         if url.path in STATIC:   # page code and styles hold no review data
             name, ctype, *policy = STATIC[url.path]
             with open(os.path.join(PAGE_DIR, name), "rb") as f:
                 return self.send(200, f.read(), ctype, *policy)
+        return self.get_review(url)
+
+    def get_review(self, url):
+        """A GET inside the review: its page, its data and its mockups. url.path is the path in the review."""
+        query = parse_qs(url.query)
+        if url.path.startswith("/mockups/"):
+            return self.send_mockup(url)
         person = self.person(query)
         if person is None:
             return self.send(403, "This link is not valid.")
@@ -997,7 +1001,10 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, data, ctype, policy)
 
     def do_POST(self):
-        url = urlparse(self.path)
+        return self.post_review(urlparse(self.path))
+
+    def post_review(self, url):
+        """A POST inside the review. url.path is the path in the review."""
         person = self.person(parse_qs(url.query))
         if person is None:
             return self.send(403, "This link is not valid.")
