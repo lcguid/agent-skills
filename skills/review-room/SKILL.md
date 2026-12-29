@@ -642,7 +642,7 @@ python3 "$RR" stage --review "$REVIEW"
 
 - `--result` is one `https://` link, or an issue as `owner/name#number`; the server makes the link of an issue. `--focus` is one line of at most 300 characters: what the stage was about.
 - Close a closed stage again to correct its result or focus.
-- When the current stage closes, the next open stage becomes current, and the workflow step moves with it. Its checklist starts empty; a command that you said is ready for that step stays.
+- When the current stage closes, the next open stage becomes current, and the workflow step moves with it, as with a new `step` in the `workflow` command: the checklist starts empty, and the ready command ends. Say again with `workflow --ready` what the leader types next.
 - Your own reopen wakes nobody. Without options, the command prints the stages as JSON.
 
 **The review closes when its last open stage closes**, with that stage's result and focus. You can also close it yourself, for example when the review's topic ends early:
@@ -654,7 +654,7 @@ python3 "$RR" stage --review "$REVIEW" --reopen-review
 
 A closed review shows a Closed banner on the Review tab, with the result link and the focus. Nobody comments, replies, picks, votes, asks or submits, and you cannot publish a round. Everybody still reads everything. The chat and the workflow stay open.
 
-**The leader can reopen** a closed stage (Reopen on the Workflow tab) or the closed review (Reopen on the banner). That opens the review again, and the wait command prints a line such as `{"n": 9, "type": "reopen", "stage": "spec", "at": "..."}`. `stage` is `null` when the leader reopened a review that you closed yourself; when the close of a stage closed the review, the banner's Reopen reopens that stage too. Ask the leader in the chat what to change, then do the work of the stage again and close it with the new result.
+**The leader can reopen** a closed stage (Reopen on the Workflow tab) or the closed review (Reopen on the banner). That opens the review again, and the wait command prints a line such as `{"n": 9, "type": "reopen", "stage": "spec", "at": "..."}`. `stage` is `null` when the leader reopened a review that you closed yourself. When the close of a stage closed the review, the banner's Reopen reopens that stage too. A reopen of any stage opens a closed review again, also one that you closed yourself. Ask the leader in the chat what to change, then do the work of the stage again and close it with the new result.
 
 The data, for code that reads it (`GET /api/workflow`; `GET /api/state` has `closed` too):
 

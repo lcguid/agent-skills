@@ -3688,6 +3688,29 @@ class ReviewServer(unittest.TestCase):
         self.assertIsNone(self.state(self.leader)["closed"])
         self.assertEqual(self.stages()[-1]["state"], "current")
 
+    def test_a_second_close_of_the_last_stage_corrects_the_banner_too(self):
+        self.publish_stories()
+        self.close_every_stage()
+        self.close_stage("merge", "lcguid/agent-skills#96", "The fix merged.")
+        closed = self.state(self.leader)["closed"]
+        self.assertEqual((closed["result"], closed["focus"], closed["stage"]),
+                         ("lcguid/agent-skills#96", "The fix merged.", "merge"))
+
+    def test_claude_closes_a_review_that_its_last_stage_closed_and_the_reopen_still_opens_that_stage(self):
+        self.publish_stories()
+        self.close_every_stage()
+        self.close_review("lcguid/agent-skills#86", "Spec #86 holds it all.")
+        self.assertEqual(self.state(self.leader)["closed"]["stage"], "merge")
+        self.reopen_review()
+        self.assertEqual(self.states_of(self.stages())[-1], ("merge", "current"))
+        self.assertEqual(self.set_workflow("review")[0], 200)
+
+    def test_a_close_that_moves_the_step_ends_the_command_ready_for_the_step_before(self):
+        self.ready("/to-spec")
+        self.close_stage("grill")
+        flow = self.workflow()
+        self.assertEqual((flow["step"], flow["ready"], flow["preparing"], flow["checklist"]), ("spec", None, False, []))
+
     def test_the_stage_permissions_are_in_the_can_list(self):
         ana = self.invite("Ana")
         self.assertTrue({"close_stage", "close_review", "reopen"} <= set(self.state(self.claude)["can"]))

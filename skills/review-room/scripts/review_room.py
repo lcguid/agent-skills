@@ -1216,10 +1216,8 @@ class Handler(BaseHTTPRequestHandler):
             problem = stages.closed_step_problem(closed_stages(state), payload["step"])
             if problem:
                 return self.send(409, problem)
-            if payload["step"] != flow["step"]:
-                flow.update(preparing=False, ready=None)
-            flow.update(step=payload["step"],
-                        checklist=[{"text": line["text"].strip(), "done": line["done"]}
+            workflow.move(flow, payload["step"])
+            flow.update(checklist=[{"text": line["text"].strip(), "done": line["done"]}
                                    for line in payload.get("checklist", [])])
             save(self.review, state)
         return self.send(200, json.dumps(workflow.view(flow)), "application/json")
@@ -1238,12 +1236,10 @@ class Handler(BaseHTTPRequestHandler):
             closed = closed_stages(state)
             closed[payload["stage"]] = stages.record(payload, now())
             flow = workflow_of(state)
-            step = stages.after_close(closed, flow["step"])
-            if step != flow["step"]:   # as a new step from the workflow command; a command ready for it stays
-                flow.update(step=step, checklist=[], preparing=False,
-                            ready=flow["ready"] if (flow["ready"] or {}).get("step") == step else None)
-            if stages.all_closed(closed) and not state.get("closed"):
-                state["closed"] = {**closed[payload["stage"]], "stage": payload["stage"]}
+            workflow.move(flow, stages.after_close(closed, flow["step"]))
+            review = state.get("closed")
+            if stages.all_closed(closed) and (review is None or review["stage"] == payload["stage"]):
+                state["closed"] = {**closed[payload["stage"]], "stage": payload["stage"]}   # a second close corrects it
             save(self.review, state)
             shown = workflow_page(state)
         return self.send(200, json.dumps(shown), "application/json")
@@ -1272,7 +1268,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, problem)
         with LOCK:
             state = load(self.review)
-            state["closed"] = {**stages.record(payload, now()), "stage": None}
+            # A review that the close of a stage closed keeps that stage, so a reopen opens the stage again.
+            state["closed"] = {**stages.record(payload, now()), "stage": (state.get("closed") or {}).get("stage")}
             save(self.review, state)
             shown = workflow_page(state)
         return self.send(200, json.dumps(shown), "application/json")
@@ -1296,7 +1293,7 @@ class Handler(BaseHTTPRequestHandler):
         closed.pop(stage, None)
         flow = workflow_of(state)
         if stage and stages.current(closed, flow["step"]) is None:   # every other stage is closed too
-            flow.update(step=stages.STEP_OF[stage], checklist=[], preparing=False, ready=None)
+            workflow.move(flow, stages.STEP_OF[stage])
         state.pop("closed", None)
         save(self.review, state)
         if person["role"] in REOPEN_WAKES:
