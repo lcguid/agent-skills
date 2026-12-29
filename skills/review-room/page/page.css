@@ -780,11 +780,8 @@
     & dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; }
     & .late { margin-left: .375rem; font-weight: 700; color: var(--open); }
   }
-}
 
-/* Diagrams: colour by role, from the tokens in base. The text uses the page's font. */
-/* The Home: the project's page. One column of cards under the top bar; each review is one line. */
-@layer components {
+  /* The Home: the project's page. One column of cards under the top bar; each review is one line. */
   body.home { min-height: 100dvh; }
   .home-main { max-width: 52rem; margin: 0 auto; padding: 1.5rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
   .home-card {
@@ -803,6 +800,7 @@
   }
 }
 
+/* Diagrams: colour by role, from the tokens in base. The text uses the page's font. */
 @layer diagrams {
   .diagram-title { font-weight: 700; }
   .drawing {

@@ -109,7 +109,6 @@ PERMISSIONS = {
 # the roles listed. A submitted round takes them from nobody, until Claude publishes the next round.
 # An ask and a Show me request are the leader's, so closed comments do not stop them; a submitted round,
 # a finished review and a closed review do.
-OLDER_SERVER_CHECK_S = 3   # how long the server trusts its last check for an older server of a review
 ROUND_WRITES = {"comment", "reply", "pick", "vote", "done", "ask", "show_me"}
 WRITERS_WHILE = {
     "closed": ({"leader"}, "The leader closed comments for round {n}. You can still read the page."),
@@ -117,6 +116,7 @@ WRITERS_WHILE = {
     "finished": (set(), "The review is finished, and its result is a spec issue. You can still read the page."),
     "review_closed": (set(), "The review is closed. You can still read the page."),
 }
+OLDER_SERVER_CHECK_S = 3   # how long the server trusts its last check for an older server of a review
 COMMENT_STATES = ("open", "closed")
 LEFT_OUT_STATES = ("open", "added", "dismissed")   # a left-out point is undecided, in the final input, or not
 # The roles that read every comment of a blind round. Every other role reads only what it wrote there.
@@ -873,7 +873,7 @@ class Handler(BaseHTTPRequestHandler):
             return checked[1]
         with LOCK:
             state = load(review)
-        url = project.older_server(review, state)
+        url = project.older_server(review, state["topic"], role_token(state, "claude"))
         with cls.shared:
             cls.older[review] = (time.monotonic(), url)
         return url
@@ -907,7 +907,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def route(self, url):
         """For a path inside a review (/r/<name>/...): enter the review and return the url with the path in the
-        review; None when the path is outside every review; False when a refusal was sent."""
+        review. None: the path is outside every review (the Home's). False: the review refused it, and the
+        refusal is sent; the caller sends nothing more."""
         match = project.ROUTE.fullmatch(url.path)
         if match is None:
             return None
@@ -925,9 +926,9 @@ class Handler(BaseHTTPRequestHandler):
         for name in project.reviews(self.project):
             with LOCK:
                 people = load(os.path.join(self.project, name))["people"]
-            person = next((p for p in people if secrets.compare_digest(p["token"], token)), None)
-            if person is not None:
-                return None if person.get("revoked") else {**person, "review": name}
+            if any(secrets.compare_digest(p["token"], token) for p in people):
+                person = link_owner(people, token)   # None for a revoked link
+                return person and {**person, "review": name}
         return None
 
     def get_home(self, url):
@@ -956,7 +957,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(review)
             name_of_project = project_of(review, state)
-            leader = next((p["token"] for p in state["people"] if p["role"] == "leader"), None)
+            leader = role_token(state, "leader")
             older = self.elsewhere(review)
             shown.append({"slug": name, "topic": state["topic"], "round": latest_round(state)["number"],
                           "finished": bool(state.get("finished")), "elsewhere": older is not None,
@@ -973,12 +974,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def person(self, query):
         token = (query.get("t") or [""])[0]
-        if not token or not token.isascii():
-            return None
         with LOCK:
-            state = load(self.review)
-        person = next((p for p in state["people"] if secrets.compare_digest(p["token"], token)), None)
-        return None if person is None or person.get("revoked") else person   # a revoked link can do nothing
+            people = load(self.review)["people"]
+        return link_owner(people, token)
 
     def allowed(self, person, action, state=None):
         """True when the person may do the action; otherwise send the refusal and return False.
@@ -1007,18 +1005,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
-        if url.path in STATIC:   # page code and styles hold no review data
-            name, ctype, *policy = STATIC[url.path]
-            with open(os.path.join(PAGE_DIR, name), "rb") as f:
-                return self.send(200, f.read(), ctype, *policy)
+        if url.path in STATIC:
+            return self.send_static(url.path)
         inside = self.route(url)
         if inside is None:
             return self.get_home(url)
         return inside and self.get_review(inside)
 
+    def send_static(self, path):
+        """Page code, styles, the icon and the font: they hold no review data, so they need no link. The pages
+        load them from the root; a review's path serves them too."""
+        name, ctype, *policy = STATIC[path]
+        with open(os.path.join(PAGE_DIR, name), "rb") as f:
+            return self.send(200, f.read(), ctype, *policy)
+
     def get_review(self, url):
         """A GET inside the review: its page, its data and its mockups. url.path is the path in the review."""
         query = parse_qs(url.query)
+        if url.path in STATIC:
+            return self.send_static(url.path)
         if url.path.startswith("/mockups/"):
             return self.send_mockup(url)
         person = self.person(query)
@@ -2052,6 +2057,20 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(201, json.dumps(comment), "application/json")
 
 
+def link_owner(people, token):
+    """The person whose link holds this token, or None. Each token is compared in constant time, and a
+    revoked link can do nothing."""
+    if not token or not token.isascii():
+        return None
+    person = next((p for p in people if secrets.compare_digest(p["token"], token)), None)
+    return None if person is None or person.get("revoked") else person
+
+
+def role_token(state, role):
+    """The token of the review's leader or Claude link, or None in a review from before that role had one."""
+    return next((p["token"] for p in state["people"] if p["role"] == role), None)
+
+
 def new_reply(state, person, text):
     """One message in a thread, from this person, in the latest round."""
     return {"author": person["name"], "by": link_id(person), "role": person["role"],
@@ -2066,7 +2085,7 @@ def server_url(review):
         state = load(review)
     except FileNotFoundError:
         sys.exit(f"There is no review in {review}. Start one with: review_room.py new")
-    older = project.older_server(review, state)
+    older = project.older_server(review, state["topic"], role_token(state, "claude"))
     if older:
         return older
     url = project.server_of(os.path.dirname(review))
@@ -2076,11 +2095,11 @@ def server_url(review):
 
 
 def token_of(review, role):
-    person = next((p for p in load(review)["people"] if p["role"] == role), None)
-    if person is None:
+    token = role_token(load(review), role)
+    if token is None:
         sys.exit(f"This review has no {role} link. It was started by an older version of review-room; "
                  "start a new review.")
-    return person["token"]
+    return token
 
 
 def request(review, role, path, payload=None, query=""):

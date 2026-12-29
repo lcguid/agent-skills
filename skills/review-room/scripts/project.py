@@ -41,17 +41,27 @@ def review_folder(folder, name):
 
 def leader_token(folder):
     """The project's leader secret: the token of the Home link. The first call makes it. The file holds a
-    secret, so only the owner may read it; O_EXCL makes sure two servers that start at once keep one token."""
+    secret, so only the owner may read it. It is written whole under a private name and then linked into
+    place, which fails when the file exists: two servers that start at once keep one token, and neither
+    ever reads a file that is half written."""
     path = os.path.join(folder, "project.json")
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)["leader_token"]
-    token = secrets.token_urlsafe(18)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump({"leader_token": token}, f)
-    return token
+    if not os.path.exists(path):
+        tmp = private_tmp(path)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"leader_token": secrets.token_urlsafe(18)}, f)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass   # another server made it first; its token counts
+        finally:
+            os.unlink(tmp)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)["leader_token"]
+
+
+def private_tmp(path):
+    """A name next to path that only this process uses, for a file it writes whole before it moves it."""
+    return f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
 
 
 def server_of(folder):
@@ -66,36 +76,53 @@ def server_of(folder):
 
 def record_server(folder, url):
     """Write the project server's URL, so that the commands and a second serve find it."""
-    tmp = os.path.join(folder, "server.json.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = private_tmp(os.path.join(folder, "server.json"))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump({"url": url}, f)
     os.replace(tmp, os.path.join(folder, "server.json"))
 
 
+class NoAnswerInTime(Exception):
+    """A server took the connection but did not answer in time: it may be busy, not stopped."""
+
+
 def answer(url):
-    """The JSON answer of a GET, or None when nothing answers with 200 in time."""
+    """The JSON answer of a GET, or None when nothing listens or the answer is not 200 with JSON.
+    Raise NoAnswerInTime when the server does not answer within CHECK_TIMEOUT_S."""
     try:
         with urllib.request.urlopen(url, timeout=CHECK_TIMEOUT_S) as r:
             return json.loads(r.read().decode("utf-8")) if r.status == 200 else None
-    except (OSError, ValueError, urllib.error.URLError):
+    except TimeoutError as e:
+        raise NoAnswerInTime(url) from e
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, TimeoutError):
+            raise NoAnswerInTime(url) from e
+        return None
+    except (OSError, ValueError):
         return None
 
 
 def runs(folder, token):
     """The URL of the project's server when it runs and knows this project's Home link, or None."""
     url = server_of(folder)
-    return url if url and answer(f"{url}/api/home?t={token}") is not None else None
+    try:
+        return url if url and answer(f"{url}/api/home?t={token}") is not None else None
+    except NoAnswerInTime:
+        return None
 
 
-def older_server(review, state):
+def older_server(review, topic, claude):
     """The URL of a server of an older version that still serves this one review at the root of its own
     port, or None. While it runs, it alone writes the review, so the project's server leaves it alone.
-    The check asks that server for the review's state with Claude's link: only that review's server
-    answers it with the review's topic."""
+    The check asks that server for the review's state with Claude's link (claude, the token): only that
+    review's server answers it with the review's topic. A server that takes the connection but does not
+    answer in time counts as still running: a wrong "it stopped" would let two servers write one review."""
     url = server_of(review)
-    claude = next((p["token"] for p in state["people"] if p["role"] == "claude"), None)
     if not url or not claude:
         return None
-    found = answer(f"{url}/api/state?t={claude}")
-    return url if isinstance(found, dict) and found.get("topic") == state["topic"] else None
+    try:
+        found = answer(f"{url}/api/state?t={claude}")
+    except NoAnswerInTime:
+        return url
+    return url if isinstance(found, dict) and found.get("topic") == topic else None

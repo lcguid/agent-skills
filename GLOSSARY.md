@@ -24,6 +24,10 @@ _Avoid_: Process skill
 One topic that Claude's work is reviewed on, with one page and one link for all its rounds.
 _Avoid_: Session, room, page (the page shows a review; it is not the review)
 
+**Project**:
+The work that a set of reviews belongs to, usually one repository. Its reviews share one folder under `~/.review-room/`, one review server and one Home.
+_Avoid_: Workspace, repo (a project may span more than one)
+
 **Home**:
 The page of a project at `/` on its one review server. It lists every review of the project, with a link into each. Only the project's own leader link opens it; a review's links, and an invited person's link, never do.
 _Avoid_: Dashboard, index, lobby

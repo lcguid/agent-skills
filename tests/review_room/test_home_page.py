@@ -51,9 +51,10 @@ class HomePage(unittest.TestCase):
         self.assertIn("PDF export", shown)
         self.assertIn("Round 1", shown)
         self.assertEqual(self.browser.js("document.title"), "Home · demo")
-        self.browser.js("document.querySelector('[data-review=\"pdf-export\"] a').click(); true")
+        href = self.browser.js("document.querySelector('[data-review=\"pdf-export\"] a').getAttribute('href')")
+        self.assertTrue(href.startswith("/r/pdf-export/?t="), href)
+        self.browser.open(self.lines["ready"] + href)   # what a click on the link opens
         self.browser.wait_for("document.querySelector('[data-block=\"us-1\"]') !== null")
-        self.assertTrue(self.browser.js("location.pathname").startswith("/r/pdf-export/"))
 
 
 if __name__ == "__main__":

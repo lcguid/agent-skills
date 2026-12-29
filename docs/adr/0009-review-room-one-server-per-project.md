@@ -17,7 +17,9 @@ This changes who can open what, so it is a security boundary. Each layer below h
 
 The commands find the server: `serve` writes the project's `server.json`, and a second `serve` for any review of the project finds the running server with the Home link and starts no second one. Every other command reads that file and talks to `/r/<review folder>` there.
 
-**Existing reviews.** A server of the older version may still serve one review at the root of its own port, for example 8792. While it answers that review's own Claude link with the review's topic, it alone writes that review: the project's server refuses the review with 409 and the server's address, the Home links to the old server, the ticket tracker skips the review, and the commands still go to the old server. When it stops, the project's server takes the review over within a few seconds, with the same data and tokens. So two processes never write one `state.json`.
+**Existing reviews.** A server of the older version may still serve one review at the root of its own port, for example 8792. While it answers that review's own Claude link with the review's topic, it alone writes that review: the project's server refuses the review with 409 and the server's address, the Home links to the old server, the ticket tracker skips the review, and the commands still go to the old server. When it stops, the project's server takes the review over within a few seconds, with the same data and tokens. So two processes never write one `state.json`. A server that takes the connection but does not answer within 2 seconds counts as still running: a wrong "it stopped" is the costly mistake.
+
+The check sends the review's Claude link to the address in the review's old `server.json`. If that server stopped and another local process took its port, that process receives the link. This is the same trust the commands already gave that file; it stays on 127.0.0.1, and the file goes stale only when the old server stops without cleanup.
 
 ## Considered Options
 

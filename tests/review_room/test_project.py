@@ -389,6 +389,26 @@ class Project(unittest.TestCase):
         self.assertEqual(self.get(f"{csv}/api/state?t={self.csv['leader_token']}")[0], 200)
         self.assertNotIn("old", json.loads(self.run_cli("comments", "--review", self.csv["review"]).stdout))
 
+    def test_an_older_server_that_is_slow_to_answer_still_counts_as_running(self):
+        """A wrong "it stopped" would let two servers write one review, so a slow answer keeps the review there."""
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                time.sleep(4)   # longer than the check waits
+
+            def log_message(self, *args):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        with open(os.path.join(self.csv["review"], "server.json"), "w") as f:
+            json.dump({"url": url}, f)
+        lines = self.serve("--project", "demo")
+        status, body = self.get(f"{lines['ready']}/r/{self.slug(self.csv)}/api/state?t={self.csv['leader_token']}")
+        self.assertEqual(status, 409)
+        self.assertIn(url, body)
+
     def test_an_existing_review_keeps_its_data_and_links_on_the_project_server(self):
         server, url, old = self.old_server(self.csv)
         server.shutdown()
