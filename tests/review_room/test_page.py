@@ -2665,7 +2665,7 @@ class ReviewPage(unittest.TestCase):
         event = json.loads(self.wait_command("--after", "0").stdout)
         self.assertEqual((event["type"], event["question"], event["choice"]), ("show_me", "q-1", "diagram"))
 
-    def test_claudes_diagram_shows_under_its_card_marked_new_without_a_reload(self):
+    def test_claudes_diagram_shows_on_its_card_before_the_options_marked_new_without_a_reload(self):
         self.size(1440)
         self.open_questions_round()
         self.post(f"/api/show-me?t={self.leader}", {"question": "q-1", "choice": "diagram"})
@@ -2673,10 +2673,10 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
         self.attach_diagram("--request", self.show_me_requests()[0]["id"])
         self.wait(f"!!{box}.querySelector('.drawing svg')")   # without a reload
-        shown = self.page(f"(function () {{ var b = {box}, card = block('q-1').querySelector(':scope > .body');"
+        shown = self.page(f"(function () {{ var b = {box}, options = block('q-1').querySelector(':scope > .body > .options');"
                           " var svg = b.querySelector('.drawing svg');"
                           " return [b.querySelector('.mark').textContent, svg.namespaceURI, svg.querySelectorAll('rect').length,"
-                          " svg.getAttribute('aria-label'), b.getBoundingClientRect().top >= card.getBoundingClientRect().bottom,"
+                          " svg.getAttribute('aria-label'), b.getBoundingClientRect().bottom <= options.getBoundingClientRect().top + 0.5,"
                           " b.textContent.indexOf('Waiting for Claude') >= 0, b.textContent]; })()")
         self.assertEqual(shown[:6], ["New", "http://www.w3.org/2000/svg", 2, "Where the month ends", True, False])
         for want in ["Where the month ends", "Each store closes at midnight.", "Store"]:
@@ -2842,6 +2842,79 @@ class ReviewPage(unittest.TestCase):
         self.page(f"{box}.querySelector('button').click(); true")
         self.wait(f"!{box}")
         self.assertEqual(self.show_me_requests(), [])
+
+    # The picture box comes before a card's options; Open live is a button; a screenshot opens full size.
+
+    def test_the_picture_box_shows_above_the_options_on_every_question_card(self):
+        self.size(1440)
+        self.open_questions_round()
+        self.attach_diagram("--question", "q-1")
+        self.show_me_request("q-2", "mockup")
+        self.publish_mockups(["--question", "q-3"], ("Rail on the left", "<p>Rail</p>", True))
+        for question in ["q-1", "q-2", "q-3"]:
+            box = self.pictures_of(question)
+            self.wait(f"!!{box}")
+            seen = self.page(f"(function () {{ var b = {box}, body = block('{question}').querySelector(':scope > .body');"
+                             " var o = body.querySelector('.options');"
+                             " return [body.contains(b), !!(b.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING),"
+                             " b.getBoundingClientRect().bottom <= o.getBoundingClientRect().top + 0.5]; })()")
+            self.assertEqual(seen, [True, True, True], question)
+
+    def test_open_live_is_a_button_in_the_page_button_style_with_an_accessible_name(self):
+        self.size(1440)
+        self.open_questions_round()
+        self.publish_mockups(["--question", "q-3"], ("Rail on the left", "<p>Rail</p>", True))
+        shots = self.SHOTS.format("q-3")
+        self.wait(f"{shots}.length === 1")
+        for scheme in ["dark", "light"]:
+            self.theme(scheme)
+            # The page's button: the same background and border as a plain button on this page.
+            seen = self.page(f"(function () {{ var b = Array.from({shots}[0].querySelectorAll('button')).find(function (n) {{"
+                             " return n.textContent === 'Open live'; }), plain = document.createElement('button');"
+                             " document.body.appendChild(plain); var s = getComputedStyle(b), p = getComputedStyle(plain);"
+                             " var same = [s.backgroundColor === p.backgroundColor, s.borderTopColor === p.borderTopColor,"
+                             " s.borderTopWidth === p.borderTopWidth, s.borderTopStyle]; plain.remove();"
+                             " return [b.type, b.getAttribute('aria-label')].concat(same); })()")
+            self.assertEqual(seen, ["button", "Open live: Rail on the left", True, True, True, "solid"], scheme)
+
+    def test_a_screenshot_click_opens_it_full_size_in_a_dialog_that_esc_and_a_click_outside_close(self):
+        self.size(1440)
+        self.open_questions_round()
+        folder = tempfile.mkdtemp(dir=self.home)
+        with open(os.path.join(folder, "m.html"), "w", encoding="utf-8") as f:
+            f.write("<p>Wide</p>")
+        with open(os.path.join(folder, "m.png"), "wb") as f:
+            f.write(self.png(1200, 700))
+        with open(os.path.join(folder, "mockups.json"), "w", encoding="utf-8") as f:
+            json.dump({"mockups": [{"title": "A wide page", "html": "m.html", "screenshot": "m.png"}]}, f)
+        run("show-me", "--review", self.review, "--question", "q-1", "--file", os.path.join(folder, "mockups.json"), env=self.env)
+        shots = self.SHOTS.format("q-1")
+        self.wait(f"{shots}.length === 1 && {shots}[0].querySelector('img').complete")
+        opener = f"{shots}[0].querySelector('img').closest('button')"
+        self.assertEqual(self.page(f"{opener}.getAttribute('aria-label')"), "Show the screenshot of A wide page full size")
+        self.assertLess(self.page(f"{shots}[0].querySelector('img').getBoundingClientRect().width"), 1200)
+        view = "document.querySelector('dialog[open] img')"
+        for close in ["Escape", "outside"]:
+            self.page(f"{opener}.click(); true")
+            self.wait(f"!!{view} && {view}.complete")
+            seen = self.page(f"(function () {{ var i = {view}, r = i.getBoundingClientRect();"
+                             f" return [i.getAttribute('src') === {shots}[0].querySelector('img').getAttribute('src'),"
+                             " i.getAttribute('alt'), i.clientWidth, i.clientHeight,"
+                             " document.activeElement.closest('dialog') === i.closest('dialog')]; })()")
+            self.assertEqual(seen, [True, "Screenshot of A wide page", 1200, 700, True], close)
+            # A click on the screenshot itself keeps the view open.
+            # A real click hits the layout the browser last drew; wait until the open dialog is drawn.
+            middle = self.page(f"new Promise(function (done) {{ requestAnimationFrame(function () {{"
+                               f" requestAnimationFrame(function () {{ var r = {view}.getBoundingClientRect();"
+                               " done([r.left + r.width / 2, r.top + r.height / 2]); }); }); })")
+            self.browser.click_at(*middle)
+            self.assertTrue(self.page(f"!!{view}"))
+            if close == "Escape":
+                self.browser.key("Escape")
+            else:
+                self.browser.click_at(4, 4)   # on the shade around the dialog
+            self.wait("!document.querySelector('dialog[open]')")
+
 
 
 if __name__ == "__main__":

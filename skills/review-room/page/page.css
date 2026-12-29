@@ -368,8 +368,9 @@
     }
     & .earlier-asks { margin-top: .25rem; font-size: .8125rem; }
   }
-  /* Under a question card: Claude's pictures of it, and the Show me requests that wait. Sepia, as a clarification is. */
-  .pictures { grid-column: 1 / 2; display: grid; gap: .5rem; margin: .5rem 0 .25rem; }
+  /* On a question card, before the options: Claude's pictures of it, and the Show me requests that wait.
+     Sepia, as a clarification is. */
+  .pictures { display: grid; gap: .5rem; padding: 0 1rem .75rem; }
   .picture {
     margin: 0; padding: .625rem .875rem; min-width: 0;
     border: 1px solid var(--claude-line); border-left: 4px solid var(--claude); border-radius: 10px;
@@ -387,11 +388,11 @@
       &::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--open); }
     }
   }
-  /* Mockups under a card: each screenshot is a plain image with Open live under it. Three options sit
+  /* Mockups on a card: each screenshot is a plain image with Open live under it. Three options sit
      side by side when the card is wide enough, and stack on a phone. */
   .pictures { container: pictures / inline-size; }
   .mockup-row { display: grid; gap: .75rem; margin-top: .375rem; }
-  @container pictures (inline-size >= 32rem) { .mockup-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
+  @container pictures (inline-size >= 28rem) { .mockup-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
   .mockup {
     display: grid; align-content: start; gap: .375rem; min-width: 0; padding: .5rem;
     border: 1px solid var(--claude-line); border-radius: 8px; background: var(--surface);
@@ -399,6 +400,11 @@
     & .shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); }
     & .caption { color: var(--muted); font-size: .875rem; }
     & button { justify-self: start; padding: .125rem .625rem; font-size: .875rem; }
+    /* The screenshot is a button that opens it full size; it looks like the image only. */
+    & .shot-open {
+      justify-self: stretch; padding: 0; border: 0; border-radius: 6px; background: none; cursor: zoom-in;
+      &:hover .shot { border-color: var(--faint); }
+    }
   }
   .picture.waiting-for {
     display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem;
@@ -415,6 +421,13 @@
     & .live-head { display: flex; align-items: center; gap: .75rem; & h2 { margin: 0; font-size: 1.125rem; flex: 1; min-width: 0; } }
     & .hint { margin: 0; }
     & iframe { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+  }
+  /* A screenshot at its full size: the dialog fits the image, and scrolls when the image is larger than the screen. */
+  .shot-dialog {
+    width: fit-content; height: fit-content; min-width: min(24rem, calc(100vw - 2rem));
+    max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem);
+    & .shot-view { flex: 1; min-height: 0; overflow: auto; }
+    & .shot { display: block; max-width: none; height: auto; border: 1px solid var(--line); border-radius: 6px; }
   }
   /* A filter dims what it does not show, so the place of each item stays the same. */
   #doc[data-filter=needs] .unit:not([data-needs]), #doc[data-filter=new] .unit:not(.new, .updated) { opacity: .4; }
