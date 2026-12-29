@@ -2055,11 +2055,20 @@
   function commandLine(command) {
     var row = el('div', 'command');
     var code = el('code', null, command);
-    var copy = el('button', null, 'Copy');
-    copy.type = 'button';
-    copy.setAttribute('aria-label', 'Copy the command ' + command);
     var status = el('span', 'hint copied');
     status.setAttribute('role', 'status');
+    row.appendChild(code);
+    row.appendChild(copyButton(command, code, status));
+    row.appendChild(status);
+    return row;
+  }
+
+  // Copy for a command: it puts the command on the clipboard, or, without the clipboard, selects the
+  // command's code element. The status element says which one happened.
+  function copyButton(command, code, status, cls) {
+    var copy = el('button', cls || null, 'Copy');
+    copy.type = 'button';
+    copy.setAttribute('aria-label', 'Copy the command ' + command);
     copy.addEventListener('click', function () {
       function selectIt() {
         var range = document.createRange();
@@ -2071,10 +2080,7 @@
       if (!navigator.clipboard || !navigator.clipboard.writeText) return selectIt();
       navigator.clipboard.writeText(command).then(function () { status.textContent = 'Copied.'; }, selectIt);
     });
-    row.appendChild(code);
-    row.appendChild(copy);
-    row.appendChild(status);
-    return row;
+    return copy;
   }
 
   // What the next step needs, and the next-step button, the working state, or the command to type.

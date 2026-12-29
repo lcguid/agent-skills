@@ -45,7 +45,7 @@ def result_url(result):
     the result is neither."""
     if not isinstance(result, str) or not result.isprintable():
         return None
-    if workflow.LINK_RE.fullmatch(result) and len(result) <= workflow.MAX_LINK:
+    if workflow.link_ok(result):
         return result
     match = ISSUE_RE.fullmatch(result)
     if match and tickets.repo_ok(match.group(1)):

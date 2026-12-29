@@ -64,6 +64,11 @@ MAX_LINK = 500           # characters in the link of a "Waiting for you" status
 LINK_RE = re.compile(r"https://[^\s/?#]+(?:[/?#]\S*)?")
 
 
+def link_ok(link):
+    """True for one printable https:// address of at most MAX_LINK characters."""
+    return isinstance(link, str) and len(link) <= MAX_LINK and LINK_RE.fullmatch(link) is not None and link.isprintable()
+
+
 def status_problem(payload):
     """Why Claude's status is not usable, or None. "kind" null clears the status."""
     kind = payload.get("kind")
@@ -76,8 +81,7 @@ def status_problem(payload):
     if "link" in payload:
         if kind != "waiting":
             return "Only a \"waiting\" status has a link: the page where the leader acts."
-        link = payload["link"]
-        if not isinstance(link, str) or len(link) > MAX_LINK or not LINK_RE.fullmatch(link) or not link.isprintable():
+        if not link_ok(payload["link"]):
             return f"\"link\" must be one https:// address, at most {MAX_LINK} characters."
     return None
 
