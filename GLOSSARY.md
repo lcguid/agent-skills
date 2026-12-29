@@ -113,7 +113,7 @@ Claude's answer to an ask. It shows under the block in a sepia "Claude explains"
 _Avoid_: Reply (a reply answers a comment), answer (the leader's pick answers a question card)
 
 **Show me request**:
-The leader's request to Claude to show one question card as a picture: a diagram, one mockup, or three mockup options. Like an ask, it wakes Claude at once. Claude's picture shows under the card, marked New.
+The leader's request to Claude to show one question card as a picture: a diagram, one mockup, or three mockup options. Like an ask, it wakes Claude at once. Claude's picture shows on the card before its options, marked New.
 _Avoid_: Ask (an ask wants words), Improve this diagram (it redraws a diagram that is already in the round)
 
 **Mockup**:
