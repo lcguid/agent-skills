@@ -233,7 +233,8 @@ def facts(tracker):
                              else f"All {len(listed)} tickets of {spec} are done")
     merged = next((t for t in listed if t["state"] == "merged"), None)
     if merged:
-        found["pr_merged"] = f"Ticket #{merged['number']} of {spec} has a merged pull request"
+        name = f"#{merged['number']}" if merged["repo"] == tracker["repo"] else f"{merged['repo']}#{merged['number']}"
+        found["pr_merged"] = f"Ticket {name} of {spec} has a merged pull request"
     return found
 
 

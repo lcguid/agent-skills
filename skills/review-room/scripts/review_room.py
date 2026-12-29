@@ -776,7 +776,9 @@ def mismatch_of(state):
 
 
 def same_mismatch(kept, found):
-    return bool(kept and found) and (kept["stage"], kept["fact"]) == (found["stage"], found["fact"])
+    """One mismatch lasts while the same fact is ahead of the current stage, whatever that stage is: a closed
+    spec issue wakes Claude once, not once for each open stage that Claude then closes."""
+    return bool(kept and found) and kept["fact"] == found["fact"]
 
 
 def check_stages(review, state):
@@ -789,6 +791,13 @@ def check_stages(review, state):
     elif not same_mismatch(kept, found):
         event = append_event(review, {"type": "mismatch", **found})
         state["warning"] = {"stage": found["stage"], "fact": found["fact"], "since": event["at"]}
+
+
+def settle_warning(state):
+    """Forget a kept mismatch that cleared, at once: the next refresh that finds it again writes a new event.
+    Call it after every change to the stages, the step or the linked spec issue."""
+    if not same_mismatch(state.get("warning"), mismatch_of(state)):
+        state.pop("warning", None)
 
 
 def warning_view(state):
@@ -1393,6 +1402,7 @@ class Handler(BaseHTTPRequestHandler):
             if problem:
                 return self.send(409, problem)
             workflow.move(flow, payload["step"])
+            settle_warning(state)
             flow.update(checklist=[{"text": line["text"].strip(), "done": line["done"]}
                                    for line in payload.get("checklist", [])])
             save(self.review, state)
@@ -1416,6 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
             review = state.get("closed")
             if stages.all_closed(closed) and (review is None or review["stage"] == payload["stage"]):
                 state["closed"] = {**closed[payload["stage"]], "stage": payload["stage"]}   # a second close corrects it
+            settle_warning(state)
             save(self.review, state)
             shown = workflow_page(state)
         return self.send(200, json.dumps(shown), "application/json")
@@ -1446,6 +1457,7 @@ class Handler(BaseHTTPRequestHandler):
             state = load(self.review)
             # A review that the close of a stage closed keeps that stage, so a reopen opens the stage again.
             state["closed"] = {**stages.record(payload, now()), "stage": (state.get("closed") or {}).get("stage")}
+            settle_warning(state)
             save(self.review, state)
             shown = workflow_page(state)
         return self.send(200, json.dumps(shown), "application/json")
@@ -1471,6 +1483,7 @@ class Handler(BaseHTTPRequestHandler):
         if stage and stages.current(closed, flow["step"]) is None:   # every other stage is closed too
             workflow.move(flow, stages.STEP_OF[stage])
         state.pop("closed", None)
+        settle_warning(state)
         save(self.review, state)
         if person["role"] in REOPEN_WAKES:
             append_event(self.review, {"type": "reopen", "stage": stage})
@@ -1546,6 +1559,7 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             state = load(self.review)
             state["tickets"] = tickets.link(state.get("tickets"), payload["repo"], payload["spec"])
+            settle_warning(state)
             save(self.review, state)
             shown = tickets_page(state)
         self.trackers[self.review].set()

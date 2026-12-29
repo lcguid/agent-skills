@@ -3889,6 +3889,41 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(self.warning(), shown)
         self.assertEqual(len(self.mismatches()), 1)
 
+    def test_a_closed_spec_issue_wakes_claude_once_while_claude_closes_the_open_stages_one_by_one(self):
+        self.publish_stories()
+        self.set_workflow("build")
+        self.gh_spec("CLOSED", self.sub_issue(10, "Tracer bullet", state="CLOSED", prs=["MERGED"]))
+        self.link_spec(86)
+        self.assertEqual(self.warning_when(lambda w: w is not None)["stage"], "build")
+        self.close_stage("build")
+        self.assertEqual(self.warning()["stage"], "merge")   # the same mismatch: the spec issue is still closed
+        for stage in ["grill", "spec", "tickets"]:
+            self.close_stage(stage)
+        time.sleep(0.6)
+        self.assertEqual(len(self.mismatches()), 1)
+        self.close_stage("merge")   # the last open stage
+        self.assertIsNone(self.warning())
+
+    def test_a_reopen_right_after_the_stage_moved_is_a_new_mismatch_with_a_new_event(self):
+        self.set_workflow("build")
+        self.every_ticket_done()
+        self.link_spec(86)
+        first = self.warning_when(lambda w: w is not None)
+        self.close_stage("build")
+        self.reopen_stage("build", token=self.claude)
+        self.set_workflow("build")   # before the next refresh: the mismatch cleared, and now it is back
+        self.warning_when(lambda w: w is not None and len(self.mismatches()) == 2)
+        self.assertEqual(self.warning()["stage"], first["stage"])
+
+    def test_a_ticket_in_another_repository_is_named_with_its_repository(self):
+        self.set_workflow("tickets")
+        self.gh_spec("OPEN", self.sub_issue(3, "Elsewhere", state="CLOSED", prs=["MERGED"], repo="other/place"),
+                     self.sub_issue(11, "Comments"))
+        self.link_spec(86)
+        self.assertEqual(self.warning_when(lambda w: w is not None)["text"],
+                         "Ticket other/place#3 of lcguid/agent-skills#86 has a merged pull request, "
+                         "but the stage is still Tickets.")
+
     def test_claudes_stage_command_prints_the_warning(self):
         self.set_workflow("build")
         self.every_ticket_done()
