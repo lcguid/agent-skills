@@ -85,7 +85,7 @@ class ReviewPage(unittest.TestCase):
         run("publish", "--review", self.review, "--file", round_file, env=self.env)
         self.browser = BROWSER.start()
         self.addCleanup(self.browser.close)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.browser.wait_for("document.querySelector('[data-block=\"us-1\"]') !== null")
 
     def open_review(self, link):
@@ -155,7 +155,7 @@ class ReviewPage(unittest.TestCase):
             json.dump({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
                                    "blocks": [ROUND["blocks"][0]["blocks"][1]]}]}, f)
         run("publish", "--review", self.review, "--file", round_file, env=self.env)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         shown = self.wait("(function () { var n = document.getElementById('earlier');"
                           " return n && n.textContent.indexOf('Is this story still needed?') >= 0 && n.textContent; })()")
         self.assertIn("us-2", shown)
@@ -210,7 +210,7 @@ class ReviewPage(unittest.TestCase):
             {"id": "stories", "type": "section", "title": "User stories", "text": "What the leader needs.", "blocks": [
                 {"id": "us-1", "type": "item", "text": "As the leader, I want a page on my phone."},
                 {"id": "us-2", "type": "item", "text": "As the leader, I want to invite people."}]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("document.body.textContent.indexOf('Story 1 now names the phone.') >= 0")
         self.assertIn("What changed", self.page("document.body.textContent"))
         self.assertTrue(self.page("block('us-1').classList.contains('new') && ownText('us-1').indexOf('New') >= 0"))
@@ -240,7 +240,7 @@ class ReviewPage(unittest.TestCase):
                 self.question("q-3", "Question three?")]}]})
         for question_id in answered:   # the leader picked these before the page opened
             self.post(f"/api/answers?t={self.leader}", {"question": question_id, "option": "a"})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("block('q-3') !== null")
 
     def post(self, path, payload):
@@ -280,7 +280,7 @@ class ReviewPage(unittest.TestCase):
                    changes="Which sales count in each month, and the totals finance reads.")
         self.publish({"blocks": [{"id": "s", "type": "section", "title": "Cards", "blocks": [
             new, self.question("q-old", "An old card?")]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("block('q-old') !== null")
         shown = self.page("block('q-new').textContent")
         order = ["Context", "a sale at 23:30 in Vancouver", "Which clock ends the month?",
@@ -303,7 +303,7 @@ class ReviewPage(unittest.TestCase):
         self.pick_on_page("q-1", "b")
         self.wait("ownText('q-1').indexOf('Your pick: Option B') >= 0")
         self.assertEqual([(a["question"], a["option"]) for a in self.answers()], [("q-1", "b")])
-        self.browser.open(f"{self.base}/?t={self.leader}")   # the pick survives a reload
+        self.open_review(f"{self.base}/?t={self.leader}")   # the pick survives a reload
         self.wait("block('q-1') && block('q-1').querySelector('input[value=\"b\"]').checked"
                   " && ownText('q-1').indexOf('Your pick: Option B') >= 0")
 
@@ -329,7 +329,7 @@ class ReviewPage(unittest.TestCase):
 
     def open_as_invited(self, name="Ana"):
         link = json.loads(run("invite", "--review", self.review, "--name", name, env=self.env))["link"]
-        self.browser.open(link)
+        self.open_review(link)
         self.wait("document.getElementById('meta').textContent.indexOf('Reading as " + name + "') >= 0")
 
     def test_an_invited_person_comments_and_replies_under_their_name(self):
@@ -447,7 +447,7 @@ class ReviewPage(unittest.TestCase):
         self.open_as_invited()
         self.assertIsNone(self.page("document.querySelector('#bar .next-round')"))
         self.publish(ROUND)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait(f"{self.bar_text()}.indexOf('Comments are open.') >= 0")
 
     # Votes, "I'm done reviewing", and the leader's activity panel.
@@ -493,7 +493,7 @@ class ReviewPage(unittest.TestCase):
         for name in ["Ana", "Ben"]:
             token = self.invite_link(name).split("?t=")[1]
             self.post(f"/api/votes?t={token}", {"question": "q-1", "option": "b"})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait(f"block('q-1') && {self.option_text('q-1', 'b')}.indexOf('2 votes: Ana, Ben') >= 0")
         self.assertEqual(self.page("block('q-1').querySelectorAll('button.vote').length"), 0)
 
@@ -516,7 +516,7 @@ class ReviewPage(unittest.TestCase):
         ana = self.invite_link("Ana").split("?t=")[1]
         self.post(f"/api/comments?t={ana}", {"block": "us-1", "text": "Phones too?"})
         self.post(f"/api/votes?t={ana}", {"question": "q-1", "option": "a"})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait(f"{self.activity_text()}.indexOf('Phones too?') >= 0")
         entries = self.page("Array.from(document.querySelectorAll('#activity .entry')).map(function (n) {"
                             " return n.textContent; })")
@@ -629,7 +629,7 @@ class ReviewPage(unittest.TestCase):
         self.post(f"/api/comments?t={ana}", {"block": "us-2", "text": "Not needed."})
         self.draft({"summary": "Ana asks for phones.", "covers": ["c1"]})
         self.post(f"/api/final/left-out/l1?t={self.leader}", {"round": 1, "state": "dismissed"})
-        self.browser.open(f"{self.base}/?t={ana}")
+        self.open_review(f"{self.base}/?t={ana}")
         self.wait("threadText('us-1').indexOf('Phones too?') >= 0")
         self.assertNotIn("In the final input", self.page("threadText('us-1')"))
         self.post(f"/api/submit?t={self.leader}", {"round": 1})
@@ -719,7 +719,7 @@ class ReviewPage(unittest.TestCase):
 
     def open_diagrams(self, link=None):
         self.diagrams_round()
-        self.browser.open(link or f"{self.base}/?t={self.leader}")
+        self.open_review(link or f"{self.base}/?t={self.leader}")
         self.wait("!!block('d-big') && !!block('d-big').querySelector('svg')")
 
     def theme(self, scheme):
@@ -790,7 +790,7 @@ class ReviewPage(unittest.TestCase):
     def test_an_invited_person_has_no_improve_button(self):
         self.diagrams_round()
         link = self.invite_link("Ana")
-        self.browser.open(link)
+        self.open_review(link)
         self.wait("!!block('d-big') && !!block('d-big').querySelector('svg')")
         self.assertNotIn("Improve this diagram", self.page("block('d-big').textContent"))
 
@@ -857,7 +857,7 @@ class ReviewPage(unittest.TestCase):
         self.assertFalse(self.workflow()["preparing"])
 
     def test_an_invited_person_sees_the_step_but_cannot_prepare_or_copy_the_next_command(self):
-        self.browser.open(self.invite_link("Ana"))
+        self.open_review(self.invite_link("Ana"))
         self.wait(f"{self.workflow_text()}.indexOf('Step 1 of 5') >= 0")
         self.assertIsNone(self.page("document.querySelector('#workflow button')"))
         self.post(f"/api/workflow/prepare?t={self.leader}", {"step": "grill"})
@@ -868,7 +868,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_the_workflow_tab_explains_the_flow_with_a_diagram_that_marks_the_current_step(self):
         self.set_step("tickets")
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("!!document.querySelector('#workflow-tab svg')")
         self.assertTrue(self.page("document.getElementById('workflow-tab').hidden"))
         self.page("document.getElementById('tab-workflow').click(); true")
@@ -891,6 +891,8 @@ class ReviewPage(unittest.TestCase):
         self.wait("!document.getElementById('review-tab').hidden && document.getElementById('workflow-tab').hidden")
 
     def test_the_workflow_tab_draws_a_hand_drawn_svg_that_reads_in_the_light_and_the_dark_theme(self):
+        run("stage", "--review", self.review, "--close", "grill", "--result", "lcguid/agent-skills#86",
+            "--focus", "The design.", env=self.env)   # a closed stage is green; its close moves the step to spec
         self.set_step("spec")
         self.page("document.getElementById('tab-workflow').click(); true")
         self.wait("!!document.querySelector('#workflow-tab svg rect.accent') && "
@@ -1002,7 +1004,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_an_invited_person_reads_the_banner_but_has_no_reopen(self):
         self.stage("--close-review", "--result", "https://github.com/lcguid/agent-skills/pull/95", "--focus", "Merged.")
-        self.browser.open(self.invite_link("Ana"))
+        self.open_review(self.invite_link("Ana"))
         self.wait(f"!document.getElementById('closed-banner').hidden && {self.banner_text()}.indexOf('Merged.') >= 0")
         self.assertIsNone(self.page("document.querySelector('#closed-banner button')"))
 
@@ -1351,7 +1353,7 @@ class ReviewPage(unittest.TestCase):
         self.page(f"{self.thread('us-1')}.querySelector('.t-anchor').click(); true")
         self.wait("(function () { var r = block('us-1').getBoundingClientRect();"
                   " return r.top >= 0 && r.bottom <= innerHeight && block('us-1').hasAttribute('data-active'); })()")
-        self.browser.open(f"{self.base}/?t={self.leader}")   # read stays read in this browser
+        self.open_review(f"{self.base}/?t={self.leader}")   # read stays read in this browser
         self.wait(f"!!{self.thread('us-2')}")
         self.assertEqual(self.page(f"[{self.marker('us-1')}.classList.contains('unread'),"
                                    f" {self.marker('us-2')}.classList.contains('unread')]"), [False, False])
@@ -1391,7 +1393,7 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.bubbles("us-1"), [["Which browser?", "mine", "right"],
                                                 ["Any current browser.", "claude", "left"],
                                                 ["Not on my old phone.", "other", "left"]])
-        self.browser.open(ana)   # the same thread, read by Ana: now her message is on the right
+        self.open_review(ana)   # the same thread, read by Ana: now her message is on the right
         self.size(1440)   # a new page may not keep the size, and a narrow page hides the rail in a drawer
         self.wait("document.getElementById('rail').checkVisibility()")
         self.wait(f"!!{self.thread('us-1')} && {self.thread('us-1')}.querySelectorAll('.message').length === 3")
@@ -1440,7 +1442,7 @@ class ReviewPage(unittest.TestCase):
 
     def test_claudes_reply_to_a_note_shows_under_the_note_without_a_reload(self):
         self.note_round()
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("block('q-1') !== null")
         self.assertIsNone(self.page(self.note_reply()))
         self.assertIn("Your pick: Option A", self.page("ownText('q-1')"))   # the leader's own, also after the submit
@@ -1462,7 +1464,7 @@ class ReviewPage(unittest.TestCase):
         self.reply_note()
         self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
             self.question("q-1", "Which time zone ends the month?")]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.size(1440)
         self.wait(f"!!{self.thread('q-1')} && document.getElementById('rail').checkVisibility()")
         self.assertIn("your note on the pick", self.page(f"{self.thread('q-1')}.querySelector('.t-anchor').textContent"))
@@ -1493,7 +1495,7 @@ class ReviewPage(unittest.TestCase):
         self.reply_note()
         self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
             self.question("q-1", "Which time zone ends the month?")]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait(f"!!{self.note_reply()}")
         self.post(f"/api/answers?t={self.leader}", {"question": "q-1", "option": "b", "note": "A new thought."})
         self.wait(f"!{self.note_reply()}")
@@ -1563,7 +1565,7 @@ class ReviewPage(unittest.TestCase):
         light = scheme()
         self.assertEqual(light[:2], ["light", "light"])
         self.assertNotEqual(light[2], dark[2])
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("block('us-1') !== null")
         self.assertEqual(scheme(), light)
         self.assertTrue(self.page("document.querySelector('#theme input[value=light]').checked"))
@@ -1623,7 +1625,7 @@ class ReviewPage(unittest.TestCase):
         self.publish({"blocks": [{"id": "month", "type": "section", "title": "Month-end", "blocks": [
             {"id": "tz-intro", "type": "paragraph", "text": "Stores are in three time zones."},
             self.decision(), *extra]}]})
-        self.browser.open(f"{self.base}/?t={token or self.leader}")
+        self.open_review(f"{self.base}/?t={token or self.leader}")
         self.wait("block('q-tz') !== null && !!block('q-tz').querySelector('.rating')")
 
     @staticmethod
@@ -1781,7 +1783,7 @@ class ReviewPage(unittest.TestCase):
         at = self.answers()[0]["at"]
         want = self.page(f"'Saved ' + new Date({json.dumps(at)}).toLocaleTimeString([], {{hour: '2-digit', minute: '2-digit'}})")
         self.assertEqual(self.wait(f"{self.note_state()} !== 'Not saved' && {self.note_state()}"), want)
-        self.browser.open(f"{self.base}/?t={self.leader}")   # a reload reads the time from the server
+        self.open_review(f"{self.base}/?t={self.leader}")   # a reload reads the time from the server
         self.wait(f"!!{self.note_box()} && {self.note_box()}.value === 'Finance agreed.'")
         self.assertEqual(self.page(self.note_state()), want)
 
@@ -2015,7 +2017,7 @@ class ReviewPage(unittest.TestCase):
             return dict(self.question(question_id, f"Question {question_id}?"), importance=importance)
         self.publish({"blocks": [{"id": "first", "type": "section", "title": "First", "blocks": [
             card("q-skim", "Skim"), card("q-check", "Check"), card("q-care", "Decide carefully"), card("q-call", "Your call")]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("block('q-call') !== null")
         chip = ("(function (id) {{ {token} var c = getComputedStyle(block(id).querySelector('.chip.imp'));"
                 " return [c.color, c.backgroundColor, c.boxShadow, token('--risk'), token('--risk-soft')]; }})")
@@ -2041,7 +2043,7 @@ class ReviewPage(unittest.TestCase):
         self.post(f"/api/comments?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
         self.publish({"blocks": [{"id": "stories", "type": "section", "title": "User stories",
                                   "blocks": [ROUND["blocks"][0]["blocks"][1]]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.size(1440)   # each new tab has its own size; at 1440 the rail is in the page, not a closed drawer
         earlier = "document.getElementById('earlier')"
         self.wait(f"!{earlier}.hidden && {earlier}.textContent.indexOf('Shorter, please.') >= 0")
@@ -2063,7 +2065,7 @@ class ReviewPage(unittest.TestCase):
                '<rect class="risk" x="10" y="40" width="100" height="40" rx="6"/></svg>')
         self.publish({"blocks": [{"id": "design", "type": "section", "title": "Design", "blocks": [
             {"id": "d-risk", "type": "diagram", "title": "What fails", "svg": svg}]}]})
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("!!block('d-risk') && !!block('d-risk').querySelector('rect.risk')")
         for scheme in ["dark", "light"]:
             self.theme(scheme)
@@ -2252,14 +2254,14 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page(f"getComputedStyle({box}).overflowX"), "auto")
         self.assertGreater(self.page(f"{box}.scrollWidth"), self.page(f"{box}.clientWidth"))   # text stays readable
 
-    # The Progress tab: Claude's status in full, the timeline and the ticket list, after Review and Workflow.
+    # The Progress tab: Claude's status in full, the timeline and the ticket list, after Now, Review and Workflow.
 
     def progress_status(self):
         return "document.getElementById('progress-status')"
 
-    def test_the_progress_tab_comes_third_and_holds_the_status_then_the_timeline_then_the_ticket_list(self):
+    def test_the_progress_tab_comes_last_and_holds_the_status_then_the_timeline_then_the_ticket_list(self):
         self.assertEqual(self.page("Array.from(document.querySelectorAll('#bar [role=tab]')).map(function (t) {"
-                                   " return t.textContent; })"), ["Review", "Workflow", "Progress"])
+                                   " return t.textContent; })"), ["Now", "Review", "Workflow", "Progress"])
         self.assertTrue(self.page("document.getElementById('progress-tab').hidden"))
         run("status", "--review", self.review, "--waiting", "Approve PR #61",
             "--link", "https://github.com/lcguid/agent-skills/pull/61", env=self.env)
@@ -2605,12 +2607,12 @@ class ReviewPage(unittest.TestCase):
     def test_an_invited_person_sees_the_clarification_but_has_no_ask_button(self):
         self.post(f"/api/asks?t={self.leader}", {"block": "us-1", "text": "Which browser?"})
         run("clarify", "--review", self.review, "--ask", self.asks()[0]["id"], "--text", "Any.", env=self.env)
-        self.browser.open(self.invite_link("Ana"))
+        self.open_review(self.invite_link("Ana"))
         box = self.explains("us-1")
         self.wait(f"!!{box} && {box}.textContent.indexOf('Any.') >= 0")
         self.assertIn("Leader asked: Which browser?", self.page(f"{box}.textContent"))
         self.assertEqual(self.page("document.querySelectorAll('#doc .marker.ask').length"), 0)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("!!block('us-1')")
         self.assertGreater(self.page("document.querySelectorAll('#doc .marker.ask').length"), 3)
 
@@ -2695,11 +2697,11 @@ class ReviewPage(unittest.TestCase):
     def test_an_invited_person_sees_the_diagram_but_has_no_show_me_button(self):
         self.open_questions_round()
         self.attach_diagram("--question", "q-1")
-        self.browser.open(self.invite_link("Ana"))
+        self.open_review(self.invite_link("Ana"))
         box = self.pictures_of("q-1")
         self.wait(f"!!{box} && !!{box}.querySelector('.drawing svg')")
         self.assertEqual(self.page("document.querySelectorAll('#doc .show-me').length"), 0)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait("!!block('q-1')")
         self.assertEqual(self.page("document.querySelectorAll('#doc .show-me').length"), 3)
 
@@ -2819,10 +2821,10 @@ class ReviewPage(unittest.TestCase):
         self.show_me_request("q-1", "mockup")
         box = self.pictures_of("q-1")
         self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
-        self.browser.open(self.invite_link("Ana"))
+        self.open_review(self.invite_link("Ana"))
         self.wait(f"!!{box} && {box}.textContent.indexOf('Waiting for Claude') >= 0")
         self.assertEqual(self.page(f"{box}.querySelectorAll('button').length"), 0)
-        self.browser.open(f"{self.base}/?t={self.leader}")
+        self.open_review(f"{self.base}/?t={self.leader}")
         self.wait(f"!!{box} && !!{box}.querySelector('button')")
         self.assertEqual(self.page(f"{box}.querySelector('button').textContent"), "Dismiss")
         self.page(f"{box}.querySelector('button').click(); true")

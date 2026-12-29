@@ -1042,9 +1042,10 @@ class ReviewServer(unittest.TestCase):
         ana = self.invite("Ana")
         self.assertEqual(sorted(self.state(ana)["can"]), ["comment", "done", "presence", "read", "reply", "vote"])
         self.assertEqual(sorted(self.state(self.claude)["can"]),
-                         ["attach_diagram", "chat", "clarify", "close_review", "close_stage", "draft_final", "estimate_tickets",
-                          "finish", "link_tickets", "propose", "publish_mockup", "read", "read_activity", "read_events",
-                          "read_final", "reopen", "reply", "reply_note", "set_status", "set_workflow"])
+                         ["add_todo", "attach_diagram", "chat", "clarify", "clear_todo", "close_review", "close_stage",
+                          "draft_final", "estimate_tickets", "finish", "link_tickets", "propose", "publish_mockup", "read",
+                          "read_activity", "read_events", "read_final", "read_todos", "reopen", "reply", "reply_note",
+                          "set_status", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
 
@@ -2270,7 +2271,9 @@ class ReviewServer(unittest.TestCase):
         self.set_workflow("spec", [{"text": "The spec issue exists.", "done": False}])   # same step: still working
         self.assertTrue(self.workflow()["preparing"])
 
-    def test_the_flow_diagram_marks_the_current_step_and_the_steps_before_it_as_done(self):
+    def test_the_flow_diagram_marks_the_current_step_and_the_closed_stages_before_it_as_done(self):
+        self.close_stage("grill")
+        self.close_stage("spec")
         self.set_workflow("tickets")
         tags, _ = self.flat(self.workflow()["drawing"])
         marked = {}
