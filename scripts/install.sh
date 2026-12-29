@@ -105,6 +105,15 @@ is_stack_specific() {
   return 1
 }
 
+# same_dir A B — true when A and B are the same directory, even when one path
+# goes through a symlink. A path that does not exist matches only itself.
+same_dir() {
+  local a b
+  a="$(cd "$1" 2>/dev/null && pwd -P)" || a="$1"
+  b="$(cd "$2" 2>/dev/null && pwd -P)" || b="$2"
+  [[ "$a" == "$b" ]]
+}
+
 install_global() {
   local dest="$HOME/.claude/skills"
   mkdir -p "$dest"
@@ -120,17 +129,31 @@ install_global() {
     ln -sfn "$POOL/$skill" "$dest/$skill"
     n=$((n + 1))
   done
-  # A skill renamed or removed upstream leaves its old symlink behind, pointing
-  # at a path that no longer exists. Claude Code would list a skill it cannot
-  # load, so prune links that resolve into this pool but no longer have a skill.
-  local pruned=0
+  # Prune links this installer made but should no longer keep:
+  #  - a skill renamed or removed upstream leaves a link into this clone with
+  #    no skill behind it; Claude Code would list a skill it cannot load.
+  #  - after a switch to a new clone, links into the previous clone stay for
+  #    skills this clone does not have, and keep loading the old copies.
+  # Only symlinks are removed, never a real directory. A link that does not
+  # point into an agent-skills clone (a skills/ folder next to
+  # scripts/install.sh) is not ours: leave it alone.
+  local pruned=0 link target root
   for link in "$dest"/*; do
     [[ -L "$link" ]] || continue
     target="$(readlink "$link")"
-    [[ "$target" == "$POOL/"* ]] || continue   # not ours; leave alone
-    [[ -f "$target/SKILL.md" ]] && continue    # still valid
+    [[ "$target" == /* ]] || target="$dest/$target"
+    target="${target%/}"
+    [[ "$(basename "$(dirname "$target")")" == skills ]] || continue
+    root="$(dirname "$(dirname "$target")")"
+    if same_dir "$root" "$AGENT_SKILLS_DIR"; then
+      [[ -f "$target/SKILL.md" ]] && continue    # still valid
+      echo "  pruned $(basename "$link") (no longer in the pool)"
+    elif [[ -f "$root/scripts/install.sh" ]]; then
+      echo "  pruned $(basename "$link") (linked into another clone: $root)"
+    else
+      continue
+    fi
     rm -f "$link"
-    echo "  pruned $(basename "$link") (no longer in the pool)"
     pruned=$((pruned + 1))
   done
 
