@@ -334,7 +334,13 @@ def round_problem(blocks):
 
 
 def cmd_new(args):
-    review = os.path.join(home(), slug(args.project), slug(args.topic))
+    print(json.dumps(make_review(args.project, args.topic, args.leader)))
+
+
+def make_review(project_name, topic, leader_name, **more):
+    """Make the folder and the state of a new review (or tracked batch) with its leader and Claude links; return
+    the folder and the two tokens. more goes into the state as it is."""
+    review = os.path.join(home(), slug(project_name), slug(topic))
     if os.path.exists(state_path(review)):
         sys.exit(f"A review for this topic already exists: {review}\n"
                  "Serve it with: review_room.py serve --review <that folder>")
@@ -343,11 +349,24 @@ def cmd_new(args):
     os.makedirs(review, mode=0o700, exist_ok=True)
     os.chmod(review, 0o700)
     leader, claude = secrets.token_urlsafe(18), secrets.token_urlsafe(18)
-    save(review, {"topic": args.topic, "project": args.project,
-                  "people": [{"name": args.leader, "role": "leader", "token": leader},
+    save(review, {"topic": topic, "project": project_name,
+                  "people": [{"name": leader_name, "role": "leader", "token": leader},
                              {"name": "Claude", "role": "claude", "token": claude}],
-                  "rounds": [], "comments": []})
-    print(json.dumps({"review": review, "leader_token": leader, "claude_token": claude}))
+                  "rounds": [], "comments": [], **more})
+    return {"review": review, "leader_token": leader, "claude_token": claude}
+
+
+def cmd_batch(args):
+    """Add a tracked batch to the project: a lane of the Home backed by one GitHub issue and its sub-issues. It
+    has stages, to-dos and Claude's status like a review, and no document. Its tickets are the issue's sub-issues,
+    which the server reads like a spec issue's tickets."""
+    if not tickets.repo_ok(args.repo):
+        sys.exit("--repo must be a GitHub repository as owner/name, for example lcguid/agent-skills.")
+    if not tickets.spec_ok(args.issue):
+        sys.exit("--issue must be the number of the issue that holds the batch's sub-issues, for example 81.")
+    made = make_review(args.project, args.topic, args.leader, batch={"repo": args.repo, "number": args.issue},
+                       tickets=tickets.link(None, args.repo, args.issue))
+    print(json.dumps({**made, "issue": tickets.issue_url(args.repo, args.issue)}))
 
 
 def name_problem(name):
@@ -749,6 +768,14 @@ def ended_problem(state):
     return None
 
 
+def batch_problem(state):
+    """Why a tracked batch takes no round, or None for a review: a batch has no document. A 409 problem."""
+    if state.get("batch"):
+        return ("This is a tracked batch. It has no document, so it takes no round. "
+                "Its stages, to-dos and status work as in a review.")
+    return None
+
+
 def already_finished(finished):
     return f"This review is already finished. Its result is the spec issue {finished['url']}."
 
@@ -860,6 +887,25 @@ def track_tickets(review, wake, elsewhere):
         except Exception as e:   # noqa: BLE001 — the tracker must outlive one bad refresh
             print(f"The ticket tracker skipped a refresh: {e}", file=sys.stderr, flush=True)
         wake.wait(TICKETS_EVERY_S)
+
+
+HOME_READER = {"role": "leader"}   # the Home shows each review as the review's own leader reads it
+
+
+def lane_view(name, state, older):
+    """One lane of the Home: a review or a tracked batch, as its leader reads it on its own Now tab. It holds
+    the leader's link into it and no other link of the review: never Claude's link or an invited person's."""
+    leader, batch, flow = role_token(state, "leader"), state.get("batch"), workflow_of(state)
+    return {"slug": name, "topic": state["topic"], "round": latest_round(state)["number"],
+            "finished": bool(state.get("finished")), "elsewhere": older is not None,
+            "link": leader and (f"{older}/?t={leader}" if older else f"/r/{name}/?t={leader}"),
+            "kind": "batch" if batch else "review",
+            "issue": batch and {**batch, "url": tickets.issue_url(batch["repo"], batch["number"])},
+            "stages": stages.view(closed_stages(state), flow["step"]), "closed": state.get("closed"),
+            "warning": warning_view(state), "status": state.get("status"), "preparing": flow["preparing"],
+            "next_name": workflow.next_step(flow["step"]) and workflow.name(workflow.next_step(flow["step"])),
+            "todos": todos_page(state)["todos"] if may(HOME_READER, "read_todos", writing_round(state)) else [],
+            "tickets": tickets_page(state)}
 
 
 def empty_final():
@@ -1018,19 +1064,19 @@ class Handler(BaseHTTPRequestHandler):
         return self.send(200, json.dumps(self.home_view()), "application/json")
 
     def home_view(self):
-        """What the Home shows: each review of the project with its topic, its latest round and the leader's
-        link into it. A review that an older server still serves links to that server."""
+        """What the Home shows: one lane for each review and tracked batch of the project (see lane_view). A
+        review that an older server still serves links to that server. A batch that Claude added since the
+        server started gets its ticket tracker here."""
         shown, name_of_project = [], os.path.basename(self.project)
         for name in project.reviews(self.project):
             review = os.path.join(self.project, name)
+            older = self.elsewhere(review)
+            if older is None:
+                self.track(review)
             with LOCK:
                 state = load(review)
             name_of_project = project_of(review, state)
-            leader = role_token(state, "leader")
-            older = self.elsewhere(review)
-            shown.append({"slug": name, "topic": state["topic"], "round": latest_round(state)["number"],
-                          "finished": bool(state.get("finished")), "elsewhere": older is not None,
-                          "link": leader and (f"{older}/?t={leader}" if older else f"/r/{name}/?t={leader}")})
+            shown.append(lane_view(name, state, older))
         return {"project": name_of_project, "reviews": shown}
 
     def redirect(self, location):
@@ -1243,7 +1289,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, problem)
             with LOCK:
                 state = load(self.review)
-                problem = ended_problem(state)
+                problem = ended_problem(state) or batch_problem(state)
                 if problem:
                     return self.send(409, problem)
                 number = len(state["rounds"]) + 1
@@ -2618,6 +2664,14 @@ def main(argv=None):
     p.add_argument("--project", default=os.path.basename(os.getcwd()))
     p.add_argument("--leader", default="Leader")
     p.set_defaults(func=cmd_new)
+    p = sub.add_parser("batch", help="add a tracked batch to the project's Home: a lane backed by one GitHub issue "
+                                     "and its sub-issues, with stages and to-dos but no document (Claude's command)")
+    p.add_argument("--topic", required=True, help="the lane's name, for example \"Mockup fixes\"")
+    p.add_argument("--project", default=os.path.basename(os.getcwd()))
+    p.add_argument("--leader", default="Leader")
+    p.add_argument("--repo", required=True, help="the GitHub repository of the issue, as owner/name")
+    p.add_argument("--issue", type=int, required=True, help="the number of the issue that holds the sub-issues")
+    p.set_defaults(func=cmd_batch)
     p = sub.add_parser("publish", help="publish a round (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--file", required=True, help="JSON file: {\"blocks\": [...]}")
