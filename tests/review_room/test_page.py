@@ -2903,8 +2903,10 @@ class ReviewPage(unittest.TestCase):
                              " document.activeElement.closest('dialog') === i.closest('dialog')]; })()")
             self.assertEqual(seen, [True, "Screenshot of A wide page", 1200, 700, True], close)
             # A click on the screenshot itself keeps the view open.
-            middle = self.page(f"(function () {{ var r = {view}.getBoundingClientRect();"
-                               " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+            # A real click hits the layout the browser last drew; wait until the open dialog is drawn.
+            middle = self.page(f"new Promise(function (done) {{ requestAnimationFrame(function () {{"
+                               f" requestAnimationFrame(function () {{ var r = {view}.getBoundingClientRect();"
+                               " done([r.left + r.width / 2, r.top + r.height / 2]); }); }); })")
             self.browser.click_at(*middle)
             self.assertTrue(self.page(f"!!{view}"))
             if close == "Escape":
