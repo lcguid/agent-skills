@@ -122,7 +122,10 @@ STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
           "/page.css": ("page.css", "text/css; charset=utf-8"),
           # The tab icon. Its own <style> picks the colour for a light or a dark browser theme; it needs no
           # script and loads nothing.
-          "/icon.svg": ("icon.svg", "image/svg+xml", "default-src 'none'; style-src 'unsafe-inline'"),
+          # icon-new.svg is the same icon with a green dot: the page shows it while its tab has changes the
+          # reader has not seen.
+          **{f"/{name}": (name, "image/svg+xml", "default-src 'none'; style-src 'unsafe-inline'")
+             for name in ("icon.svg", "icon-new.svg")},
           **{f"/fonts/AtkinsonHyperlegibleNext-{part}.woff2": (f"fonts/AtkinsonHyperlegibleNext-{part}.woff2", "font/woff2")
              for part in ("latin", "latin-ext")}}
 

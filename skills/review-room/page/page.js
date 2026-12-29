@@ -1260,6 +1260,7 @@
       if (text === lastComments) return;
       lastComments = text;
       comments = data.comments;
+      hearComments(comments);
       keep(drawConversations);
     });
   }
@@ -1798,6 +1799,7 @@
   // (comments close, or the leader submits), the page draws the round again.
   function checkRound() {
     return api('/api/state').then(function (state) {
+      hearRound(state.round);
       if (state.round === shownRound) {
         if (state.can.join() !== lastCan) return redraw(state);
         if (state.updated.join() !== shownUpdated) offerReload('The leader applied a change from the chat. ');
@@ -2419,9 +2421,60 @@
 
   // The browser tab's title: the topic and the project, so the leader tells review tabs apart. While Claude
   // waits for the leader, the leader's tab starts with a marker, so the tab asks for attention even in the background.
-  var titleParts = { name: 'Review', waiting: false };
+  // Changes that arrive while the tab is in the background (a new round, a comment, a reply, a clarification,
+  // a ticket done) count as new: the title starts with "(N new)" and the icon gets a green dot, until the reader
+  // looks at the tab again. "● Waiting" comes first: while Claude waits, the title and the icon show only that,
+  // and the count goes on under it.
+  var titleParts = { name: 'Review', waiting: false, fresh: 0 };
   function showTitle() {
-    document.title = (titleParts.waiting ? '● Waiting · ' : '') + titleParts.name;
+    var dot = !titleParts.waiting && titleParts.fresh > 0;
+    document.title = (titleParts.waiting ? '● Waiting · ' : dot ? '(' + titleParts.fresh + ' new) ' : '') + titleParts.name;
+    var icon = document.querySelector('link[rel=icon]'), href = dot ? '/icon-new.svg' : '/icon.svg';
+    if (icon && icon.getAttribute('href') !== href) icon.setAttribute('href', href);
+  }
+
+  function countNew(n) {
+    if (!n || !document.hidden) return;
+    titleParts.fresh += n;
+    showTitle();
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !titleParts.fresh) return;
+    titleParts.fresh = 0;
+    showTitle();
+  });
+
+  // What the page received before, so it counts only what is new: the messages of each thread, the latest
+  // round and the tickets that are done. Null until the first answer, so what the page finds at load is not new.
+  var heardMessages = null, heardRound = null, heardDone = null;
+
+  function hearComments(list) {
+    var now = {}, added = 0;
+    list.forEach(function (c) {
+      now[c.id] = 1 + c.replies.length;
+      if (heardMessages) added += Math.max(0, now[c.id] - (heardMessages[c.id] || 0));
+    });
+    heardMessages = now;
+    countNew(added);
+  }
+
+  function hearRound(round) {
+    if (heardRound !== null && round > heardRound) countNew(round - heardRound);
+    heardRound = Math.max(heardRound || 0, round);
+  }
+
+  function hearTickets(t) {
+    if (!t || !t.list) return;
+    var now = {}, added = 0;
+    t.list.forEach(function (ticket) {
+      if (ticket.state !== 'merged' && ticket.state !== 'closed') return;
+      var key = ticket.repo + '#' + ticket.number;
+      now[key] = true;
+      if (heardDone && !heardDone[key]) added += 1;
+    });
+    heardDone = now;
+    countNew(added);
   }
 
   // Claude's status in the top bar: Waiting for you (amber, with the reason and maybe a link that opens in
@@ -2464,6 +2517,7 @@
       var text = JSON.stringify(wf);
       if (text === lastWorkflow) return;
       lastWorkflow = text;
+      hearTickets(wf.tickets);
       keep(function () {
         renderStatus(wf.status);
         renderWorkflowBar(wf);
@@ -2539,6 +2593,7 @@
     finalSaved = '';
     finalParts = null;
     titleParts.name = state.topic + ' · ' + state.project;
+    hearRound(state.round);
     showTitle();
     document.getElementById('topic').textContent = state.topic;
     var meta = document.getElementById('meta');
