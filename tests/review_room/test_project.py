@@ -156,6 +156,13 @@ class Project(unittest.TestCase):
         self.assertEqual(self.token(again["home"]), self.token(first["home"]))
         self.assertEqual(self.get(f"{again['ready']}/api/home?t={self.token(first['home'])}")[0], 200)
 
+    def test_the_page_files_and_both_tab_icons_load_from_the_root_and_under_a_review(self):
+        lines = self.serve("--project", "demo")
+        for path in ("/icon.svg", "/icon-new.svg", "/page.js", "/home.js", "/page.css"):
+            for base in (lines["ready"], f"{lines['ready']}/r/{self.slug(self.csv)}"):
+                with self.subTest(path=path, base=base):
+                    self.assertEqual(self.get(base + path)[0], 200)
+
     # Isolation: each review keeps its own links; the Home refuses every link but the project's.
 
     def test_a_review_link_works_only_in_its_own_review(self):
