@@ -133,6 +133,7 @@ REOPEN_WAKES = {"leader"}
 # The page files that the server sends without a link: code, the rating scales, styles and the bundled reading font
 # (Atkinson Hyperlegible Next, SIL Open Font License; the licence is fonts/OFL.txt next to the files).
 STATIC = {"/page.js": ("page.js", "text/javascript; charset=utf-8"),
+          "/common.js": ("common.js", "text/javascript; charset=utf-8"),
           "/home.js": ("home.js", "text/javascript; charset=utf-8"),
           "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
           "/scales.js": ("scales.js", "text/javascript; charset=utf-8"),
