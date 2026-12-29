@@ -19,7 +19,7 @@ def find():
     return next((path for path in map(shutil.which, BROWSERS) if path), None)
 
 
-class Browser:
+class Chromium:
     def __init__(self, executable):
         self.profile = tempfile.mkdtemp(prefix="review-room-browser-")
         to_browser_r, self._to_browser = os.pipe()

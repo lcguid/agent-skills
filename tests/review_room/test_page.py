@@ -82,7 +82,7 @@ class ReviewPage(unittest.TestCase):
         with open(round_file, "w") as f:
             json.dump(ROUND, f)
         run("publish", "--review", self.review, "--file", round_file, env=self.env)
-        self.browser = browser.Browser(BROWSER)
+        self.browser = browser.Chromium(BROWSER)
         self.addCleanup(self.browser.close)
         self.browser.open(f"{self.base}/?t={self.leader}")
         self.browser.wait_for("document.querySelector('[data-block=\"us-1\"]') !== null")
