@@ -2675,8 +2675,14 @@
     }
   }
 
+  // A link can name a question card after its tab, for example #review/q-format (the Home's Go does): the page
+  // then goes to that card once the round is drawn.
+  var cardOfLink = '';
+
   function setUpTabs() {
-    var first = location.hash.length > 1 && document.getElementById('tab-' + location.hash.slice(1));
+    var hash = location.hash.slice(1).split('/');
+    var first = hash[0] && document.getElementById('tab-' + hash[0]);
+    try { cardOfLink = hash[1] ? decodeURIComponent(hash[1]) : ''; } catch (e) { cardOfLink = ''; }
     if (first && first.closest('.tabs')) selectTab(first);
     Array.prototype.forEach.call(document.querySelectorAll('[role=tab]'), function (tab) {
       tab.addEventListener('click', function () { selectTab(tab); });
@@ -2903,6 +2909,7 @@
       lastAnswers = JSON.stringify(both[1].answers);
       takeAnswers(both[1].answers);
       render(both[0]);
+      if (cardOfLink) goToCard(cardOfLink);
     })
     .then(function () { sayOpen().catch(function () {}); })
     .then(refreshAnswers)

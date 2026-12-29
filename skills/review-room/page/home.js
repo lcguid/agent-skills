@@ -35,14 +35,12 @@
     return /^(\/r\/|https?:\/\/)/.test(lane.link || '') ? lane.link + '#' + tab : null;
   }
 
+  // A link to a place: a page on this server opens here; an https page opens in a new tab (common.httpsLink).
   function linkTo(href, cls, text, label) {
-    var a = el('a', cls, text);
-    a.href = href;
+    var a = /^https:/.test(href) ? common.httpsLink(href, text, cls) : el('a', cls, text);
+    if (a.tagName !== 'A') return a;
+    if (!a.href) a.href = href;
     if (label) a.setAttribute('aria-label', label);
-    if (/^https:/.test(href)) {
-      a.rel = 'noopener noreferrer';
-      a.target = '_blank';
-    }
     return a;
   }
 
@@ -85,36 +83,27 @@
     row.dataset.todo = t.id;
     row.dataset.kind = t.kind;
     row.dataset.review = lane.slug;
-    var text = el('span', 'todo-text');
-    text.appendChild(el('span', 'todo-topic', lane.topic + ' · '));
-    var code = null;
-    if (t.command) {
-      code = el('code', null, t.command);
-      var at = t.text.indexOf(t.command);
-      text.appendChild(document.createTextNode(at < 0 ? t.text + ' ' : t.text.slice(0, at)));
-      text.appendChild(code);
-      if (at >= 0) text.appendChild(document.createTextNode(t.text.slice(at + t.command.length)));
-    } else {
-      text.appendChild(document.createTextNode(t.text));
-    }
-    row.appendChild(text);
+    var parts = common.todoText(t), code = parts.code;
+    parts.text.insertBefore(el('span', 'todo-topic', lane.topic + ' · '), parts.text.firstChild);
+    row.appendChild(parts.text);
     var status = el('span', 'hint copied');
     status.setAttribute('role', 'status');
     var actions = el('span', 'todo-actions');
     var action = todoAction(lane, t, code, status);
     if (action) actions.appendChild(action);
-    if (!t.found && !lane.elsewhere && /^\/r\//.test(lane.link || '')) actions.appendChild(tickButton(lane, t, status));
+    if (!t.found && lane.path) actions.appendChild(tickButton(lane, t, status));
     row.appendChild(actions);
     row.appendChild(status);
     return row;
   }
 
   // The button of a to-do: Copy for a command, Open PR or Answer for its link, Go to the question cards of the
-  // review, or Answer on the topic's own Now tab, where the chat with Claude is one click away.
+  // review (its first open card), or Answer on the topic's own Now tab, where the chat with Claude is one click away.
   function todoAction(lane, t, code, status) {
     if (t.kind === 'command') return common.copyButton(t.command, code, status, 'todo-go');
     var label = t.kind === 'approve' ? 'Open PR' : t.kind === 'question' ? 'Go' : 'Answer';
-    var href = /^https:\/\/\S+$/.test(t.link || '') ? t.link : placeOf(lane, t.kind === 'question' ? 'review' : 'now');
+    var href = /^https:\/\/\S+$/.test(t.link || '') ? t.link
+      : placeOf(lane, t.kind === 'question' ? 'review/' + encodeURIComponent(t.questions[0]) : 'now');
     return href && linkTo(href, 'todo-go', label, label + ': ' + lane.topic + ' · ' + t.text);
   }
 
@@ -126,7 +115,8 @@
     done.setAttribute('aria-label', 'Done: ' + lane.topic + ' · ' + t.text);
     done.addEventListener('click', function () {
       done.disabled = true;
-      var path = lane.link.replace('/?t=', '/api/todos/' + encodeURIComponent(t.id) + '/tick?t=');
+      var leader = new URL(lane.link, location.href).searchParams.get('t') || '';
+      var path = lane.path + '/api/todos/' + encodeURIComponent(t.id) + '/tick?t=' + encodeURIComponent(leader);
       fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' })
         .then(function (r) {
           if (!r.ok) return r.text().then(function (msg) { throw new Error(msg || 'The server refused the tick.'); });
@@ -152,9 +142,12 @@
     var head = el('h3');
     var place = placeOf(lane, 'now');
     head.appendChild(place ? linkTo(place, null, lane.topic) : el('span', null, lane.topic));
-    if (lane.issue) {
+    if (lane.kind === 'batch') {
       head.appendChild(el('span', 'meta', ' · Tracked batch '));
       head.appendChild(common.githubLink(lane.issue.url, lane.issue.repo + '#' + lane.issue.number));
+    } else if (lane.tickets && lane.tickets.linked) {
+      head.appendChild(el('span', 'meta', ' · spec '));
+      head.appendChild(common.githubLink(lane.tickets.spec_url, lane.tickets.repo + '#' + lane.tickets.spec));
     }
     box.appendChild(head);
     var pills = el('ol', 'stage-pills');
@@ -174,7 +167,7 @@
     var last = null;   // the stage closed last; of two closed at the same time, the later stage
     lane.stages.forEach(function (s) { if (s.state === 'closed' && (!last || s.at >= last.at)) last = s; });
     if (last) box.appendChild(el('p', 'lane-focus', last.name + ': ' + last.focus));
-    if (lane.warning) box.appendChild(common.stageWarning(lane.warning, lane.issue ? 'Open the issue' : null));
+    if (lane.warning) box.appendChild(common.stageWarning(lane.warning, lane.kind === 'batch' ? 'Open the issue' : null));
     return box;
   }
 
@@ -197,8 +190,7 @@
         line.dataset.review = lane.slug;
         var label = lane.status.kind === 'waiting' ? 'Waiting for you' : 'Working';
         line.appendChild(document.createTextNode(lane.topic + ' · ' + label + ': '));
-        line.appendChild(/^https:\/\/\S+$/.test(lane.status.link || '') ? linkTo(lane.status.link, null, lane.status.text)
-          : el('span', null, lane.status.text));
+        line.appendChild(common.httpsLink(lane.status.link, lane.status.text));
         rows.appendChild(line);
       }
       if (lane.preparing) rows.appendChild(el('li', 'claude-status', lane.topic + ' · Preparing the next step, ' +

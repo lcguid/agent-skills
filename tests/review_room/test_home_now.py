@@ -120,6 +120,7 @@ class HomeNow(unittest.TestCase):
         lanes = self.lanes()
         csv, pdf = lanes["csv-export"], lanes["pdf-export"]
         self.assertEqual((csv["kind"], csv["issue"], csv["closed"]), ("review", None, None))
+        self.assertEqual(csv["path"], "/r/csv-export")
         self.assertEqual([s["id"] for s in csv["stages"]], ["grill", "spec", "tickets", "build", "merge"])
         self.assertEqual([s["state"] for s in csv["stages"]], ["current", "open", "open", "open", "open"])
         self.assertEqual([(t["id"], t["found"], t["text"]) for t in csv["todos"]],

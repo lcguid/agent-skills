@@ -74,12 +74,13 @@ class HomeNowPage(unittest.TestCase):
                                 "csv-export | CSV export · Approve PR #77Open PRDone",
                                 "pdf-export | PDF export · Pick on 1 question card in ReviewGo"])
         go = self.browser.js("document.querySelector('[data-review=\"pdf-export\"] .todo-go').getAttribute('href')")
-        self.assertEqual(go, f"/r/pdf-export/?t={self.pdf['leader_token']}#review")
+        self.assertEqual(go, f"/r/pdf-export/?t={self.pdf['leader_token']}#review/q-format")
         pr = self.browser.js("document.querySelector('[data-todo=\"t2\"] .todo-go').getAttribute('href')")
         self.assertEqual(pr, "https://github.com/lcguid/agent-skills/pull/77")
-        self.browser.open(self.lines["ready"] + go)   # what a click on Go opens: the review, on its Review tab
+        self.browser.open(self.lines["ready"] + go)   # what a click on Go opens: the review, at the open card
         self.browser.wait_for("document.querySelector('[data-block=\"q-format\"]') !== null && "
-                              "!document.getElementById('review-tab').hidden")
+                              "!document.getElementById('review-tab').hidden && "
+                              "document.activeElement === document.getElementById('b-q-format')")
 
     def test_lanes_show_each_topic_in_flight_with_its_stages_and_closed_topics_sit_below(self):
         self.cli("stage", "--review", self.csv["review"], "--close", "grill", "--result", "lcguid/agent-skills#86",

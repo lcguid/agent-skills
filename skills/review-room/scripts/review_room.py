@@ -899,6 +899,7 @@ def lane_view(name, state, older):
     return {"slug": name, "topic": state["topic"], "round": latest_round(state)["number"],
             "finished": bool(state.get("finished")), "elsewhere": older is not None,
             "link": leader and (f"{older}/?t={leader}" if older else f"/r/{name}/?t={leader}"),
+            "path": f"/r/{name}" if leader and not older else None,   # where the Home sends a tick, with the leader's link
             "kind": "batch" if batch else "review",
             "issue": batch and {**batch, "url": tickets.issue_url(batch["repo"], batch["number"])},
             "stages": stages.view(closed_stages(state), flow["step"]), "closed": state.get("closed"),
