@@ -2683,6 +2683,7 @@
       list.appendChild(item);
     });
     card.appendChild(list);
+    if (wf.warning) card.appendChild(stageWarning(wf.warning));
     if (wf.closed) {
       var result = el('p', 'now-result', 'Result: ');
       result.appendChild(resultLink(wf.closed));

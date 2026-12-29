@@ -1149,6 +1149,18 @@ class ReviewPage(unittest.TestCase):
         self.assertEqual(self.page("document.querySelector('#now-where li[data-stage=grill]').textContent"),
                          "✓ Grill with docs")
 
+    def test_the_now_tab_shows_the_github_warning_until_the_stage_closes(self):
+        self.set_step("build")
+        self.gh_answers((10, "Tracer bullet", ["MERGED"]), (11, "Export", ["MERGED"]))
+        run("tickets", "--review", self.review, "--repo", "lcguid/agent-skills", "--spec", "86", env=self.env)
+        self.open_now()
+        now = "document.querySelector('#now-where .stage-warning')"
+        self.assertIn("but the stage is still Build.", self.wait(f"!!{now} && {now}.textContent"))
+        self.assertEqual(self.page(f"{now}.querySelector('a').getAttribute('href')"),
+                         "https://github.com/lcguid/agent-skills/issues/86")
+        self.stage("--close", "build", "--result", "lcguid/agent-skills#86", "--focus", "Every ticket is built.")
+        self.wait(f"!{now}")
+
     def test_a_closed_review_says_so_on_the_now_tab_and_shows_no_next_open_question(self):
         self.open_questions_round()
         self.open_review(f"{self.base}/?t={self.leader}")
