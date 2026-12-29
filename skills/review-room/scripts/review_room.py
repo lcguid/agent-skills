@@ -761,8 +761,41 @@ def workflow_page(state):
     Claude's status."""
     flow = workflow_of(state)
     return {**workflow.view(flow), "stages": stages.view(closed_stages(state), flow["step"]),
-            "closed": state.get("closed"), "tickets": tickets_page(state),
+            "closed": state.get("closed"), "warning": warning_view(state), "tickets": tickets_page(state),
             "finished": finished_view(state), "status": state.get("status")}
+
+
+def mismatch_of(state):
+    """The GitHub check, now: the current stage when the last refresh of the spec issue shows that the work is
+    past it, with the spec issue's link; or None. A closed review is never checked."""
+    if state.get("closed"):
+        return None
+    tracker = state.get("tickets")
+    found = stages.mismatch(closed_stages(state), workflow_of(state)["step"], tickets.facts(tracker))
+    return found and {**found, "url": tickets.issue_url(tracker["repo"], tracker["spec"])}
+
+
+def same_mismatch(kept, found):
+    return bool(kept and found) and (kept["stage"], kept["fact"]) == (found["stage"], found["fact"])
+
+
+def check_stages(review, state):
+    """Compare the current stage with GitHub after a refresh. A new mismatch writes one line to the event log,
+    which wakes Claude, and stays the warning until it clears: the stage moves, or GitHub changes. Call it under
+    LOCK; it runs no gh."""
+    found, kept = mismatch_of(state), state.get("warning")
+    if found is None:
+        state.pop("warning", None)
+    elif not same_mismatch(kept, found):
+        event = append_event(review, {"type": "mismatch", **found})
+        state["warning"] = {"stage": found["stage"], "fact": found["fact"], "since": event["at"]}
+
+
+def warning_view(state):
+    """The warning as every reader sees it, or None. It shows only after the refresh wrote its event, and it
+    clears at once when the stage moves."""
+    found, kept = mismatch_of(state), state.get("warning")
+    return {**found, "since": kept["since"]} if same_mismatch(kept, found) else None
 
 
 def track_tickets(review, wake, elsewhere):
@@ -787,6 +820,7 @@ def track_tickets(review, wake, elsewhere):
                     tracker = state.get("tickets")
                     if tracker and (tracker["repo"], tracker["spec"]) == (linked["repo"], linked["spec"]):
                         tickets.record(tracker, result, now())
+                        check_stages(review, state)
                         save(review, state)
         except Exception as e:   # noqa: BLE001 — the tracker must outlive one bad refresh
             print(f"The ticket tracker skipped a refresh: {e}", file=sys.stderr, flush=True)
@@ -2388,7 +2422,7 @@ def cmd_finish(args):
 
 def cmd_stage(args):
     """Close a stage with its result and focus, reopen a stage, close or reopen the review; then print the
-    stages and the close of the review as JSON."""
+    stages, the close of the review and the GitHub check's warning as JSON."""
     closing = args.close or args.close_review
     if bool(closing) != (args.result is not None and args.focus is not None):
         sys.exit("Give --result and --focus with --close or --close-review, and only then, for example: "
@@ -2403,7 +2437,8 @@ def cmd_stage(args):
     elif args.reopen_review:
         request(args.review, "claude", "/api/review/reopen", {})
     shown = json.loads(request(args.review, "claude", "/api/workflow"))
-    print(json.dumps({"stages": shown["stages"], "closed": shown["closed"]}, ensure_ascii=False))
+    print(json.dumps({"stages": shown["stages"], "closed": shown["closed"], "warning": shown["warning"]},
+                     ensure_ascii=False))
 
 
 def cmd_wait(args):
