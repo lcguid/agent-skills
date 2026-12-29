@@ -392,7 +392,7 @@
      side by side when the card is wide enough, and stack on a phone. */
   .pictures { container: pictures / inline-size; }
   .mockup-row { display: grid; gap: .75rem; margin-top: .375rem; }
-  @container pictures (inline-size >= 32rem) { .mockup-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
+  @container pictures (inline-size >= 28rem) { .mockup-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); } }
   .mockup {
     display: grid; align-content: start; gap: .375rem; min-width: 0; padding: .5rem;
     border: 1px solid var(--claude-line); border-radius: 8px; background: var(--surface);
