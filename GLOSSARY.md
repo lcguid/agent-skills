@@ -185,5 +185,13 @@ The list of every to-do on the Now tab, each with its button: Open PR, Copy, Go 
 _Avoid_: Inbox, tasks, Waiting for you (that is Claude's status in the top bar)
 
 **To-do**:
-One thing the leader must do. A **found** to-do comes from a fact the server already has: open question cards in the latest round, a command that is ready to type, or a ticket's pull request that waits for the leader's approval; it leaves by itself when its fact changes, and nobody ticks it. An **added** to-do is one that only Claude knows, for example "Answer in the terminal"; Claude adds it with a text, a kind and maybe a link or a command, and clears it; the leader ticks it with Done, which wakes Claude.
+One thing the leader must do. A **found** to-do comes from a fact the server already has: open question cards in the latest round, a command that is ready to type, or a sign-off request; it leaves by itself when its fact changes, and nobody ticks it. An **added** to-do is one that only Claude knows, for example "Answer in the terminal"; Claude adds it with a text, a kind and maybe a link or a command, and clears it; the leader ticks it with Done, which wakes Claude.
 _Avoid_: Task, ticket (a ticket is a GitHub issue), action item
+
+**Sign-off request**:
+A ticket's pull request that waits for the leader, at its head commit: a found to-do with Open PR and Sign off, and a Sign off button on its Progress row. It names the exact commit and each check of that commit. It leaves when the leader signs off that commit, and it comes back when a new commit arrives.
+_Avoid_: Approval request, review request (that is GitHub's)
+
+**Sign-off**:
+The leader's word, given in the review room with the leader link, that Claude may merge one pull request at exactly one commit. It is stored in the review with the commit, the leader, the time and a state: valid, voided (a new commit or a closed pull request) or merged. Only the leader link makes one, and only while every check of the commit is green. It wakes Claude, and the server records it on GitHub with a comment. The comment alone is not a sign-off (ADR-0010).
+_Avoid_: Approval, OK, LGTM

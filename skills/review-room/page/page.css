@@ -791,6 +791,7 @@
     &[data-state=in_progress] .ticket-state, &[data-state=pr_open] .ticket-state { color: var(--open); }
     &[data-state=merged] .ticket-state { color: var(--done); }
     & .approval { margin: 0; font-size: .875rem; font-weight: 700; color: var(--open); }
+    & .approval.signed { color: var(--done); }
   }
   /* Started, Estimate and Done of a ticket, on their own line under its title. */
   .ticket-times {
@@ -849,6 +850,35 @@
     display: inline-block; padding: .1875rem .625rem; border: 1px solid var(--open); border-radius: 6px;
     background: var(--open); color: var(--surface); font-size: .8125rem; font-weight: 700; line-height: 1.4; text-decoration: none;
     &:hover { border-color: var(--ink); }
+  }
+  /* A sign-off request: Open PR is a quiet link, and Sign off is the row's one main action, in the colour of done. */
+  .todo-more {
+    display: inline-block; padding: .1875rem .625rem; border: 1px solid var(--line-strong); border-radius: 6px;
+    color: var(--ink); font-size: .8125rem; line-height: 1.4; text-decoration: none;
+    &:hover { border-color: var(--ink); }
+  }
+  .todo-go.signoff-go { border-color: var(--done); background: var(--done); color: var(--surface); cursor: pointer; }
+  .ticket .signoff-go { padding-block: .125rem; }
+  .signoff-dialog {
+    & .signoff-pr { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+    & .signoff-summary { margin: 0 0 .375rem; font-weight: 700; }
+    & .signoff-summary[data-state=green] { color: var(--done); }
+    & .signoff-summary:is([data-state=running], [data-state=none]) { color: var(--open); }
+    & .signoff-summary[data-state=red] { color: var(--risk); }
+    & .signoff-checks { list-style: none; margin: 0; padding: 0; }
+    & .signoff-checks li {
+      display: flex; gap: .5rem; align-items: baseline; padding: .375rem 0; border-bottom: 1px solid var(--line);
+      overflow-wrap: anywhere;
+    }
+    & .check-mark { width: 1rem; flex: none; font-weight: 700; }
+    & .check-state { margin-left: auto; color: var(--muted); font-size: .875rem; }
+    & li[data-state=green] .check-mark { color: var(--done); }
+    & li[data-state=running] .check-mark { color: var(--open); }
+    & li[data-state=red] :is(.check-mark, .check-state) { color: var(--risk); }
+    & .signoff-exact { margin: .75rem 0 0; padding: .5rem 0; }
+    & code { font: .9375rem var(--mono); }
+    & button.signoff { background: var(--done); border-color: var(--done); color: var(--surface); }
+    & button.signoff:disabled { opacity: .45; cursor: not-allowed; }
   }
   .all-done { color: var(--done); font-weight: 700; }
   .doing li, .closed-stages li { padding: .375rem 0; border-bottom: 1px solid var(--line); &:last-child { border-bottom: 0; } }

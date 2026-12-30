@@ -2140,7 +2140,7 @@ class ReviewPage(unittest.TestCase):
         self.wait(f"!!{self.ticket_row(11)} && !!{self.ticket_row(11)}.querySelector('.approval')")
         mark = self.page(f"(function () {{ var m = {self.ticket_row(11)}.querySelector('.approval'), a = m.querySelector('a');"
                          " return [m.textContent, a.getAttribute('href'), a.target, a.rel]; })()")
-        self.assertEqual(mark[:3], ["Waits for your approval: PR #61", "https://github.com/lcguid/agent-skills/pull/61",
+        self.assertEqual(mark[:3], ["Waits for your sign-off: PR #61", "https://github.com/lcguid/agent-skills/pull/61",
                                     "_blank"])
         self.assertIn("noopener", mark[3])
         self.assertEqual(self.page("document.querySelectorAll('#tickets .approval').length"), 1)

@@ -71,7 +71,7 @@
   // What the page shares with the Home: common.js, which loads first.
   var common = window.REVIEW_ROOM_COMMON;
   var SVG_NS = common.SVG_NS, el = common.el, buildDrawing = common.buildDrawing, copyButton = common.copyButton,
-      resultLink = common.resultLink, httpsLink = common.httpsLink, todoText = common.todoText, stageWarning = common.stageWarning, githubLink = common.githubLink,
+      resultLink = common.resultLink, httpsLink = common.httpsLink, todoText = common.todoText, signOffButton = common.signOffButton, stageWarning = common.stageWarning, githubLink = common.githubLink,
       when = common.when, timeOf = common.timeOf, drawTimeline = common.drawTimeline;
 
   function api(path, payload) {
@@ -2300,12 +2300,32 @@
     return list;
   }
 
-  // The pull request of a ticket that waits for the leader's approval, with its link.
+  // The pull request of a ticket that waits for the leader's sign-off, with its link; or who signed off its head
+  // commit. The leader's row gets Sign off.
   function approvalMark(pr) {
-    var mark = el('p', 'approval', me.role === 'leader' ? 'Waits for your approval: ' : 'Waits for the leader\'s approval: ');
+    var leader = me.role === 'leader';
+    if (pr.signed_off) {
+      var signed = el('p', 'approval signed', (leader ? 'You signed off ' : pr.signed_off.by + ' signed off '));
+      signed.appendChild(githubLink(pr.url, 'PR #' + pr.number));
+      signed.appendChild(document.createTextNode(' at commit ' + pr.signed_off.commit.slice(0, 7) + '. Claude merges it.'));
+      return signed;
+    }
+    var mark = el('p', 'approval', leader ? 'Waits for your sign-off: ' : 'Waits for the leader\'s sign-off: ');
     mark.appendChild(githubLink(pr.url, 'PR #' + pr.number));
     return mark;
   }
+
+  // The sign-off request of a ticket's pull request, in the shape of the to-do's request.
+  function requestOf(ticket) {
+    var pr = ticket.needs_approval;
+    return { repo: pr.repo, pr: pr.number, url: pr.url, title: pr.title, commit: pr.commit, checks: pr.checks,
+             checks_state: pr.checks_state, ticket: ticket.number, ticket_title: ticket.title };
+  }
+
+  // A sign-off from the review page: it goes to this review's server with this page's link, and the to-dos and
+  // the tickets are read again after it.
+  function sendSignOff(body) { return api('/api/signoffs', body); }
+  function afterSignOff() { return Promise.all([refreshTodos(), refreshWorkflow()]); }
 
   // The timeline section, above the ticket list. It is drawn again with each refresh of the list (the
   // server reads the list every minute), so the now line moves on.
@@ -2349,7 +2369,13 @@
         item.dataset.state = ticket.state;
         item.appendChild(el('span', 'ticket-state', ticket.state_name));
         item.appendChild(githubLink(ticket.url, '#' + ticket.number + ' ' + ticket.title));
-        if (ticket.needs_approval) item.appendChild(approvalMark(ticket.needs_approval));
+        if (ticket.needs_approval) {
+          item.appendChild(approvalMark(ticket.needs_approval));
+          if (!ticket.needs_approval.signed_off && can.sign_off) {
+            item.appendChild(signOffButton(requestOf(ticket), sendSignOff, afterSignOff,
+              'Sign off PR #' + ticket.needs_approval.number + ' of ticket #' + ticket.number));
+          }
+        }
         var times = ticketTimes(ticket);
         if (times.firstChild) item.appendChild(times);
         list.appendChild(item);
@@ -2564,13 +2590,15 @@
     var actions = el('span', 'todo-actions');
     var action = todoAction(t, code, status);
     if (action) actions.appendChild(action);
+    if (t.kind === 'signoff' && can.sign_off) actions.appendChild(signOffButton(t.request, sendSignOff, afterSignOff));
     if (!t.found && can.tick_todo) actions.appendChild(tickButton(t, status));
     row.appendChild(actions);
     row.appendChild(status);
     return row;
   }
 
-  // The button of a to-do: Open PR, Copy, Go (to the card) or Answer (its link, or the chat with Claude).
+  // The button of a to-do: Open PR, Copy, Go (to the card) or Answer (its link, or the chat with Claude). A
+  // sign-off request has Open PR as a quiet link, and Sign off as its main action.
   function todoAction(t, code, status) {
     if (t.kind === 'command') return copyButton(t.command, code, status, 'todo-go');
     if (t.kind === 'question') {
@@ -2580,8 +2608,8 @@
       go.addEventListener('click', function () { goToCard(t.questions[0]); });
       return go;
     }
-    var label = t.kind === 'approve' ? 'Open PR' : 'Answer';
-    if (/^https:\/\/\S+$/.test(t.link || '')) return httpsLink(t.link, label, 'todo-go');
+    var label = t.kind === 'approve' || t.kind === 'signoff' ? 'Open PR' : 'Answer';
+    if (/^https:\/\/\S+$/.test(t.link || '')) return httpsLink(t.link, label, t.kind === 'signoff' ? 'todo-more' : 'todo-go');
     if (t.kind !== 'answer' || !can.chat) return null;
     var answer = el('button', 'todo-go', label);
     answer.type = 'button';

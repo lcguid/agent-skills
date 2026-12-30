@@ -357,7 +357,7 @@ python3 "$RR" wait --review "$REVIEW" --after 0
 ```
 
 - It exits when the event log has a line after event `--after`, and prints each new line as JSON, for example `{"n": 1, "type": "submit", "round": 1, "input": "Phones first. ...", "at": "2026-12-20T10:00:00Z"}`. `input` is the leader's final input, exactly as the preview showed it. It is missing when the leader submitted without one.
-- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16). `mismatch`: GitHub shows that the work is past the current stage (step 16). `todo_done`: the leader ticked a to-do that you added (step 17).
+- The `type` of a line tells you what to do. `submit`: answer the round (step 9). `ask`: clarify the leader's ask (step 9a). `show_me`: show a question card as a picture (step 9b). `chat`: answer the leader in the chat (step 10); a `chat` line with `improve` asks you to improve a diagram (step 11). `apply`: the leader applied a change that you proposed (step 10). `prepare`: the leader asks you to prepare the next workflow step (step 12). `reopen`: the leader reopened a closed stage or the closed review (step 16). `mismatch`: GitHub shows that the work is past the current stage (step 16). `todo_done`: the leader ticked a to-do that you added (step 17). `signoff`: the leader signed off a pull request (step 19).
 - Keep the `n` of the last line you handled. Start the next wait with `--after <that n>`, so that a submit made between two waits is not lost.
 - Without `--after`, it waits only for lines written after it starts.
 - Start it again after each line you handle: after each round you publish, and after each chat answer. Each round can be submitted once.
@@ -590,7 +590,7 @@ python3 "$RR" tickets --review "$REVIEW" --repo lcguid/agent-skills --spec 42
 - Without `--repo` and `--spec`, the command prints the tickets as JSON. Link a new spec issue the same way; its list starts empty.
 - `gh` must be installed and signed in on the leader's machine. Find the repository with `gh repo view --json nameWithOwner -q .nameWithOwner`.
 - Each ticket also shows, in the reader's local time: **Started** (when it last got the `in-progress` label), **Estimate** (when you expect it done) and **Done** (when its pull request merged, or the issue closed). The server reads Started and Done from GitHub; you set the Estimate. A ticket that is past its estimate and not done shows "late" in amber.
-- A ticket whose pull request is open, not a draft, not approved and without requested changes shows "Waits for your approval: PR #61", with a link. The page reads that from GitHub too.
+- A ticket whose pull request is open, not a draft, not approved and without requested changes shows "Waits for your sign-off: PR #61", with a link and Sign off (step 19). The page reads that from GitHub too.
 - Above the list, the Progress tab draws a **timeline** of the same tickets and redraws it on every refresh: one bar per ticket, from Started to Done (green), to the Estimate while it is built or its PR is open (blue), or to now when it is past its Estimate (red). A ticket not started shows "waiting to start". Each row shows a short label: the part of the title after a "review-room …:" start (for example, "chat-bubble threads with Waiting/Answered"), or the whole title when it has no such start. Write ticket titles so that this part stands alone. The scale is in hours of the reader's clock, and a thick line marks now. Do not publish a round to show build progress: that adds rounds and can replace a round with open question cards. Keep the estimates right instead; the timeline follows them.
 
 **Set an estimate when a ticket starts.** When you claim a ticket (or see that another session claimed one), set when you expect it done. Base it on recent tickets: look at the Started and Done times of the tickets that are done, in the JSON of the `tickets` command, and take a similar duration for a ticket of similar size. For example, if the last three tickets took 50 to 70 minutes, give a similar ticket 1h:
@@ -631,7 +631,7 @@ The top bar of every page shows your status, so the leader always sees whether y
 - **Whenever you stop for the leader, set Waiting for you.** Give a short reason, and a link when the leader acts on another page:
 
   ```bash
-  python3 "$RR" status --review "$REVIEW" --waiting "Approve PR #61" --link https://github.com/lcguid/agent-skills/pull/61
+  python3 "$RR" status --review "$REVIEW" --waiting "Sign off PR #61" --link https://github.com/lcguid/agent-skills/pull/61
   python3 "$RR" status --review "$REVIEW" --waiting "Type /to-tickets 51"
   python3 "$RR" status --review "$REVIEW" --waiting "Pick on 3 cards"
   ```
@@ -720,7 +720,7 @@ The Now tab's "Your turn" lists every to-do of the leader. The server finds thre
 
 - Open question cards in the latest round: "Pick on 2 question cards in Review", with Go. It leaves when every card has a pick, and it does not show while the leader cannot pick (a submitted round, a finished or a closed review).
 - A ready command: "Type /to-spec in the terminal", with Copy. It leaves when the step moves.
-- A ticket's pull request that waits for the leader's approval (step 13): "Approve PR #61: <title>", with Open PR. It leaves when GitHub says the pull request no longer waits.
+- A sign-off request (step 19): a ticket's pull request that waits for the leader (step 13), "Sign off PR #61: <title>", with Open PR and Sign off. It leaves when the leader signs off its head commit, or when GitHub says the pull request no longer waits. It comes back when a new commit arrives.
 
 **Add a to-do for everything else that you need from the leader**, at the same time as you set "Waiting for you" (step 15). For example:
 
@@ -735,7 +735,7 @@ python3 "$RR" todo --review "$REVIEW"
 - `--kind` is `answer` (the default; Answer opens the `--link`, or the chat with Claude), `approve` (Open PR; it needs `--link`) or `command` (Copy; it needs `--command`). The text is one line of at most 300 characters. A link must start with `https://`.
 - Each added to-do has an id, for example `t3`. **Clear it as soon as it is done**, for example when the leader answered in the terminal. A found to-do cannot be cleared.
 - The leader ticks an added to-do with Done. That ends it, and the wait command prints a line such as `{"n": 12, "type": "todo_done", "todo": "t3", "kind": "answer", "text": "...", "at": "..."}`. Act on it at once.
-- Without options, the command prints `{"todos": [...]}`: the found to-dos first, then the added ones. Each has `id`, `found` (true or false), `kind` (`question`, `command`, `approve` or `answer`), `text`, and `link`, `command` or `questions` (the open card ids) when it has one. Only the leader and you read the to-dos; an invited person sees the Now tab without "Your turn".
+- Without options, the command prints `{"todos": [...]}`: the found to-dos first, then the added ones. Each has `id`, `found` (true or false), `kind` (`question`, `command`, `signoff`, `approve` or `answer`), `text`, and `link`, `command`, `questions` (the open card ids) or `request` (a sign-off request, step 19) when it has one. Only the leader and you read the to-dos; an invited person sees the Now tab without "Your turn".
 - To-dos work on a closed or finished review too, for example while you build its tickets.
 - The Home's Now tab shows the to-dos of every review and tracked batch, with the topic in front. The leader can tick an added to-do there too; the tick goes to its review and wakes you the same way.
 
@@ -748,9 +748,41 @@ python3 "$RR" batch --project agent-skills --topic "Mockup fixes" --repo lcguid/
 ```
 
 - It prints `{"review": <folder>, "leader_token": ..., "claude_token": ..., "issue": <link>}`. Keep the folder: use it as `--review` for the batch's other commands. The project's server shows the batch on the Home at its next refresh; it needs no `serve`.
-- The sub-issues of the issue are the batch's tickets. The server reads them from GitHub every minute, like a spec issue's tickets (step 13), and the Home's Progress tab shows them on the timeline. A pull request that waits for the leader's approval becomes a to-do by itself.
+- The sub-issues of the issue are the batch's tickets. The server reads them from GitHub every minute, like a spec issue's tickets (step 13), and the Home's Progress tab shows them on the timeline. A pull request that waits for the leader becomes a sign-off request by itself (step 19).
 - Keep its stages, to-dos and status true with the same commands as for a review: `stage` (step 16), `todo` (step 17) and `status` (step 15). For example, close `grill`, `spec` and `tickets` with the issue as their result when the fixes are already listed, and the Build stage counts the tickets that are done.
 - A batch has no document: `publish` refuses it. When the work is over, close it with `stage --close-review`; it then shows under Closed topics.
+
+### 19. Merge only what the leader signed off
+
+A **sign-off** is the leader's word, given on the page with the leader link, that you may merge one pull request at exactly one commit. It is the merge approval (ADR-0010). A GitHub comment that says "Signed off" or "Approved" is not: you act with the leader's login, so GitHub cannot tell who wrote it. **Never sign off, and never write an approval comment yourself.** The server refuses your link.
+
+The leader signs off on the Now tab (of the review or of the Home) or on the ticket's Progress row. The dialog shows the pull request, its head commit and each check. Sign off works only while every check of that commit is green. Then:
+
+- The wait command prints a line such as `{"n": 14, "type": "signoff", "signoff": "so1", "repo": "lcguid/agent-skills", "pr": 61, "commit": "<40 hex digits>", "kind": "now", "url": "https://github.com/lcguid/agent-skills/pull/61", "at": "..."}`.
+- The server writes a GitHub comment for the record: "Signed off in the review room by <leader> for commit <sha>". Do not write one too.
+- Read the sign-offs, and merge exactly the signed commit, for example `gh pr merge 61 --squash --match-head-commit <commit>`. If GitHub refuses because the branch moved, do not merge: the next refresh voids the sign-off, and the request comes back.
+
+```bash
+python3 "$RR" signoffs --review "$REVIEW"
+```
+
+It prints `{"requests": [...], "signoffs": [...]}` (only the leader and you read it):
+
+```json
+{"requests": [{"repo": "lcguid/agent-skills", "pr": 62, "url": "https://github.com/lcguid/agent-skills/pull/62",
+               "title": "feat(review-room): ...", "commit": "<40 hex digits>",
+               "checks": [{"name": "Test Suite", "state": "running"}], "checks_state": "running",
+               "ticket": 12, "ticket_title": "..."}],
+ "signoffs": [{"id": "so1", "repo": "lcguid/agent-skills", "pr": 61, "url": "https://github.com/lcguid/agent-skills/pull/61",
+               "title": "fix(review-room): ...", "commit": "<40 hex digits>", "kind": "now", "by": "Leader",
+               "at": "2026-12-30T10:00:00Z", "state": "valid", "ended": null,
+               "comment": "posted", "comment_error": null}]}
+```
+
+- A **request** is a ticket's pull request that waits for the leader, with no valid sign-off for its head commit. `checks_state` is `green` (every check passed), `running`, `red` (a check failed) or `none` (no check reported yet). `commit` is `null` when GitHub did not send it; then nobody can sign off.
+- A **sign-off** has a `state`: `valid` (you may merge exactly `commit`), `voided` (a new head commit, a head commit that the refresh could not read, or the pull request closed without a merge) or `merged`. `ended` is when it stopped being valid. `kind` is `now`. `comment` is `pending`, `posted` or `failed` (with `comment_error`); a failed comment does not change the sign-off.
+- The ticket refresh (step 13) reads each pull request's head commit and checks in its one query, every minute, and voids or ends each sign-off. A ticket's `needs_approval` holds the same fields (`number`, `repo`, `url`, `title`, `commit`, `checks`, `checks_state`) and `signed_off` (`{"id", "by", "at", "commit"}` of the valid sign-off, or `null`).
+- Later kinds of sign-off add to the same list, with a new `kind`. Keep this shape when you read it.
 
 ## Credits
 

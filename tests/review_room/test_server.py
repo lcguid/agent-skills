@@ -1044,7 +1044,7 @@ class ReviewServer(unittest.TestCase):
         self.assertEqual(sorted(self.state(self.claude)["can"]),
                          ["add_todo", "attach_diagram", "chat", "clarify", "clear_todo", "close_review", "close_stage",
                           "draft_final", "estimate_tickets", "finish", "link_tickets", "propose", "publish_mockup", "read",
-                          "read_activity", "read_events", "read_final", "read_todos", "reopen", "reply", "reply_note",
+                          "read_activity", "read_events", "read_final", "read_signoffs", "read_todos", "reopen", "reply", "reply_note",
                           "set_status", "set_workflow"])
         self.assertIn("submit", self.state(self.leader)["can"])
         self.assertIn("pick", self.state(self.leader)["can"])
@@ -2660,7 +2660,8 @@ class ReviewServer(unittest.TestCase):
                         self.timed_issue(18, prs=[self.pull(69, decision="CHANGES_REQUESTED")]))
         self.link_spec()
         shown = self.tickets_when(lambda t: t["list"] is not None)["list"]
-        self.assertEqual([(t["number"], t["needs_approval"]) for t in shown], [
+        pr_of = lambda t: t["needs_approval"] and {k: t["needs_approval"][k] for k in ("number", "url")}
+        self.assertEqual([(t["number"], pr_of(t)) for t in shown], [
             (10, {"number": 61, "url": "https://github.com/lcguid/agent-skills/pull/61"}),
             (11, None), (12, None),
             (13, {"number": 64, "url": "https://github.com/lcguid/agent-skills/pull/64"}),
@@ -3993,7 +3994,7 @@ class ReviewServer(unittest.TestCase):
         self.tickets_when(lambda t: t["list"] is not None)
         [todo] = self.todos()
         self.assertEqual((todo["kind"], todo["found"], todo["text"], todo["link"]),
-                         ("approve", True, "Approve PR #61: Ticket 10",
+                         ("signoff", True, "Sign off PR #61: Ticket 10",
                           "https://github.com/lcguid/agent-skills/pull/61"))
         self.gh_answers(self.timed_issue(10, prs=[self.pull(61, decision="APPROVED")]))
         self.tickets_when(lambda t: len(t["list"]) == 1)
@@ -4176,6 +4177,7 @@ class ReviewServer(unittest.TestCase):
         "add a to-do": {"claude"},
         "clear a to-do": {"claude"},
         "tick a to-do": {"leader"},
+        "read the sign-offs": {"leader", "claude"},
         "pick an option": {"leader"},   # with a note, in the round that the submit below sends
         "submit": {"leader"},   # a submit is accepted once per round
         "reply to a note": {"claude"},   # after the submit; Claude replies to a note once
@@ -4287,6 +4289,7 @@ class ReviewServer(unittest.TestCase):
                 "add a to-do": lambda: self.add_todo(next(names), token=token),
                 "clear a to-do": lambda: self.clear_todo(todo, token=token),
                 "tick a to-do": lambda: self.tick_todo(todo, token=token),
+                "read the sign-offs": lambda: self.get(f"/api/signoffs?t={token}"),
             }
             before = self.what_the_leader_sees()
             status, _ = calls[action]()

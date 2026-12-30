@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import diagrams  # noqa: E402
 import mockups  # noqa: E402
 import project  # noqa: E402
+import signoffs  # noqa: E402
 import spec_issue  # noqa: E402
 import stages  # noqa: E402
 import tickets  # noqa: E402
@@ -105,6 +106,9 @@ PERMISSIONS = {
     "add_todo": ({"claude"}, "Only Claude adds a to-do. The page finds the others by itself."),
     "clear_todo": ({"claude"}, "Only Claude clears a to-do. The leader ticks it."),
     "tick_todo": ({"leader"}, "Only the leader ticks a to-do."),
+    # A sign-off lets Claude merge a pull request at one commit (ADR-0010), so only the leader's own link makes one.
+    "sign_off": ({"leader"}, "Only the leader signs off. Claude merges only what the leader signed off."),
+    "read_signoffs": ({"leader", "claude"}, "Only the leader and Claude read the sign-offs."),
     # The Home of the project. Only the project's own leader link has the role "home"; no link of a review
     # has it, so a review link never opens the Home, and the Home link is not a link into any review.
     "read_home": ({"home"}, "This link opens one review, not the Home. Open the review with it."),
@@ -781,8 +785,20 @@ def already_finished(finished):
 
 
 def tickets_page(state):
-    """The tickets as every reader sees them, with Claude's estimates and which ones are late now."""
-    return tickets.view(state.get("tickets"), state.get("estimates"), now())
+    """The tickets as every reader sees them, with Claude's estimates and which ones are late now. A pull request
+    that waits for the leader says whether the leader signed off its head commit ("signed_off": who and when)."""
+    shown = tickets.view(state.get("tickets"), state.get("estimates"), now())
+    for ticket in shown.get("list") or []:
+        pr = ticket["needs_approval"]
+        if pr:
+            signed = signoffs.valid_for(state.get("signoffs"), pr["repo"], pr["number"], pr["commit"])
+            ticket["needs_approval"] = {**pr, "signed_off": signed and {k: signed[k] for k in ("id", "by", "at", "commit")}}
+    return shown
+
+
+def signoffs_page(state):
+    """The sign-off requests and the sign-offs, as the leader and Claude read them."""
+    return signoffs.view(tickets_page(state).get("list"), state.get("signoffs"))
 
 
 def closed_stages(state):
@@ -856,7 +872,7 @@ def open_cards(state):
 
 def todos_page(state):
     """Every to-do, found and added, as the leader and Claude read it."""
-    found = todos.found(open_cards(state), workflow_of(state)["ready"], tickets_page(state).get("list"))
+    found = todos.found(open_cards(state), workflow_of(state)["ready"], signoffs_page(state)["requests"])
     return {"todos": todos.view(found, state.get("todos", []))}
 
 
@@ -882,11 +898,25 @@ def track_tickets(review, wake, elsewhere):
                     tracker = state.get("tickets")
                     if tracker and (tracker["repo"], tracker["spec"]) == (linked["repo"], linked["spec"]):
                         tickets.record(tracker, result, now())
+                        if result[1] is None:
+                            signoffs.settle(state.get("signoffs"), tracker["pulls"], now())
                         check_stages(review, state)
                         save(review, state)
         except Exception as e:   # noqa: BLE001 — the tracker must outlive one bad refresh
             print(f"The ticket tracker skipped a refresh: {e}", file=sys.stderr, flush=True)
         wake.wait(TICKETS_EVERY_S)
+
+
+def record_signoff(review, signoff):
+    """Write the GitHub comment of a new sign-off, then keep whether it worked. It runs in its own thread, so no
+    request waits for GitHub; gh runs without LOCK."""
+    error = signoffs.post_comment(signoff, GH_TIMEOUT_S)
+    with LOCK:
+        state = load(review)
+        kept = next((s for s in state.get("signoffs", []) if s["id"] == signoff["id"]), None)
+        if kept:
+            kept.update(comment="failed" if error else "posted", comment_error=error)
+            save(review, state)
 
 
 HOME_READER = {"role": "leader"}   # the Home shows each review as the review's own leader reads it
@@ -1236,6 +1266,12 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 state = load(self.review)
             return self.send(200, json.dumps(todos_page(state)), "application/json")
+        if url.path == "/api/signoffs":
+            if not self.allowed(person, "read_signoffs"):
+                return None
+            with LOCK:
+                state = load(self.review)
+            return self.send(200, json.dumps(signoffs_page(state)), "application/json")
         if url.path == "/":
             with open(os.path.join(PAGE_DIR, "index.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
@@ -1362,6 +1398,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reopen_review(person)
         if url.path == "/api/todos":
             return self.add_todo(person, payload)
+        if url.path == "/api/signoffs":
+            return self.sign_off(person, payload)
         match = re.fullmatch(r"/api/todos/([^/]+)/(clear|tick)", url.path)
         if match:
             return self.end_todo(person, unquote(match.group(1)), match.group(2))
@@ -1611,6 +1649,33 @@ class Handler(BaseHTTPRequestHandler):
                                            "text": todo["text"]})
             shown = todos_page(state)
         return self.send(200, json.dumps(shown), "application/json")
+
+    def sign_off(self, person, payload):
+        """The leader signs off a pull request at the head commit they read, while every check is green. The
+        sign-off wakes Claude through the event log; then the server records it on GitHub, off the request path."""
+        if not self.allowed(person, "sign_off"):
+            return None
+        problem = signoffs.sign_problem(payload)
+        if problem:
+            return self.send(400, problem)
+        with LOCK:
+            state = load(self.review)
+            made = state.setdefault("signoffs", [])
+            request = next((r for r in signoffs_page(state)["requests"]
+                            if (r["repo"], r["pr"]) == (payload["repo"], payload["pr"])), None)
+            problem = signoffs.refusal(request, payload, made)
+            if problem:
+                return self.send(409, problem)
+            number = state.get("signoff_next", 1)   # a counter, so an id never comes back
+            state["signoff_next"] = number + 1
+            signoff = signoffs.record(request, person["name"], f"so{number}", now())
+            made.append(signoff)
+            save(self.review, state)
+            append_event(self.review, {"type": "signoff", "signoff": signoff["id"], "repo": signoff["repo"],
+                                       "pr": signoff["pr"], "commit": signoff["commit"], "kind": signoff["kind"],
+                                       "url": signoff["url"]})
+        threading.Thread(target=record_signoff, args=(self.review, signoff), daemon=True).start()
+        return self.send(201, json.dumps(signoff), "application/json")
 
     def prepare_step(self, person, payload):
         """The leader asks Claude to prepare the next step: a line in the event log wakes Claude, and the
@@ -2594,6 +2659,11 @@ def cmd_todo(args):
     call(args.review, "claude", "/api/todos")
 
 
+def cmd_signoffs(args):
+    """Print the sign-off requests and the sign-offs, with their commits and states, as JSON."""
+    call(args.review, "claude", "/api/signoffs")
+
+
 def cmd_wait(args):
     """Block until the event log has a line after --after, print each new line, and exit.
 
@@ -2823,8 +2893,12 @@ def main(argv=None):
     p.add_argument("--command", dest="todo_command",
                    help="with --add --kind command: the exact command the leader types")
     p.set_defaults(func=cmd_todo)
+    p = sub.add_parser("signoffs", help="print the sign-off requests and the leader's sign-offs, with their commits "
+                                        "and states, as JSON (Claude's command)")
+    p.add_argument("--review", required=True)
+    p.set_defaults(func=cmd_signoffs)
     p = sub.add_parser("wait", help="wait for the leader's next submit, ask, Show me, chat message, \"Prepare the next "
-                                    "step\", reopen or ticked to-do and print it (Claude's command)")
+                                    "step\", reopen, ticked to-do or sign-off and print it (Claude's command)")
     p.add_argument("--review", required=True)
     p.add_argument("--after", type=int, help="the last event number you have seen; default: wait for a new one")
     p.add_argument("--timeout", type=float, help="give up after this many seconds (exit code 2)")
