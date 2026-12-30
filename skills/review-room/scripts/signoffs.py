@@ -22,8 +22,6 @@ The data shape of a sign-off, as the server keeps it in the review state ("signo
 """
 import tickets
 
-KINDS = ("now",)
-STATES = ("valid", "voided", "merged")
 COMMENT = "Signed off in the review room by {by} for commit {commit}"
 
 
@@ -31,7 +29,7 @@ def sign_problem(payload):
     """Why the leader's sign-off request body is not usable, or None. A 400 problem."""
     if not tickets.repo_ok(payload.get("repo")):
         return "\"repo\" must be the GitHub repository of the pull request, as owner/name."
-    if not tickets.spec_ok(payload.get("pr")):
+    if not tickets.spec_ok(payload.get("pr")):   # a positive whole number, as for an issue
         return "\"pr\" must be the number of the pull request, for example 61."
     if not tickets.commit_ok(payload.get("commit")):
         return "\"commit\" must be the head commit that you read, as 40 hex digits."
@@ -62,8 +60,7 @@ def refusal(request, payload, signoffs):
     """Why the leader may not sign off now, or None. A 409 problem: the page shows an older state than GitHub's."""
     name = f"PR #{payload['pr']}"
     if request is None:
-        if any(s["state"] == "valid" and (s["repo"], s["pr"], s["commit"]) ==
-               (payload["repo"], payload["pr"], payload["commit"]) for s in signoffs or []):
+        if valid_for(signoffs, payload["repo"], payload["pr"], payload["commit"]):
             return f"You already signed off {name} at this commit. Claude merges it."
         return f"{name} does not wait for your sign-off. Reload the page."
     if request["commit"] != payload["commit"]:
@@ -90,8 +87,7 @@ def end(signoff, state, at):
 def settle(signoffs, pulls, at):
     """Void or end each valid sign-off after a ticket refresh: a merged pull request ends it as "merged"; a new
     head commit, or a pull request closed without a merge, voids it. A pull request that the refresh did not
-    see keeps its sign-off. Return True when a sign-off changed."""
-    changed = False
+    see keeps its sign-off."""
     for signoff in signoffs or []:
         pull = (pulls or {}).get(tickets.pull_key(signoff["repo"], signoff["pr"]))
         if signoff["state"] != "valid" or pull is None:
@@ -100,10 +96,6 @@ def settle(signoffs, pulls, at):
             end(signoff, "merged", at)
         elif pull["state"] == "CLOSED" or (pull["commit"] and pull["commit"] != signoff["commit"]):
             end(signoff, "voided", at)
-        else:
-            continue
-        changed = True
-    return changed
 
 
 def comment_text(signoff):
