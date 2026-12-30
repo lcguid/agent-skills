@@ -780,7 +780,7 @@ It prints `{"requests": [...], "signoffs": [...]}` (only the leader and you read
 ```
 
 - A **request** is a ticket's pull request that waits for the leader, with no valid sign-off for its head commit. `checks_state` is `green` (every check passed), `running`, `red` (a check failed) or `none` (no check reported yet). `commit` is `null` when GitHub did not send it; then nobody can sign off.
-- A **sign-off** has a `state`: `valid` (you may merge exactly `commit`), `voided` (a new head commit, or the pull request closed without a merge) or `merged`. `ended` is when it stopped being valid. `kind` is `now`. `comment` is `pending`, `posted` or `failed` (with `comment_error`); a failed comment does not change the sign-off.
+- A **sign-off** has a `state`: `valid` (you may merge exactly `commit`), `voided` (a new head commit, a head commit that the refresh could not read, or the pull request closed without a merge) or `merged`. `ended` is when it stopped being valid. `kind` is `now`. `comment` is `pending`, `posted` or `failed` (with `comment_error`); a failed comment does not change the sign-off.
 - The ticket refresh (step 13) reads each pull request's head commit and checks in its one query, every minute, and voids or ends each sign-off. A ticket's `needs_approval` holds the same fields (`number`, `repo`, `url`, `title`, `commit`, `checks`, `checks_state`) and `signed_off` (`{"id", "by", "at", "commit"}` of the valid sign-off, or `null`).
 - Later kinds of sign-off add to the same list, with a new `kind`. Keep this shape when you read it.
 

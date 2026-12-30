@@ -86,15 +86,16 @@ def end(signoff, state, at):
 
 def settle(signoffs, pulls, at):
     """Void or end each valid sign-off after a ticket refresh: a merged pull request ends it as "merged"; a new
-    head commit, or a pull request closed without a merge, voids it. A pull request that the refresh did not
-    see keeps its sign-off."""
+    head commit, an open pull request whose head commit the refresh did not read, or a pull request closed without a
+    merge, voids it: when the server cannot confirm the signed commit, the sign-off ends. A pull request that the
+    refresh did not see at all (its ticket left the spec issue) keeps its sign-off."""
     for signoff in signoffs or []:
         pull = (pulls or {}).get(tickets.pull_key(signoff["repo"], signoff["pr"]))
         if signoff["state"] != "valid" or pull is None:
             continue
         if pull["state"] == "MERGED":
             end(signoff, "merged", at)
-        elif pull["state"] == "CLOSED" or (pull["commit"] and pull["commit"] != signoff["commit"]):
+        elif pull["state"] == "CLOSED" or pull["commit"] != signoff["commit"]:
             end(signoff, "voided", at)
 
 

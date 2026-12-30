@@ -277,6 +277,15 @@ class SignOffs(unittest.TestCase):
         self.assertEqual(self.sign_off(commit=NEW_HEAD)[0], 201)   # the leader signs off the new commit
         self.assertEqual([s["state"] for s in self.signoffs()["signoffs"]], ["voided", "valid"])
 
+    def test_an_open_pull_request_whose_head_commit_the_refresh_did_not_read_voids_the_sign_off(self):
+        self.link(ticket(10, 61))
+        self.assertEqual(self.sign_off()[0], 201)
+        unread = ticket(10, 61)
+        unread["openPullRequests"] = {"nodes": []}   # for example a third open pull request of the ticket
+        self.gh_answers(unread)
+        shown = self.signoffs_when(lambda s: s["signoffs"][0]["state"] != "valid")
+        self.assertEqual(shown["signoffs"][0]["state"], "voided")
+
     def test_a_merge_ends_the_sign_off_as_merged_and_a_closed_pull_request_voids_it(self):
         self.link(ticket(10, 61), ticket(11, 62))
         self.assertEqual(self.sign_off(pr=61)[0], 201)
