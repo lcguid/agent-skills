@@ -24,8 +24,6 @@ COMMIT_RE = re.compile(r"[0-9a-f]{40}")   # a commit as GitHub names it: 40 lowe
 # The state of one check, from GitHub's answer: a check run (status, then conclusion) or a commit status (state).
 GREEN_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
 RUNNING_STATES = {"PENDING", "EXPECTED"}
-# The checks of a pull request as one word: "green" (every check passed), "running" (none failed, some still
-# run), "red" (one failed), or "none" (no check has reported yet, for example right after a push).
 # owner/name, as GitHub allows them. An owner never starts with "-" or "@", so no value reads as an option or a file.
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 IN_PROGRESS_LABEL = "in-progress"   # the label that ship-it puts on a claimed ticket
@@ -179,7 +177,8 @@ def checks_of(pr):
 
 
 def checks_state(checks):
-    """All the checks as one word (see the comment at GREEN_CONCLUSIONS)."""
+    """The checks of a pull request as one word: "green" (every check passed), "running" (none failed, some still
+    run), "red" (one failed), or "none" (no check has reported yet, for example right after a push)."""
     states = {c["state"] for c in checks}
     if not states:
         return "none"
