@@ -91,6 +91,11 @@
     var actions = el('span', 'todo-actions');
     var action = todoAction(lane, t, code, status);
     if (action) actions.appendChild(action);
+    if (t.kind === 'signoff' && lane.path) {
+      actions.appendChild(common.signOffButton(t.request, function (body) {
+        return postToLane(lane, '/api/signoffs', body);
+      }, refresh, 'Sign off: ' + lane.topic + ' · ' + t.text));
+    }
     if (!t.found && lane.path) actions.appendChild(tickButton(lane, t, status));
     row.appendChild(actions);
     row.appendChild(status);
@@ -101,27 +106,32 @@
   // review (its first open card), or Answer on the topic's own Now tab, where the chat with Claude is one click away.
   function todoAction(lane, t, code, status) {
     if (t.kind === 'command') return common.copyButton(t.command, code, status, 'todo-go');
-    var label = t.kind === 'approve' ? 'Open PR' : t.kind === 'question' ? 'Go' : 'Answer';
+    var label = t.kind === 'approve' || t.kind === 'signoff' ? 'Open PR' : t.kind === 'question' ? 'Go' : 'Answer';
     var href = /^https:\/\/\S+$/.test(t.link || '') ? t.link
       : placeOf(lane, t.kind === 'question' ? 'review/' + encodeURIComponent(t.questions[0]) : 'now');
-    return href && linkTo(href, 'todo-go', label, label + ': ' + lane.topic + ' · ' + t.text);
+    return href && linkTo(href, t.kind === 'signoff' ? 'todo-more' : 'todo-go', label, label + ': ' + lane.topic + ' · ' + t.text);
   }
 
-  // Done: the leader ticks a to-do that Claude added. The tick goes to the review with the review's own leader
-  // link, through the review's own permission check, and wakes Claude there.
+  // A write from the Home goes to its review with the review's own leader link, through the review's own
+  // permission check: a tick or a sign-off wakes Claude there. It returns a promise that fails with the refusal.
+  function postToLane(lane, path, body) {
+    var leader = new URL(lane.link, location.href).searchParams.get('t') || '';
+    return fetch(lane.path + path + '?t=' + encodeURIComponent(leader), { method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (msg) { throw new Error(msg || 'The server refused the request.'); });
+      });
+  }
+
+  // Done: the leader ticks a to-do that Claude added.
   function tickButton(lane, t, status) {
     var done = el('button', null, 'Done');
     done.type = 'button';
     done.setAttribute('aria-label', 'Done: ' + lane.topic + ' · ' + t.text);
     done.addEventListener('click', function () {
       done.disabled = true;
-      var leader = new URL(lane.link, location.href).searchParams.get('t') || '';
-      var path = lane.path + '/api/todos/' + encodeURIComponent(t.id) + '/tick?t=' + encodeURIComponent(leader);
-      fetch(path, { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-        .then(function (r) {
-          if (!r.ok) return r.text().then(function (msg) { throw new Error(msg || 'The server refused the tick.'); });
-          return refresh().then(function () { document.getElementById('your-turn-title').focus(); });
-        })
+      postToLane(lane, '/api/todos/' + encodeURIComponent(t.id) + '/tick', {})
+        .then(function () { return refresh().then(function () { document.getElementById('your-turn-title').focus(); }); })
         .catch(function (err) { status.textContent = err.message; done.disabled = false; });
     });
     return done;

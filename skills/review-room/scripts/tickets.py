@@ -15,6 +15,17 @@ GH_TIMEOUT_S = 30        # one `gh` call; the server never waits for it in a req
 MAX_TICKETS = 100        # sub-issues read from one spec issue
 MAX_TITLE = 300          # characters of a ticket title that the page shows
 MAX_ERROR = 200          # characters of a `gh` error that the page shows
+# The open pull requests of one ticket whose head commit and checks the refresh reads. Their own connection keeps
+# the query cheap: GitHub counts the checks once for each pull request that the query can return.
+MAX_OPEN_PRS = 2
+MAX_CHECKS = 50          # checks of one pull request's head commit
+MAX_CHECK_NAME = 100     # characters of a check's name that the page shows
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")   # a commit as GitHub names it: 40 lowercase hex digits
+# The state of one check, from GitHub's answer: a check run (status, then conclusion) or a commit status (state).
+GREEN_CONCLUSIONS = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+RUNNING_STATES = {"PENDING", "EXPECTED"}
+# The checks of a pull request as one word: "green" (every check passed), "running" (none failed, some still
+# run), "red" (one failed), or "none" (no check has reported yet, for example right after a push).
 # owner/name, as GitHub allows them. An owner never starts with "-" or "@", so no value reads as an option or a file.
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 IN_PROGRESS_LABEL = "in-progress"   # the label that ship-it puts on a claimed ticket
@@ -41,11 +52,25 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
           closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
             nodes { number state isDraft reviewDecision mergedAt repository { nameWithOwner } }
           }
+          openPullRequests: closedByPullRequestsReferences(first: %d) {
+            nodes {
+              number title headRefOid
+              statusCheckRollup {
+                contexts(first: %d) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name status conclusion }
+                    ... on StatusContext { context state }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
   }
-}""" % MAX_TICKETS
+}""" % (MAX_TICKETS, MAX_OPEN_PRS, MAX_CHECKS)
 
 
 def repo_ok(repo):
@@ -131,16 +156,78 @@ def done_at(node, state):
     return None
 
 
+def commit_ok(value):
+    return isinstance(value, str) and COMMIT_RE.fullmatch(value) is not None
+
+
+def check_state(check):
+    """One check as "green", "running" or "red"; a check run that completed with any other conclusion is red."""
+    if check.get("__typename") == "StatusContext":
+        state = check.get("state")
+        return "green" if state == "SUCCESS" else "running" if state in RUNNING_STATES else "red"
+    if check.get("status") != "COMPLETED":
+        return "running"
+    return "green" if check.get("conclusion") in GREEN_CONCLUSIONS else "red"
+
+
+def checks_of(pr):
+    """The checks of a pull request's head commit, each {"name", "state"}, in GitHub's order."""
+    rollup = pr.get("statusCheckRollup")
+    found = nodes_of(rollup, "contexts") if isinstance(rollup, dict) else []
+    return [{"name": clean(c.get("name") or c.get("context") or "A check", MAX_CHECK_NAME), "state": check_state(c)}
+            for c in found[:MAX_CHECKS]]
+
+
+def checks_state(checks):
+    """All the checks as one word (see the comment at GREEN_CONCLUSIONS)."""
+    states = {c["state"] for c in checks}
+    if not states:
+        return "none"
+    return "red" if "red" in states else "running" if "running" in states else "green"
+
+
+def head_of(node, number):
+    """The title, head commit and checks of one open pull request of a ticket. A commit that is not in GitHub's
+    form is None: then nobody can sign off the pull request."""
+    pr = next((p for p in nodes_of(node, "openPullRequests") if p.get("number") == number), {})
+    commit = pr.get("headRefOid") if commit_ok(pr.get("headRefOid")) else None
+    checks = checks_of(pr)
+    return {"title": clean(pr.get("title") or "", MAX_TITLE), "commit": commit, "checks": checks,
+            "checks_state": checks_state(checks)}
+
+
 def needs_approval(node, state):
-    """The open pull request that waits for the leader's approval (not a draft, not approved yet), or None."""
+    """The open pull request that waits for the leader's sign-off (not a draft, not approved on GitHub), with its
+    head commit and checks; or None. This is the sign-off request of the ticket."""
     if state != "pr_open":
         return None
     for pr in nodes_of(node, "closedByPullRequestsReferences"):
         repo = (pr.get("repository") or {}).get("nameWithOwner")
         if (pr.get("state") == "OPEN" and pr.get("isDraft") is False and pr.get("reviewDecision") in WAITS_FOR_LEADER
                 and spec_ok(pr.get("number")) and repo_ok(repo)):
-            return {"number": pr["number"], "url": pull_url(repo, pr["number"])}
+            return {"number": pr["number"], "repo": repo, "url": pull_url(repo, pr["number"]),
+                    **head_of(node, pr["number"])}
     return None
+
+
+def pull_key(repo, number):
+    return f"{repo}#{number}"
+
+
+def pulls_of(nodes):
+    """Every pull request of the tickets, as {"owner/name#61": {"state": "OPEN", "commit": sha or None}}: what the
+    server needs to void or end a sign-off. The commit is known only for an open pull request."""
+    found = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        heads = {p.get("number"): p.get("headRefOid") for p in nodes_of(node, "openPullRequests")}
+        for pr in nodes_of(node, "closedByPullRequestsReferences"):
+            repo = (pr.get("repository") or {}).get("nameWithOwner")
+            if spec_ok(pr.get("number")) and repo_ok(repo) and pr.get("state") in ("OPEN", "CLOSED", "MERGED"):
+                head = heads.get(pr["number"])
+                found[pull_key(repo, pr["number"])] = {"state": pr["state"], "commit": head if commit_ok(head) else None}
+    return found
 
 
 def ticket(node):
@@ -158,7 +245,8 @@ def ticket(node):
 
 
 def parse(text):
-    """The spec issue in `gh`'s answer: {"list": its tickets, "spec_closed": True when the issue is closed}.
+    """The spec issue in `gh`'s answer: {"list": its tickets, "spec_closed": True when the issue is closed,
+    "pulls": the state and head commit of each pull request (see pulls_of)}.
     Raise ValueError with what is wrong."""
     try:
         answer = json.loads(text)
@@ -176,7 +264,8 @@ def parse(text):
     nodes = (issue.get("subIssues") or {}).get("nodes")
     if not isinstance(nodes, list):
         raise ValueError("GitHub sent no list of sub-issues.")
-    return {"list": [t for t in map(ticket, nodes) if t is not None], "spec_closed": issue.get("state") == "CLOSED"}
+    return {"list": [t for t in map(ticket, nodes) if t is not None], "spec_closed": issue.get("state") == "CLOSED",
+            "pulls": pulls_of(nodes)}
 
 
 def run_gh(args, timeout):
@@ -213,15 +302,16 @@ def link(tracker, repo, spec):
     """Point the tracker at a spec issue. A new spec issue starts with no list; the same one keeps its list."""
     if tracker and (tracker.get("repo"), tracker.get("spec")) == (repo, spec):
         return tracker
-    return {"repo": repo, "spec": spec, "list": None, "spec_closed": False, "updated": None, "error": None,
-            "failed": None}
+    return {"repo": repo, "spec": spec, "list": None, "spec_closed": False, "pulls": {}, "updated": None,
+            "error": None, "failed": None}
 
 
 def record(tracker, result, at):
     """Keep the result of one refresh. A failure keeps the last list and says when it failed."""
     found, error = result
     if error is None:
-        tracker.update(list=found["list"], spec_closed=found["spec_closed"], updated=at, error=None, failed=None)
+        tracker.update(list=found["list"], spec_closed=found["spec_closed"], pulls=found["pulls"], updated=at,
+                       error=None, failed=None)
     else:
         tracker.update(error=error, failed=at)
 

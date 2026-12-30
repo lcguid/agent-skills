@@ -4,7 +4,8 @@
 Python 3, standard library only. There are two kinds of to-do:
 
 - A found to-do comes from a fact that the server already has: open question cards in the latest round,
-  a command that is ready to type, or a ticket's pull request that waits for the leader's approval.
+  a command that is ready to type, or a sign-off request: a ticket's pull request that waits for the leader's
+  sign-off at its head commit (kind "signoff", with the request in "request").
   The server finds them again on each read. They are not stored, nobody ticks them, and a found to-do
   leaves when its fact changes.
 - An added to-do is one that only Claude knows, for example "Answer in the terminal". Claude adds it
@@ -54,15 +55,14 @@ def record(payload, todo_id, at):
     return todo
 
 
-def found(open_cards, ready, ticket_list):
-    """The found to-dos, from the facts: pull requests that wait for approval, the ready command, and the
-    open question cards (their ids, in the order of the round)."""
+def found(open_cards, ready, signoff_requests):
+    """The found to-dos, from the facts: the sign-off requests (pull requests that wait for the leader's sign-off,
+    see signoffs.requests), the ready command, and the open question cards (their ids, in the order of the round)."""
     todos = []
-    for ticket in ticket_list or []:
-        pr = ticket.get("needs_approval")
-        if pr:
-            todos.append({"id": f"found-pr-{ticket['repo']}-{pr['number']}", "found": True, "kind": "approve",
-                          "text": f"Approve PR #{pr['number']}: {ticket['title']}", "link": pr["url"]})
+    for request in signoff_requests or []:
+        todos.append({"id": f"found-pr-{request['repo']}-{request['pr']}", "found": True, "kind": "signoff",
+                      "text": f"Sign off PR #{request['pr']}: {request['ticket_title']}", "link": request["url"],
+                      "request": request})
     if ready:
         todos.append({"id": "found-command", "found": True, "kind": "command",
                       "text": f"Type {ready['command']} in the terminal", "command": ready["command"]})

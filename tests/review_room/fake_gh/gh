@@ -6,6 +6,7 @@ prints an answer and exits 0. The answer is $REVIEW_ROOM_HOME/fake-gh/answer-<fi
 file exists (for example answer-issue for `gh issue create`), else $REVIEW_ROOM_HOME/fake-gh/answer.
 With no answer file it fails like gh does. A file "sleep" holds seconds to wait first, to test a slow gh.
 A call with `--body-file` keeps that body (read from stdin for "-") in $REVIEW_ROOM_HOME/fake-gh/body.
+A file "fail-<first argument>" (for example fail-pr) makes that call fail like gh does, with the file's text.
 """
 import json
 import os
@@ -29,6 +30,12 @@ if "--body-file" in args[:-1]:
 try:
     with open(os.path.join(here, "sleep"), encoding="utf-8") as f:
         time.sleep(float(f.read()))
+except FileNotFoundError:
+    pass
+try:
+    with open(os.path.join(here, f"fail-{args[0] if args else ''}"), encoding="utf-8") as f:
+        sys.stderr.write(f.read())
+    sys.exit(1)
 except FileNotFoundError:
     pass
 answers = [os.path.join(here, f"answer-{args[0]}")] if args else []

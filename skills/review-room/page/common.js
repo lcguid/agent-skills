@@ -237,9 +237,98 @@
     box.appendChild(drawing);
   }
 
+  // The sign-off dialog: exactly what the leader signs off. It names the pull request, its title, the head commit
+  // and each check, and says that Claude merges exactly this commit. Sign off works only while every check is
+  // green; the server checks it again. send(body) posts the sign-off and returns a promise; done() runs after it.
+  // One function, so the review page and the Home show the same dialog. Every text goes in as text.
+  var CHECK_MARK = { green: '✓', running: '…', red: '✕' };
+  var CHECK_WORD = { green: 'passed', running: 'running', red: 'failed' };
+  function checksSummary(request) {
+    var n = request.checks.length, short = (request.commit || '').slice(0, 7);
+    var count = function (state) { return request.checks.filter(function (c) { return c.state === state; }).length; };
+    var checks = function (k) { return k + (k === 1 ? ' check' : ' checks'); };
+    if (!request.commit) return 'GitHub did not send the head commit of this pull request. Open it on GitHub.';
+    if (request.checks_state === 'green') return 'All ' + checks(n) + ' passed on commit ' + short + '.';
+    if (request.checks_state === 'red') return count('red') + ' of ' + checks(n) + ' failed on commit ' + short +
+      '. You can sign off when every check is green.';
+    if (request.checks_state === 'running') return count('running') + ' of ' + checks(n) + ' still run on commit ' +
+      short + '. You can sign off when every check is green.';
+    return 'No check has reported on commit ' + short + ' yet. You can sign off when every check is green.';
+  }
+
+  function signOffDialog(dialog, request, send, done) {
+    dialog.textContent = '';
+    var short = (request.commit || '').slice(0, 7);
+    var title = el('h2', null, 'Sign off PR #' + request.pr + '?');
+    title.id = 'signoff-dialog-title';
+    dialog.appendChild(title);
+    dialog.appendChild(el('p', 'hint signoff-pr', request.title || request.ticket_title || ''));
+    var summary = el('p', 'signoff-summary', checksSummary(request));
+    summary.dataset.state = request.checks_state;
+    dialog.appendChild(summary);
+    if (request.checks.length) {
+      var list = el('ul', 'signoff-checks');
+      list.setAttribute('aria-label', 'Checks on commit ' + short);
+      request.checks.forEach(function (c) {
+        var item = el('li');
+        item.dataset.state = c.state;
+        var mark = el('span', 'check-mark', CHECK_MARK[c.state] || '?');
+        mark.setAttribute('aria-hidden', 'true');
+        item.appendChild(mark);
+        item.appendChild(el('span', 'check-name', c.name));
+        item.appendChild(el('span', 'check-state', CHECK_WORD[c.state] || c.state));
+        list.appendChild(item);
+      });
+      dialog.appendChild(list);
+    }
+    if (request.commit) {
+      var exact = el('p', 'signoff-exact', 'Claude merges exactly commit ');
+      var code = el('code', null, short);
+      code.title = request.commit;
+      exact.appendChild(code);
+      exact.appendChild(document.createTextNode('. A later push needs a new sign-off.'));
+      dialog.appendChild(exact);
+    }
+    var error = el('p', 'error');
+    error.setAttribute('role', 'alert');
+    dialog.appendChild(error);
+    var row = el('div', 'actions');
+    var cancel = el('button', null, 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', function () { dialog.close(); });
+    var sign = el('button', 'primary signoff', 'Sign off');
+    sign.type = 'button';
+    var ready = request.checks_state === 'green' && !!request.commit;
+    sign.disabled = !ready;
+    sign.addEventListener('click', function () {
+      sign.disabled = true;
+      error.textContent = '';
+      send({ repo: request.repo, pr: request.pr, commit: request.commit })
+        .then(function () { dialog.close(); done(); })
+        .catch(function (err) { error.textContent = err.message; sign.disabled = false; });
+    });
+    row.appendChild(cancel);
+    row.appendChild(sign);
+    dialog.appendChild(row);
+    dialog.onclose = function () { dialog.textContent = ''; };
+    if (!dialog.open) dialog.showModal();
+    (ready ? sign : cancel).focus();
+  }
+
+  // Sign off: the button that opens the sign-off dialog for one request.
+  function signOffButton(request, send, done, label) {
+    var button = el('button', 'todo-go signoff-go', 'Sign off');
+    button.type = 'button';
+    button.setAttribute('aria-label', label || 'Sign off PR #' + request.pr);
+    button.addEventListener('click', function () {
+      signOffDialog(document.getElementById('signoff-dialog'), request, send, done);
+    });
+    return button;
+  }
+
   window.REVIEW_ROOM_COMMON = {
     SVG_NS: SVG_NS, el: el, buildDrawing: buildDrawing, copyButton: copyButton, resultLink: resultLink,
-    httpsLink: httpsLink, todoText: todoText,
+    httpsLink: httpsLink, todoText: todoText, signOffButton: signOffButton,
     stageWarning: stageWarning, githubLink: githubLink, when: when, timeOf: timeOf, drawTimeline: drawTimeline
   };
 })();
