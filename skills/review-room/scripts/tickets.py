@@ -179,14 +179,14 @@ def parse(text):
     return {"list": [t for t in map(ticket, nodes) if t is not None], "spec_closed": issue.get("state") == "CLOSED"}
 
 
-def fetch(repo, spec, timeout=GH_TIMEOUT_S):
-    """Read the spec issue and its tickets: (what parse() returns, None) on success, (None, why) on a failure."""
+def run_gh(args, timeout):
+    """Run `gh` with an argument list, never a shell line, and no input: (what it printed, None) on success, or
+    (None, why it failed) as one short line. The server calls it only off the request path."""
     gh = shutil.which("gh")
     if gh is None:
         return None, "The gh command is not installed on the leader's machine."
     try:
-        out = subprocess.run([gh, *command(repo, spec)], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=timeout)
+        out = subprocess.run([gh, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, f"gh did not answer in {timeout:g} seconds."
     except OSError as e:
@@ -195,8 +195,16 @@ def fetch(repo, spec, timeout=GH_TIMEOUT_S):
         lines = [line for line in out.stderr.splitlines() if line.strip()]
         why = clean(lines[0], MAX_ERROR) if lines else f"exit code {out.returncode}"
         return None, "gh failed: " + why
+    return out.stdout, None
+
+
+def fetch(repo, spec, timeout=GH_TIMEOUT_S):
+    """Read the spec issue and its tickets: (what parse() returns, None) on success, (None, why) on a failure."""
+    printed, error = run_gh(command(repo, spec), timeout)
+    if error:
+        return None, error
     try:
-        return parse(out.stdout), None
+        return parse(printed), None
     except ValueError as e:
         return None, str(e)
 
