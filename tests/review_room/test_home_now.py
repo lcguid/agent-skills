@@ -165,7 +165,7 @@ class HomeNow(unittest.TestCase):
                                          "url": "https://github.com/lcguid/agent-skills/issues/81"})
         self.assertEqual([t["number"] for t in lane["tickets"]["list"]], [82, 83])
         self.assertEqual([(t["kind"], t["link"]) for t in lane["todos"]],
-                         [("approve", "https://github.com/lcguid/agent-skills/pull/95")])
+                         [("signoff", "https://github.com/lcguid/agent-skills/pull/95")])
         self.assertEqual([s["id"] for s in lane["stages"]], ["grill", "spec", "tickets", "build", "merge"])
 
     def test_a_batch_takes_stages_todos_and_status_through_the_same_commands_as_a_review(self):
